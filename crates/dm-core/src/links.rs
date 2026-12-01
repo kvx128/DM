@@ -1,0 +1,83 @@
+//! Network link discovery.
+
+use serde::Serialize;
+use std::net::{IpAddr, Ipv4Addr};
+
+/// A network link the engine can pin connections to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// Human-readable name, e.g. "Wi-Fi" or "Ethernet".
+    pub name: String,
+    /// Source address every connection on this link is bound to.
+    pub local_ip: IpAddr,
+}
+
+impl Link {
+    pub fn new(name: impl Into<String>, local_ip: IpAddr) -> Self {
+        Self { name: name.into(), local_ip }
+    }
+}
+
+/// What discovery found about one interface, usable or not.
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkInfo {
+    pub name: String,
+    pub description: Option<String>,
+    pub index: u32,
+    pub kind: String,
+    pub ipv4: Option<Ipv4Addr>,
+    pub gateway: Option<Ipv4Addr>,
+    pub speed_bps: Option<u64>,
+    pub usable: bool,
+    /// Why the interface can't be used, when `usable` is false.
+    pub reason: Option<String>,
+}
+
+impl LinkInfo {
+    /// The link to download over, if this interface has an IPv4 address.
+    pub fn link(&self) -> Option<Link> {
+        self.ipv4.map(|ip| Link::new(self.name.clone(), IpAddr::V4(ip)))
+    }
+}
+
+/// List the machine's network interfaces (IPv4 only for now), usable ones first.
+///
+/// An interface is usable when it is up, has a routable IPv4 address and has its own
+/// default gateway. Milestone 0 showed that Windows refuses (rather than reroutes)
+/// connections pinned to an interface without a gateway, so those are reported as
+/// "no internet route" instead of being tried.
+pub fn discover() -> Vec<LinkInfo> {
+    let mut out: Vec<LinkInfo> = netdev::get_interfaces()
+        .into_iter()
+        .filter(|i| !i.is_loopback())
+        .map(|i| {
+            let ipv4 = i
+                .ipv4_addrs()
+                .into_iter()
+                .find(|a| !a.is_link_local() && !a.is_unspecified());
+            let gateway = i.gateway.as_ref().and_then(|g| g.ipv4.first().copied());
+            let reason = if !i.is_up() {
+                Some("down".to_string())
+            } else if ipv4.is_none() {
+                Some("no IPv4 address".to_string())
+            } else if gateway.is_none() {
+                Some("no gateway (no internet route)".to_string())
+            } else {
+                None
+            };
+            LinkInfo {
+                name: i.friendly_name.clone().unwrap_or_else(|| i.name.clone()),
+                description: i.description.clone(),
+                index: i.index,
+                kind: format!("{:?}", i.if_type),
+                ipv4,
+                gateway,
+                speed_bps: i.receive_speed,
+                usable: reason.is_none(),
+                reason,
+            }
+        })
+        .collect();
+    out.sort_by_key(|l| (!l.usable, l.name.clone()));
+    out
+}
