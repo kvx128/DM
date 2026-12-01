@@ -219,7 +219,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\spikes\bind-test.ps1
 
 With two links the counter check becomes meaningful: the adapter that was *not* pinned should barely move.
 
-## 10. Milestone 1 status (2026-12-01): code-complete, multi-network speed-up not yet proven on real networks
+## 10. Milestone 1 status (2026-12-01): code-complete; multi-network speed-up shown on real networks (section 11)
 
 Code: `crates/dm-core` (engine library), `crates/dm-cli` (the `dm` command). Build with `cargo build --release`, binary at `target/release/dm.exe`.
 
@@ -276,8 +276,92 @@ On this single, already-full link, extra connections cost a little (more TLS han
 - Per-network DNS servers, `IP_UNICAST_IF` in addition to source-IP binding, HTTP/3, Content-Disposition file names: not done yet.
 - ~~Small bugs~~ Fixed: zero-byte files (the probe's 416 now falls back to a plain GET); existing files are never overwritten (the engine refuses with `Error::Exists` unless `overwrite` is set, checked before downloading and again before the final rename; the CLI saves as `name (1).ext` like a browser, `--overwrite` to replace); a journal with every chunk done no longer re-fetches chunk 0; on resume the probe asks only for the first missing run instead of the rest of the file.
 
-## 11. Next step
+## 11. Two real networks (2026-12-01): Wi-Fi + Android USB tethering
 
-1. Connect a second internet link (Ethernet or USB phone tethering) and run `dm get` on a large file; target ≥ 85% of the two links' combined speed.
-2. Adaptive connections per network; reduce bytes wasted when a stolen run cuts a connection.
-3. Then Milestone 3 (desktop app) or Milestone 4 (BitTorrent).
+Setup: Wi-Fi from one device, an Android phone on USB tethering (shows up as "Remote NDIS based Internet Sharing Device", adapter "Ethernet 2"). The first connection attempt failed at the USB level ("Device Descriptor Request Failed", code 43); reconnecting fixed it.
+
+**Pinning proven (Milestone 0 complete).** `spikes/bind-test.ps1`: each network reached the internet from its own public IP (Wi-Fi 110.227.x, phone 152.56.x), and each adapter's byte counter rose by 102–104% of its own download only. Phone 112 Mbit/s, Wi-Fi 25 Mbit/s on Cloudflare.
+
+**Public test mirrors rate-limit per IP.** proof.ovh.net and sin-speed.hetzner.com both answered HTTP 429 to dm's 4-connection bursts; OVH then blocked our addresses outright for a while. Hetzner allows ~1 request at a time per IP (1 → 206; 2 parallel → 206+429; 4 → all 429) and sends no Retry-After. The old engine treated 429 as a broken network and dropped it, failing the download.
+
+**Fix: adaptive connections + back-off.**
+- Each network starts with 1 connection; another is added every second (`ramp_interval`) while the previous one raised that network's speed by ≥ 10%, up to `-c`.
+- 429/503 = "slow down", not failure: that network sheds a connection, stops growing, and waits (`Retry-After` if given, else exponential back-off up to 30 s). Only 10 consecutive refusals with no progress drop the network. A first request refused on every network is retried up to 4 times.
+- Ordinary network errors also shed a connection before counting toward dropping the network.
+- New test: server allowing 1 request per client IP (like Hetzner) — download completes, no network dropped, each settles on 1 connection. 14 tests, 0 failures in 25 repeated runs.
+
+**Benchmark after the fix** (100 MB from sin-speed.hetzner.com, all three files identical SHA-256):
+
+| Networks | Time | Average | Notes |
+|---|---|---|---|
+| Wi-Fi only | 41.4 s | 20.3 Mbit/s | 2 connections, rate-limited |
+| Phone only | 6.0 s | 138.9 Mbit/s | peaked at 205 Mbit/s |
+| Both | 6.8 s | 122.9 Mbit/s | 85% phone / 15% Wi-Fi; 147–174 Mbit/s mid-download |
+
+Combining works mechanically — mid-download the two together ran at 147–174 Mbit/s with Wi-Fi steadily adding ~20 Mbit/s — but this pair can't show a clear end-to-end gain from one run: Wi-Fi is only ~13% of the combined capacity, while the phone's own speed swung between 94 and 205 Mbit/s from one half-second to the next (and was lower during the "both" run). Proving the gain needs several alternating runs (≈ 100 MB of mobile data each) or two networks of more similar speed.
+
+Mobile data used by these tests: roughly 400 MB.
+
+### Alternating benchmark: combining was slower (real problem, not noise)
+
+Three alternating pairs, 100 MB from sin-speed.hetzner.com, all hashes correct:
+
+| Run | Phone only | Both |
+|---|---|---|
+| 1–2 | 5.7 s (146.5 Mbit/s, 2 conn) | 11.0 s (76.5 Mbit/s) |
+| 3–4 | 8.4 s (100.4, 1 conn) | 17.9 s (46.8) |
+| 5–6 | 9.0 s (93.2, 1 conn) | 19.0 s (44.2) |
+
+In the combined runs Wi-Fi carried 15–38% of the file (its speed share is ~13%), and the phone was stuck on 1 connection. The progress timeline of run 3 shows the phone falling to near zero for ~8 s mid-download while Wi-Fi crawled on. Diagnosis:
+1. **Slow network took the fast one's work.** An idle Wi-Fi worker took the back *half* of the phone's run, at the start before any speeds were known — then the phone, finished with its half, had to wait for Wi-Fi or win it back.
+2. **Each takeover cuts the victim's connection**; with a one-connection-per-IP server the victim's next request gets 429 while the closed connection is still counted, and the old back-off (1 s, 2 s, 4 s …) left the phone idle.
+3. **One 429 pinned a network at fewer connections for the rest of the download** (phone: 2 connections ≈ 140 Mbit/s, 1 connection ≈ 95 Mbit/s).
+
+Fixes (all 14 tests pass, 12/12 repeated runs):
+- **Speed-proportional takeover:** an idle worker takes the end of the run that will finish last, sized `t/(t+v)` of it (t, v = per-connection speeds of thief and owner) so both finish together. With no speed measured yet it takes a single chunk, not half.
+- **First 429 back-off is 250 ms** (then doubling, max 30 s), since the usual cause is our own just-closed connection.
+- **A 429 pauses adding connections for 10 s** instead of forever; then ramping is retried.
+- New test `slow_second_network_never_slows_download` (8× slower second network, 1 request per IP, server counts cut connections for 300 ms). Honest caveat: on loopback it passes with the old behaviour too, so it guards the behaviour but did not reproduce the real slowdown — only a real re-run can confirm the fix.
+
+### Re-run after the fixes: better, not solved
+
+| Pair | Phone only | Both |
+|---|---|---|
+| Before fixes | 5.7 / 8.4 / 9.0 s | 11.0 / 17.9 / 19.0 s |
+| After fixes | 5.8 / 8.3 / 6.5 s | 7.8 / 7.4 / **15.4** s |
+
+Wi-Fi's share dropped to 9–15% in the good runs (matching its speed share), but run 6 repeated the stall: the phone received nothing for ~8 s, matching the back-off sequence 0.25+0.5+1+2+4 s — every retry was refused.
+
+**The mirror limits requests, not connections.** 1-byte probes from the phone's address: 8 back-to-back requests succeed, then all 429; reusing one keep-alive connection doesn't help; spaced 1 s apart, only every other request succeeds. A token bucket (~8 burst, ~1 per 2 s refill), and refused requests apparently count too — so quick retries kept the quota empty. (Back-to-back benchmark runs also start with a partly drained quota.)
+
+Fix: on 429 without `Retry-After`, back off from 2 s (doubling, max 30 s) and stop adding connections on that network for the rest of the download (each one costs requests). 503 and network errors keep the 10 s pause-then-retry.
+
+**Speed-test mirrors with strict per-address request limits are a poor benchmark** for a multi-connection downloader; typical large downloads come from CDNs. `cdn.kernel.org` (Fastly): range support, 12 back-to-back requests all 206, and each network is served by a different CDN edge (Wi-Fi: Mumbai `BOM`, phone: `QAF`) — per-network DNS doing its job. 140 MB test file: `linux-6.6.tar.xz`.
+
+### kernel.org benchmark: combining beats phone alone
+
+Two alternating pairs (phone, both, both, phone), 140 MB `linux-6.6.tar.xz` from `cdn.kernel.org`, current engine. All four files had the same SHA-256 (`D926A06C63DD…`); no 429s or errors.
+
+| Run | Networks | Time | Average | Split | Connections |
+|---|---|---|---|---|---|
+| 1 | Phone only | 16.7 s | 67.1 Mbit/s | — | 2 |
+| 2 | Both | **6.1 s** | 182.5 Mbit/s | phone 93% / Wi-Fi 7% | 3 + 4 |
+| 3 | Both | **8.3 s** | 134.2 Mbit/s | phone 87% / Wi-Fi 13% | 2 + 4 |
+| 4 | Phone only | 9.4 s | 119.6 Mbit/s | — | 2 |
+
+(Wi-Fi alone, same file, earlier today: 47.1 s, 23.8 Mbit/s.)
+
+- **Both runs were faster than every phone-only run**, including the better one (run 4). Run 1 is partly a cold start: its first byte took 1.5 s against 0.17 s in the others, and it opened at 17 Mbit/s.
+- **The size of the gain is mostly phone noise, not Wi-Fi.** Wi-Fi carried 7–13% at 13–22 Mbit/s, which is its full capacity, so it adds at most ~15% on top of the phone. The phone's own speed swung from 66 to 236 Mbit/s within runs. What this proves is the target from section 12: combining no longer slows the fast network down, and the slow one contributes what it has.
+- **Wasted bytes ≈ 4%.** The networks together received 139.2 and 139.0 MiB for a 133.6 MiB file: endgame duplicates and cut-off stolen runs.
+- **Phone-only settled at 2 connections**, while in run 2 the same phone ramped to 3 and peaked at 236 Mbit/s. On a network whose speed jumps around, the "+10% or stop" ramp test can stop early by chance.
+- **Resuming across CDN edges is safe.** kernel.org sends no ETag, so dm validates with `Last-Modified`, and both edges serving us (Wi-Fi: `BOM`, phone: `KTU` this time) report the same `Last-Modified` and length. No download restarted.
+
+Mobile data used in total so far: roughly 2 GB (this benchmark ≈ 545 MB).
+
+## 12. Next step
+
+1. Make ramping less sensitive to noise: for example, compare speeds averaged over 2–3 s instead of one interval, or allow one more try before stopping.
+2. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
+3. Reduce the ~4% of bytes wasted on endgame duplicates and cut-off stolen runs. This matters most on metered mobile data. For example, don't duplicate onto a metered network, or stop the request at the chunk boundary instead of cutting the connection.
+4. Then Milestone 3 (desktop app) or Milestone 4 (BitTorrent).

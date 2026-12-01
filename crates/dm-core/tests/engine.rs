@@ -16,7 +16,7 @@ use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,9 +29,44 @@ struct Srv {
     requests: AtomicUsize,
     /// Body bytes actually handed to the network (cancelled responses stop counting).
     served: AtomicU64,
-    fail_after: AtomicUsize,
+    /// Once this many body bytes have been sent, streams break mid-body and new
+    /// requests get 500 (a connection that dies partway through).
+    byte_budget: AtomicU64,
     /// Clients from this address get each 16 KiB piece after this delay (a slow network).
     slow: Option<(IpAddr, Duration)>,
+    /// Delay before every 16 KiB piece, for every client.
+    delay_all: Option<Duration>,
+    /// Max requests in flight per client IP; extra ones get 429 (like Hetzner's mirrors).
+    per_ip_limit: Option<usize>,
+    in_flight: Mutex<std::collections::HashMap<IpAddr, usize>>,
+    rejected_429: AtomicUsize,
+    release_delay: Option<Duration>,
+}
+
+/// Counts a request as in flight until its response body is finished or dropped. A
+/// response cut off mid-body (client closed the connection) is still counted for
+/// `release_delay`, like a real server that notices the close late; a completed one
+/// is released at once (its keep-alive connection gets reused).
+struct InFlight(Arc<Srv>, IpAddr, AtomicBool);
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        let (srv, ip) = (self.0.clone(), self.1);
+        let release = move || {
+            if let Some(n) = srv.in_flight.lock().unwrap().get_mut(&ip) {
+                *n -= 1;
+            }
+        };
+        let completed = self.2.load(SeqCst);
+        match (self.0.release_delay.filter(|_| !completed), tokio::runtime::Handle::try_current()) {
+            (Some(d), Ok(h)) => {
+                h.spawn(async move {
+                    tokio::time::sleep(d).await;
+                    release();
+                });
+            }
+            _ => release(),
+        }
+    }
 }
 
 impl Srv {
@@ -42,22 +77,41 @@ impl Srv {
             ranges,
             requests: AtomicUsize::new(0),
             served: AtomicU64::new(0),
-            fail_after: AtomicUsize::new(usize::MAX),
+            byte_budget: AtomicU64::new(u64::MAX),
             slow: None,
+            delay_all: None,
+            per_ip_limit: None,
+            in_flight: Mutex::new(Default::default()),
+            rejected_429: AtomicUsize::new(0),
+            release_delay: None,
         }
     }
 }
 
-fn stream_body(s: Arc<Srv>, data: Bytes, delay: Option<Duration>) -> Body {
+fn stream_body(s: Arc<Srv>, data: Bytes, delay: Option<Duration>, guard: Option<InFlight>) -> Body {
     let pieces: Vec<Bytes> = (0..data.len()).step_by(PIECE).map(|i| data.slice(i..(i + PIECE).min(data.len()))).collect();
-    Body::from_stream(futures_util::stream::iter(pieces).then(move |p| {
+    let last = pieces.len().saturating_sub(1);
+    if pieces.is_empty()
+        && let Some(g) = &guard
+    {
+        g.2.store(true, SeqCst);
+    }
+    Body::from_stream(futures_util::stream::iter(pieces.into_iter().enumerate()).then(move |(i, p)| {
         let s = s.clone();
+        if i == last
+            && let Some(g) = &guard
+        {
+            g.2.store(true, SeqCst);
+        }
         async move {
             if let Some(d) = delay {
                 tokio::time::sleep(d).await;
             }
+            if s.served.load(SeqCst) + p.len() as u64 > s.byte_budget.load(SeqCst) {
+                return Err(std::io::Error::other("connection dropped (test)"));
+            }
             s.served.fetch_add(p.len() as u64, SeqCst);
-            Ok::<_, std::convert::Infallible>(p)
+            Ok::<_, std::io::Error>(p)
         }
     }))
 }
@@ -67,9 +121,22 @@ async fn serve_file(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    let delay = s.slow.filter(|(ip, _)| *ip == peer.ip()).map(|(_, d)| d);
+    let delay = s.slow.filter(|(ip, _)| *ip == peer.ip()).map(|(_, d)| d).or(s.delay_all);
+    let guard = match s.per_ip_limit {
+        Some(limit) => {
+            let mut m = s.in_flight.lock().unwrap();
+            let n = m.entry(peer.ip()).or_insert(0);
+            if *n >= limit {
+                s.rejected_429.fetch_add(1, SeqCst);
+                return StatusCode::TOO_MANY_REQUESTS.into_response();
+            }
+            *n += 1;
+            Some(InFlight(s.clone(), peer.ip(), AtomicBool::new(false)))
+        }
+        None => None,
+    };
     let n = s.requests.fetch_add(1, SeqCst) + 1;
-    if n > s.fail_after.load(SeqCst) {
+    if s.served.load(SeqCst) >= s.byte_budget.load(SeqCst) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     if let Some((after, new)) = &s.next
@@ -103,14 +170,14 @@ async fn serve_file(
             .header(header::CONTENT_LENGTH, body.len())
             .header(header::ETAG, etag)
             .header(header::ACCEPT_RANGES, "bytes")
-            .body(stream_body(s.clone(), body, delay))
+            .body(stream_body(s.clone(), body, delay, guard))
             .unwrap();
     }
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_LENGTH, len)
         .header(header::ETAG, etag)
-        .body(stream_body(s.clone(), data, delay))
+        .body(stream_body(s.clone(), data, delay, guard))
         .unwrap()
 }
 
@@ -156,6 +223,7 @@ fn opts() -> Options {
         max_retries: 2,
         retry_delay: Duration::from_millis(10),
         progress_interval: Duration::from_millis(20),
+        ramp_interval: Duration::from_millis(20),
         ..Options::default()
     }
 }
@@ -210,7 +278,7 @@ async fn no_range_support_falls_back_to_single_stream() {
 async fn resumes_after_failure_without_refetching() {
     let body = data(4 * 1024 * 1024, 4);
     let srv = Arc::new(Srv::new(body.clone(), true));
-    srv.fail_after.store(6, SeqCst);
+    srv.byte_budget.store(3 * 1024 * 1024, SeqCst);
     let url = start(srv.clone()).await;
     let out = out_path("resume");
 
@@ -218,20 +286,20 @@ async fn resumes_after_failure_without_refetching() {
     assert!(matches!(first, Err(Error::AllLinksFailed(_))), "got {first:?}");
     assert!(out.with_extension("bin.dm.json").exists(), "journal should survive the failure");
 
-    srv.fail_after.store(usize::MAX, SeqCst);
+    srv.byte_budget.store(u64::MAX, SeqCst);
     srv.served.store(0, SeqCst);
     let s = dm_core::download(&url, &out, &two_links(), opts()).await.unwrap();
 
     assert!(std::fs::read(&out).unwrap() == body);
-    assert!(s.resumed_bytes > 0, "should resume some bytes");
+    assert!(s.resumed_bytes >= 2 * 1024 * 1024, "should resume most of the file, resumed {}", s.resumed_bytes);
     // Measure what the client actually read, not what the server pushed (a cancelled
-    // response still fills loopback socket buffers). It must be clearly less than a full
-    // re-download. Not tighter than that: when a stolen run cuts a connection, the read
-    // that crossed the cut is wasted, and loopback reads are large blocks.
+    // response still fills loopback socket buffers). Allow 1 MiB of waste: when a stolen
+    // run cuts a connection, the read that crossed the cut is lost, and loopback reads
+    // are large blocks. That is still well under re-fetching the resumed part.
     let received: u64 = s.links.iter().map(|l| l.bytes).sum();
     let missing = body.len() as u64 - s.resumed_bytes;
     assert!(
-        received < body.len() as u64 - s.resumed_bytes / 2,
+        received <= missing + 1024 * 1024,
         "second run read {received} bytes for {missing} missing (resumed {})",
         s.resumed_bytes
     );
@@ -243,12 +311,16 @@ async fn file_changing_mid_download_restarts_cleanly() {
     let v2 = data(3 * 1024 * 1024 + 77, 6);
     let mut srv = Srv::new(v1, true);
     srv.next = Some((3, v2.clone()));
+    // Slow enough that connections get added (more requests), so the switch to v2
+    // really happens mid-download.
+    srv.delay_all = Some(Duration::from_millis(2));
     let srv = Arc::new(srv);
     let url = start(srv.clone()).await;
     let out = out_path("changed");
 
     dm_core::download(&url, &out, &two_links(), opts()).await.unwrap();
 
+    assert!(srv.requests.load(SeqCst) > 3, "the file should have changed mid-download");
     assert!(std::fs::read(&out).unwrap() == v2, "must be entirely the new version, never a mix");
 }
 
@@ -316,6 +388,75 @@ async fn slow_network_does_not_hold_up_download() {
     let total: f64 = s.links.iter().map(|l| l.bytes as f64).sum();
     assert!(took < Duration::from_secs(3), "took {took:?}; links {:?}", s.links);
     assert!(fast / total > 0.75, "fast link carried only {:.0}%: {:?}", fast * 100.0 / total, s.links);
+}
+
+/// A server that allows one request at a time per client IP and answers 429 to the
+/// rest (what Hetzner's and OVH's test mirrors do). Each network must settle on one
+/// connection instead of being dropped, and both networks still share the work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rate_limited_server_one_connection_per_network() {
+    let body = data(3 * 1024 * 1024, 13);
+    let mut srv = Srv::new(body.clone(), true);
+    srv.per_ip_limit = Some(1);
+    srv.delay_all = Some(Duration::from_millis(3)); // long enough for the ramp to try
+    let srv = Arc::new(srv);
+    let url = start(srv.clone()).await;
+    let b = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let links = vec![Link::new("net-a", IpAddr::V4(Ipv4Addr::LOCALHOST)), Link::new("net-b", b)];
+    let out = out_path("ratelimit");
+
+    let s = dm_core::download(&url, &out, &links, opts()).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    assert!(s.links.iter().all(|l| l.disabled.is_none()), "no network may be dropped: {:?}", s.links);
+    assert!(s.links.iter().all(|l| l.bytes > 0), "both networks should carry data: {:?}", s.links);
+    assert!(srv.rejected_429.load(SeqCst) > 0, "test should actually exercise 429s");
+    assert!(s.links.iter().all(|l| l.connections == 1), "should settle on 1 connection each: {:?}", s.links);
+}
+
+/// Modelled on the real case (phone ~140 Mbit/s + Wi-Fi ~20 Mbit/s against a mirror
+/// allowing one request per IP, which counts a cut-off connection for a while): adding
+/// a much slower network must not make the download slower than the fast one alone.
+/// Note: on loopback this passes with the old "take half" stealing too, so it guards
+/// the behaviour but did not reproduce the real-network slowdown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_second_network_never_slows_download() {
+    let body = data(2 * 1024 * 1024, 14);
+    let fast = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let slow = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let server = || {
+        let mut srv = Srv::new(body.clone(), true);
+        srv.per_ip_limit = Some(1);
+        // Multiples of Windows' ~15.6 ms timer tick, so the 8x ratio survives rounding.
+        srv.delay_all = Some(Duration::from_millis(16));
+        srv.slow = Some((slow, Duration::from_millis(128)));
+        srv.release_delay = Some(Duration::from_millis(300));
+        Arc::new(srv)
+    };
+
+    // Real back-off timing: the bug was the fast network sitting in 429 back-off.
+    let o = || Options { retry_delay: Options::default().retry_delay, ..opts() };
+
+    let url = start(server()).await;
+    let t = Instant::now();
+    dm_core::download(&url, &out_path("fast-only"), &[Link::new("fast", fast)], o()).await.unwrap();
+    let fast_alone = t.elapsed();
+
+    let url = start(server()).await;
+    let out = out_path("fast-and-slow");
+    let t = Instant::now();
+    let s = dm_core::download(&url, &out, &[Link::new("fast", fast), Link::new("slow", slow)], o()).await.unwrap();
+    let both = t.elapsed();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    let slow_bytes = s.links.iter().find(|l| l.name == "slow").unwrap().bytes as f64;
+    let total: f64 = s.links.iter().map(|l| l.bytes as f64).sum();
+    assert!(
+        both.as_secs_f64() <= fast_alone.as_secs_f64() * 1.10,
+        "both networks took {both:?}, fast alone {fast_alone:?}; links {:?}",
+        s.links
+    );
+    assert!(slow_bytes / total <= 0.30, "slow network took {:.0}% of the file: {:?}", slow_bytes * 100.0 / total, s.links);
 }
 
 /// `bytes=0-` on an empty file is unsatisfiable (416); that must not be an error.

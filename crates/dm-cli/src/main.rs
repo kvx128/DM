@@ -121,10 +121,13 @@ async fn get(
     let received: u64 = s.links.iter().map(|l| l.bytes).sum::<u64>().max(1);
     for l in &s.links {
         println!(
-            "  {:<24} {:>10}  {:>4.0}%{}",
+            "  {:<24} {:>10}  {:>4.0}%  {:>12}  {} conn{}{}",
             l.name,
             fmt_bytes(l.bytes),
             l.bytes as f64 * 100.0 / received as f64,
+            fmt_bps(l.bps),
+            l.connections,
+            if l.throttled { "  (server rate-limited this network)" } else { "" },
             l.disabled.as_ref().map_or(String::new(), |r| format!("  (dropped: {r})"))
         );
     }
@@ -191,7 +194,7 @@ fn print_progress(p: &Progress) {
         .iter()
         .map(|l| match &l.disabled {
             Some(_) => format!("{} off", l.name),
-            None => format!("{} {}", l.name, fmt_bps(l.bps)),
+            None => format!("{} {} ×{}", l.name, fmt_bps(l.bps), l.connections),
         })
         .collect::<Vec<_>>()
         .join(" | ");

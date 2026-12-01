@@ -34,6 +34,14 @@ const WRITE_BUF: usize = 256 * 1024;
 const ENDGAME_MIN_AGE: Duration = Duration::from_millis(500);
 /// ...and whose current copy is estimated to need at least this much longer.
 const ENDGAME_MIN_ETA: Duration = Duration::from_secs(1);
+/// Another connection is only added if the last one raised the link's speed this much.
+const RAMP_MIN_GAIN: f64 = 1.10;
+/// Consecutive "slow down" replies (429/503) before a link is given up on (≈ 3 min of
+/// exponential back-off).
+const MAX_THROTTLES: u32 = 10;
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// After the server pushes back, wait this long before trying another connection again.
+const RAMP_HOLD: Duration = Duration::from_secs(10);
 const USER_AGENT: &str = concat!("dm/", env!("CARGO_PKG_VERSION"));
 
 pub type ProgressFn = Arc<dyn Fn(&Progress) + Send + Sync>;
@@ -55,6 +63,10 @@ pub struct Options {
     pub overwrite: bool,
     pub progress: Option<ProgressFn>,
     pub progress_interval: Duration,
+    /// Each link starts with one connection; every `ramp_interval` another is added
+    /// (up to `connections_per_link`) while it still raises the link's speed and the
+    /// server hasn't asked us to slow down.
+    pub ramp_interval: Duration,
 }
 
 impl Default for Options {
@@ -68,6 +80,7 @@ impl Default for Options {
             overwrite: false,
             progress: None,
             progress_interval: Duration::from_millis(500),
+            ramp_interval: Duration::from_secs(1),
         }
     }
 }
@@ -79,6 +92,10 @@ pub struct LinkProgress {
     pub bytes: u64,
     /// Smoothed current speed, bits per second.
     pub bps: f64,
+    /// Connections currently allowed on this link (adaptive).
+    pub connections: usize,
+    /// The server asked this link to slow down (HTTP 429/503) at least once.
+    pub throttled: bool,
     /// Why the link was dropped from this download, if it was.
     pub disabled: Option<String>,
 }
@@ -226,6 +243,63 @@ struct LinkState {
     bytes: AtomicU64,
     failures: AtomicU32,
     disabled: Mutex<Option<String>>,
+    /// Workers allowed to run on this link right now (1..=max_conns).
+    cap: AtomicUsize,
+    max_conns: usize,
+    /// Stop adding connections for good (the last one added no speed).
+    ramp_done: AtomicBool,
+    /// Don't add connections before this (set when the server pushed back).
+    ramp_hold: Mutex<Option<Instant>>,
+    /// Consecutive 429/503 replies; reset by any finished chunk.
+    throttles: AtomicU32,
+    was_throttled: AtomicBool,
+    /// Smoothed link speed in bits/s (f64 bits), updated by the reporter.
+    rate_bits: AtomicU64,
+}
+
+impl LinkState {
+    fn new(link: &Link, max_conns: usize) -> Result<Self, Error> {
+        Ok(Self {
+            link: link.clone(),
+            client: build_client(link, max_conns)?,
+            bytes: AtomicU64::new(0),
+            failures: AtomicU32::new(0),
+            disabled: Mutex::new(None),
+            cap: AtomicUsize::new(1),
+            max_conns,
+            ramp_done: AtomicBool::new(max_conns <= 1),
+            ramp_hold: Mutex::new(None),
+            throttles: AtomicU32::new(0),
+            was_throttled: AtomicBool::new(false),
+            rate_bits: AtomicU64::new(0f64.to_bits()),
+        })
+    }
+
+    /// Measured speed per connection (bits/s); 0 until something was measured.
+    fn conn_rate(&self) -> f64 {
+        f64::from_bits(self.rate_bits.load(Relaxed)) / self.cap.load(Relaxed).max(1) as f64
+    }
+
+    /// Drop one connection (never below one) and pause growing for `RAMP_HOLD`. A
+    /// single 429 used to pin the link at fewer connections for the whole download.
+    fn shed(&self) {
+        self.hold_ramp();
+        let _ = self.cap.try_update(AcqRel, Acquire, |c| (c > 1).then(|| c - 1));
+    }
+
+    fn hold_ramp(&self) {
+        *self.ramp_hold.lock().unwrap() = Some(Instant::now() + RAMP_HOLD);
+    }
+
+    fn ramp_held(&self, now: Instant) -> bool {
+        self.ramp_hold.lock().unwrap().is_some_and(|until| now < until)
+    }
+}
+
+/// `Retry-After` in seconds (the HTTP-date form is rare for downloads and ignored).
+fn retry_after(resp: &Response) -> Option<Duration> {
+    let secs: u64 = resp.headers().get(header::RETRY_AFTER)?.to_str().ok()?.trim().parse().ok()?;
+    Some(Duration::from_secs(secs).min(Duration::from_secs(120)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -246,6 +320,8 @@ enum ChunkErr {
     Rejected(u16),
     /// Network hiccup or 5xx — retry with back-off.
     Transient(String),
+    /// Server asked us to slow down (429/503) — use fewer connections and back off.
+    Throttled(u16, Option<Duration>),
     Io(std::io::Error),
 }
 
@@ -267,13 +343,13 @@ struct Shared {
     stop: AtomicBool,
     fatal: Mutex<Option<Error>>,
     opts: Options,
-    /// Total workers across all links (for fair-share span sizing).
-    n_workers: usize,
+    /// Workers per link; worker `wid` belongs to link `wid / conns`.
+    conns: usize,
 }
 
-/// Longest run of consecutive chunks reserved by one worker other than `me`.
-fn longest_foreign_run(slots: &[Slot], me: usize) -> Option<(usize, usize)> {
-    let mut best: Option<(usize, usize)> = None;
+/// Runs of consecutive chunks reserved by one worker other than `me`: (first, last, wid).
+fn foreign_runs(slots: &[Slot], me: usize) -> Vec<(usize, usize, usize)> {
+    let mut runs = Vec::new();
     let mut i = 0;
     while i < slots.len() {
         if let Slot::Reserved { wid } = slots[i]
@@ -283,13 +359,11 @@ fn longest_foreign_run(slots: &[Slot], me: usize) -> Option<(usize, usize)> {
             while i + 1 < slots.len() && slots[i + 1] == (Slot::Reserved { wid }) {
                 i += 1;
             }
-            if best.is_none_or(|(s, e)| i - start > e - s) {
-                best = Some((start, i));
-            }
+            runs.push((start, i, wid));
         }
         i += 1;
     }
-    best
+    runs
 }
 
 impl Shared {
@@ -315,7 +389,7 @@ impl Shared {
     /// Next span of chunks `(first, last)` for worker `wid` on link `li`, fetched with a
     /// single range request so there is no idle round trip between chunks:
     /// 1. a run of pending chunks, a fair share of what is left;
-    /// 2. otherwise the back half of the longest run another worker has reserved;
+    /// 2. otherwise a speed-proportional share of the run that will finish last;
     /// 3. otherwise (endgame) a duplicate of a chunk another link is fetching too slowly.
     fn take(&self, li: usize, wid: usize) -> Option<(usize, usize)> {
         let mut slots = self.slots.lock().unwrap();
@@ -330,7 +404,8 @@ impl Shared {
 
         let pending = slots.iter().filter(|s| **s == Slot::Pending).count();
         if pending > 0 {
-            let share = pending.div_ceil(self.n_workers).max(1);
+            let workers: usize = self.links.iter().map(|l| l.cap.load(Relaxed)).sum::<usize>().max(1);
+            let share = pending.div_ceil(workers).max(1);
             let first = slots.iter().position(|s| *s == Slot::Pending)?;
             let mut last = first;
             while last + 1 < slots.len() && last + 1 - first < share && slots[last + 1] == Slot::Pending {
@@ -338,9 +413,31 @@ impl Shared {
             }
             return claim(&mut slots, first, last);
         }
-        if let Some((s, e)) = longest_foreign_run(&slots, wid) {
-            let n = (e - s + 1).div_ceil(2);
-            return claim(&mut slots, e + 1 - n, e);
+        // Take over the end of the run that will finish last, sized so both sides finish
+        // together: a share t/(t+v) of it, where t and v are the per-connection speeds of
+        // this link and the run's owner. A slow network therefore takes only a little from
+        // a fast one (taking half used to leave the fast one idle while the slow one
+        // crawled). With no speed measured yet for this link, take a single chunk.
+        let me = self.links[li].conn_rate();
+        let mut best: Option<(usize, usize, f64, f64)> = None; // (first, last, owner rate, eta)
+        for (s, e, owner) in foreign_runs(&slots, wid) {
+            let v = self.links[owner / self.conns].conn_rate();
+            let bytes = (e - s + 1) as f64 * self.chunk_size as f64;
+            let eta = if v > 0.0 { bytes * 8.0 / v } else { f64::INFINITY };
+            if best.is_none_or(|b| eta > b.3) {
+                best = Some((s, e, v, eta));
+            }
+        }
+        if let Some((s, e, v, _)) = best {
+            let len = e - s + 1;
+            let n = match (me > 0.0, v > 0.0) {
+                (true, true) => (len as f64 * me / (me + v)).floor() as usize,
+                (true, false) => len.div_ceil(2),
+                (false, _) => 1,
+            };
+            if n >= 1 {
+                return claim(&mut slots, e + 1 - n.min(len), e);
+            }
         }
         if self.links.len() < 2 {
             return None;
@@ -448,12 +545,36 @@ impl Shared {
                 self.disable(li, format!("server refused this network (HTTP {code})"));
             }
             ChunkErr::Transient(msg) => {
-                let n = self.links[li].failures.fetch_add(1, AcqRel) + 1;
+                let link = &self.links[li];
+                // Fewer connections first; give the link up only if failures continue.
+                link.shed();
+                let n = link.failures.fetch_add(1, AcqRel) + 1;
                 if n > self.opts.max_retries {
                     self.disable(li, msg);
                 } else {
                     tokio::time::sleep(self.opts.retry_delay * n).await;
                 }
+            }
+            ChunkErr::Throttled(code, hint) => {
+                // "Slow down" is not a broken network: shed a connection and wait. Other
+                // networks pick up the work this worker just released meanwhile.
+                let link = &self.links[li];
+                link.was_throttled.store(true, Relaxed);
+                link.shed();
+                // Rate limiters (e.g. Hetzner's mirrors: ~8 requests, then ~1 per 2 s,
+                // refused requests counting too) are per address: every extra connection
+                // costs requests, so stop adding them on this network for this download.
+                link.ramp_done.store(true, Relaxed);
+                let n = link.throttles.fetch_add(1, AcqRel) + 1;
+                if n > MAX_THROTTLES {
+                    self.disable(li, format!("server kept refusing with HTTP {code} (rate limited)"));
+                    return;
+                }
+                // Without a Retry-After hint, start at 2 s (with default settings) and
+                // double: quick retries were measured to keep a request quota exhausted.
+                let backoff =
+                    hint.unwrap_or_else(|| (self.opts.retry_delay * 4 * 2u32.pow((n - 1).min(8))).min(MAX_BACKOFF));
+                tokio::time::sleep(backoff).await;
             }
         }
     }
@@ -500,6 +621,9 @@ impl Shared {
             s if matches!(s.as_u16(), 401 | 403 | 404 | 407 | 410 | 451) => {
                 return Err(ChunkErr::Rejected(s.as_u16()));
             }
+            s if matches!(s.as_u16(), 429 | 503) => {
+                return Err(ChunkErr::Throttled(s.as_u16(), retry_after(&resp)));
+            }
             s => return Err(ChunkErr::Transient(format!("HTTP {s}"))),
         }
         match parse_content_range(&resp) {
@@ -540,6 +664,7 @@ impl Shared {
                 if chunk_full {
                     self.release(*cur, true);
                     link.failures.store(0, Relaxed);
+                    link.throttles.store(0, Relaxed);
                     if *cur == span.1 || !self.advance(li, wid, *cur + 1) {
                         // Span finished, or the rest was stolen: dropping `resp`
                         // closes this connection.
@@ -579,6 +704,8 @@ impl Shared {
                     name: l.link.name.clone(),
                     bytes: l.bytes.load(Relaxed),
                     bps: bps.get(i).copied().unwrap_or(0.0),
+                    connections: l.cap.load(Relaxed),
+                    throttled: l.was_throttled.load(Relaxed),
                     disabled: l.disabled.lock().unwrap().clone(),
                 })
                 .collect(),
@@ -588,10 +715,18 @@ impl Shared {
 
 type Span = (usize, usize);
 
-async fn worker(sh: Arc<Shared>, li: usize, wid: usize, mut first: Option<(Span, Response)>) {
+/// Worker `k` (0-based within its link) only runs while `k < cap` for that link.
+async fn worker(sh: Arc<Shared>, li: usize, k: usize, wid: usize, mut first: Option<(Span, Response)>) {
     loop {
         if sh.stop.load(Acquire) || sh.is_disabled(li) {
             return;
+        }
+        if first.is_none() && k >= sh.links[li].cap.load(Acquire) {
+            if sh.remaining.load(Acquire) == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
         }
         let (span, pre) = match first.take() {
             Some((s, r)) => (s, Some(r)),
@@ -626,6 +761,8 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> tokio::task::Joi
         let n = sh.links.len();
         let mut last = vec![0u64; n];
         let mut bps = vec![0f64; n];
+        let mut last_ramp = vec![Instant::now(); n];
+        let mut bps_at_ramp = vec![0f64; n];
         let mut t = Instant::now();
         let mut tick = tokio::time::interval(sh.opts.progress_interval);
         tick.tick().await;
@@ -637,7 +774,29 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> tokio::task::Joi
                 let b = l.bytes.load(Relaxed);
                 let inst = (b - last[i]) as f64 * 8.0 / dt;
                 bps[i] = if bps[i] == 0.0 { inst } else { 0.6 * bps[i] + 0.4 * inst };
+                l.rate_bits.store(bps[i].to_bits(), Relaxed);
                 last[i] = b;
+
+                // Adaptive connections: add one while it still pays off.
+                let cap = l.cap.load(Acquire);
+                if l.ramp_done.load(Relaxed) || cap >= l.max_conns || bps[i] <= 0.0 {
+                    continue;
+                }
+                if l.ramp_held(t) {
+                    // Retry once the hold ends, judged afresh (old baseline is stale).
+                    bps_at_ramp[i] = 0.0;
+                    continue;
+                }
+                if t.duration_since(last_ramp[i]) < sh.opts.ramp_interval {
+                    continue;
+                }
+                if cap == 1 || bps[i] > bps_at_ramp[i] * RAMP_MIN_GAIN {
+                    l.cap.store(cap + 1, Release);
+                    bps_at_ramp[i] = bps[i];
+                    last_ramp[i] = t;
+                } else {
+                    l.ramp_done.store(true, Relaxed);
+                }
             }
             if let Some(cb) = &sh.opts.progress {
                 cb(&sh.snapshot(&bps));
@@ -734,18 +893,7 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
     let jpath = journal_path(out);
     let conns = opts.connections_per_link.max(1);
 
-    let states = links
-        .iter()
-        .map(|l| {
-            Ok(LinkState {
-                link: l.clone(),
-                client: build_client(l, conns)?,
-                bytes: AtomicU64::new(0),
-                failures: AtomicU32::new(0),
-                disabled: Mutex::new(None),
-            })
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
+    let states = links.iter().map(|l| LinkState::new(l, conns)).collect::<Result<Vec<_>, Error>>()?;
 
     // A previous run's journal is only trusted if it has a validator to check against.
     let prev = Journal::load(&jpath).filter(|j| j.url == url && j.validator.is_some() && part.exists());
@@ -770,14 +918,23 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
     });
     let probe_end = prev.as_ref().zip(probe_last_idx).map(|(j, last)| ((last as u64 + 1) * cs).min(j.total) - 1);
 
-    let (winner, resp) = probe_race(
-        &states,
-        url,
-        probe_start,
-        probe_end,
-        prev.as_ref().and_then(|j| j.validator.as_deref()),
-    )
-    .await?;
+    // If every link is told to slow down (429/503) on the very first request, wait and
+    // try again a few times rather than failing outright.
+    let mut attempt = 0u32;
+    let (winner, resp) = loop {
+        let r = probe_race(&states, url, probe_start, probe_end, prev.as_ref().and_then(|j| j.validator.as_deref())).await;
+        match r {
+            Err(Error::Status(429 | 503)) if attempt < 4 => {
+                attempt += 1;
+                for l in &states {
+                    l.was_throttled.store(true, Relaxed);
+                    l.hold_ramp();
+                }
+                tokio::time::sleep((opts.retry_delay * 2u32.pow(attempt)).min(MAX_BACKOFF)).await;
+            }
+            other => break other?,
+        }
+    };
     let ttfb = started.elapsed();
 
     if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
@@ -865,7 +1022,7 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
         stop: AtomicBool::new(false),
         fatal: Mutex::new(None),
         opts: opts.clone(),
-        n_workers: links.len() * conns,
+        conns,
     });
     if sh.validator.is_some() {
         let _ = sh.journal().save(&jpath);
@@ -878,7 +1035,7 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
         for k in 0..conns {
             let wid = li * conns + k;
             let pre = if wid == winner_wid { first.take() } else { None };
-            workers.spawn(worker(sh.clone(), li, wid, pre));
+            workers.spawn(worker(sh.clone(), li, k, wid, pre));
         }
     }
     while workers.join_next().await.is_some() {}
@@ -945,7 +1102,7 @@ async fn single_stream(
         stop: AtomicBool::new(false),
         fatal: Mutex::new(None),
         opts: opts.clone(),
-        n_workers: 1,
+        conns: 1,
     });
     let reporter = spawn_reporter(sh.clone(), None);
     let result: Result<u64, Error> = async {
@@ -1005,6 +1162,8 @@ fn final_links(sh: &Shared, elapsed: Duration) -> Vec<LinkProgress> {
                 name: l.link.name.clone(),
                 bytes,
                 bps: bytes as f64 * 8.0 / secs,
+                connections: l.cap.load(Relaxed),
+                throttled: l.was_throttled.load(Relaxed),
                 disabled: l.disabled.lock().unwrap().clone(),
             }
         })
