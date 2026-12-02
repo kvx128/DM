@@ -445,6 +445,8 @@ mod tests {
             throttled: false,
             disabled: dropped.then(|| "gone".to_string()),
             parked: false,
+            source: 0,
+            started: true,
         };
         let links = vec![
             entry("Wi-Fi", "a.example", 10e6, 2, 5, false),

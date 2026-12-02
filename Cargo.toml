@@ -8,3 +8,9 @@ default-members = ["crates/dm-core", "crates/dm-cli"]
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# librqbit can't bind to one network on Windows; these copies add that (marked "dm patch").
+# See PLAN.md section 15.
+[patch.crates-io]
+librqbit = { path = "patches/librqbit" }
+librqbit-dualstack-sockets = { path = "patches/librqbit-dualstack-sockets" }

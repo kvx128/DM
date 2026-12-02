@@ -11,7 +11,7 @@ use axum::{
 };
 use bytes::Bytes;
 use futures_util::StreamExt;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 struct Srv {
@@ -162,7 +162,14 @@ async fn pause_stops_and_resume_continues() {
     m.resume(id);
     wait_for("done", || job(&m, id).state == State::Done).await;
     assert_eq!(std::fs::read(&out).unwrap(), srv.data);
-    assert!(job(&m, id).finished.unwrap().resumed >= 1 << 20, "resumed from the journal");
+    // Counted over both runs: had the second started over, the networks would have
+    // carried the first run's megabyte twice.
+    let j = job(&m, id);
+    let carried: u64 = j.nets.iter().map(|n| n.bytes).sum();
+    let total = srv.data.len() as u64;
+    assert!(carried >= total && carried < total + (1 << 20), "resumed from the journal: {carried} bytes for {total}");
+    let f = j.finished.unwrap();
+    assert!(f.secs > 0.0 && f.resumed == 0, "{f:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -194,11 +201,16 @@ async fn turning_a_network_off_moves_the_download_to_the_others() {
     let id = add(&m, &url);
     wait_for("both networks busy", || job(&m, id).nets.iter().filter(|n| n.bytes > 0).count() == 2).await;
 
+    let net = |j: &JobView, name: &str| j.nets.iter().find(|n| n.name == name).cloned();
     m.set_network("net-b", false);
     assert!(!m.view().networks.iter().find(|n| n.name == "net-b").unwrap().on);
+    let a_before = net(&job(&m, id), "net-a").unwrap().bytes;
+    let b_total = net(&job(&m, id), "net-b").unwrap().bytes;
     wait_for("restarted on net-a alone", || {
         let j = job(&m, id);
-        j.state == State::Running && j.nets.len() == 1 && j.nets[0].name == "net-a" && j.nets[0].bytes > 0
+        let (a, b) = (net(&j, "net-a").unwrap(), net(&j, "net-b").unwrap());
+        // net-b keeps what it carried (totals over runs), and carries no more.
+        j.state == State::Running && a.bytes > a_before + (256 << 10) && b.connections == 0 && b.bytes == b_total
     })
     .await;
     srv.delay_ms.store(0, SeqCst);
@@ -299,4 +311,401 @@ async fn bad_input_is_refused() {
     assert!(bad(NewDownload { url: "https://x/y".into(), sha256: Some("abc".into()), ..Default::default() })
         .contains("SHA-256"));
     assert!(m.view().jobs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_added_mid_download_joins_in_and_totals_survive_the_restart() {
+    let (url, srv) = server(8 * 1024 * 1024, 4).await;
+    let (mirror, _m) = server(8 * 1024 * 1024, 4).await;
+    let d = dir("add-mirror");
+    let m = manager(&d);
+    let id = add(&m, &url);
+    wait_for("1 MiB done", || job(&m, id).done >= 1 << 20).await;
+    let before: u64 = job(&m, id).nets.iter().map(|n| n.bytes).sum();
+
+    m.add_mirrors(id, &[mirror.clone(), url.clone(), " ".into()]).unwrap();
+    let j = job(&m, id);
+    assert_eq!(j.mirrors, vec![mirror.clone()], "the link itself and blanks aren't added");
+    assert_eq!(j.sources.len(), 2);
+    assert!(j.sources[0].primary && !j.sources[1].primary);
+    wait_for("the new server sends data", || job(&m, id).sources[1].bytes > 0).await;
+    let during: u64 = job(&m, id).nets.iter().map(|n| n.bytes).sum();
+    assert!(during >= before, "data counted before the restart is kept: {during} < {before}");
+
+    srv.delay_ms.store(0, SeqCst);
+    wait_for("done", || job(&m, id).state == State::Done).await;
+    let j = job(&m, id);
+    assert_eq!(std::fs::read(&j.out).unwrap(), srv.data);
+    let by_server: u64 = j.sources.iter().map(|s| s.bytes).sum();
+    let by_net: u64 = j.nets.iter().map(|n| n.bytes).sum();
+    assert!(by_server >= srv.data.len() as u64 && by_net >= srv.data.len() as u64, "{by_server} / {by_net}");
+    assert!(j.sources.iter().all(|s| s.state == "idle" && s.bps == 0.0), "{:?}", j.sources);
+
+    m.remove_mirror(id, &mirror);
+    m.remove_mirror(id, &url);
+    assert_eq!(job(&m, id).sources.len(), 1, "a mirror can be removed, the link itself can't");
+}
+
+/// A server that lists a mirror in a `Link` header, sends a `Digest`, and publishes
+/// `<file>.sha256`.
+async fn described_server(data: Bytes, mirror: String) -> String {
+    use sha2::Digest as _;
+    let hex = hex::encode(sha2::Sha256::digest(&data));
+    let app = Router::new()
+        .route(
+            "/file.bin",
+            get(move || async move {
+                Response::builder()
+                    .header(header::CONTENT_LENGTH, data.len())
+                    .header(header::LINK, format!("<{mirror}>; rel=duplicate; pri=1; geo=nl"))
+                    .body(Body::from(data))
+                    .unwrap()
+            }),
+        )
+        .route("/file.bin.sha256", get(move || async move { format!("{hex}  file.bin\n") }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/file.bin")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn finds_and_tests_mirrors() {
+    use sha2::Digest as _;
+    let (mirror, msrv) = server(300 * 1024, 0).await;
+    let url = described_server(msrv.data.clone(), mirror.clone()).await;
+    let d = dir("find");
+    let m = manager(&d);
+
+    let (network, found) = m.find_mirrors(&url).await.unwrap();
+    assert_eq!(network, "net-a");
+    assert_eq!(found.mirrors.len(), 1, "{found:?}");
+    assert_eq!(found.mirrors[0].url, mirror);
+    assert_eq!(found.mirrors[0].location.as_deref(), Some("NL"));
+    assert_eq!(found.sha256.as_deref(), Some(hex::encode(sha2::Sha256::digest(&msrv.data)).as_str()));
+    assert_eq!(found.size, Some(msrv.data.len() as u64));
+
+    let gone = mirror.replace("file.bin", "missing/file.bin");
+    let (_, tested) = m.test_mirrors(&[mirror.clone(), gone], Some(msrv.data.len() as u64)).await.unwrap();
+    assert!(tested[0].ok && tested[0].size == Some(msrv.data.len() as u64) && tested[0].bps.is_some(), "{:?}", tested[0]);
+    assert!(!tested[1].ok && tested[1].problem.is_some(), "{:?}", tested[1]);
+    let (_, wrong_size) = m.test_mirrors(&[mirror], Some(5)).await.unwrap();
+    assert!(!wrong_size[0].ok && wrong_size[0].problem.as_deref().unwrap().contains("different"), "{:?}", wrong_size[0]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mirror_lists_and_the_lookup_network_are_kept() {
+    let d = dir("groups");
+    let m = manager(&d);
+    assert!(!m.groups().is_empty(), "dm's own list to start with");
+    let mine = MirrorGroup { name: "Mine".into(), bases: vec!["https://a.example/pub".into(), "https://b.example/pub/".into()] };
+    assert!(m.set_groups(vec![MirrorGroup { bases: vec!["ftp://x".into(), "https://y/".into()], ..mine.clone() }]).is_err());
+    m.set_groups(vec![mine]).unwrap();
+    m.set_lookup_network(Some("net-b".into()));
+    drop(m);
+
+    let m = manager(&d);
+    let g = m.groups();
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].bases, vec!["https://a.example/pub/", "https://b.example/pub/"], "bases end with /");
+    assert_eq!(m.view().lookup_network.as_deref(), Some("net-b"));
+    m.set_groups(Vec::new()).unwrap();
+    assert!(m.groups().len() > 1, "an empty list brings dm's own back");
+}
+
+#[test]
+fn categories_by_extension() {
+    assert_eq!(category("a.ISO"), "Disk images");
+    assert_eq!(category("movie.mkv"), "Video");
+    assert_eq!(category("x.tar.gz"), "Compressed");
+    assert_eq!(category("README"), "Other");
+}
+
+// ---------------------------------------------------------------------------
+// Torrents, over loopback: a librqbit seeder on 127.0.0.1 and the queue's session
+// (unbound, no DHT or trackers) told about it.
+// ---------------------------------------------------------------------------
+
+use crate::torrents::{NewTorrent, Source};
+use librqbit::{ListenerOptions, SessionOptions};
+
+fn local_session_opts() -> SessionOptions {
+    SessionOptions {
+        dht: None,
+        disable_trackers: true,
+        disable_local_service_discovery: true,
+        ipv4_only: true,
+        listen: Some(ListenerOptions {
+            listen_addr: "127.0.0.1:0".parse().unwrap(),
+            ipv4_only: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// A two-file torrent "movie" (3 MiB + 1 MiB) and a session seeding it.
+async fn seeder(d: &Path) -> (Vec<u8>, Arc<Session>, SocketAddr, Vec<u8>, Vec<u8>) {
+    let src = d.join("seed").join("movie");
+    std::fs::create_dir_all(&src).unwrap();
+    let a: Vec<u8> = (0..3 * 1024 * 1024).map(|i| (i * 7 % 253) as u8).collect();
+    let b: Vec<u8> = (0..1024 * 1024).map(|i| (i * 13 % 241) as u8).collect();
+    std::fs::write(src.join("a.bin"), &a).unwrap();
+    std::fs::write(src.join("b.bin"), &b).unwrap();
+    let made = librqbit::create_torrent(
+        &src,
+        librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(256 * 1024) },
+        &librqbit::spawn_utils::BlockingSpawner::new(2),
+    )
+    .await
+    .unwrap();
+    let bytes = made.as_bytes().unwrap().to_vec();
+    let s = Session::new_with_opts(d.join("seed"), local_session_opts()).await.unwrap();
+    let h = s
+        .add_torrent(
+            AddTorrent::from_bytes(bytes.clone()),
+            Some(AddTorrentOptions { output_folder: Some(src.display().to_string()), overwrite: true, ..Default::default() }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    let t = Instant::now();
+    while !h.stats().finished {
+        assert!(t.elapsed() < Duration::from_secs(15), "seeder checked its files");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let addr = s.listen_addr().expect("seeder listens");
+    (bytes, s, addr, a, b)
+}
+
+fn local_torrents(peers: Vec<SocketAddr>) -> TorrentOptions {
+    TorrentOptions {
+        bind: false,
+        dht: false,
+        trackers: false,
+        listen_ip: Some("127.0.0.1".parse().unwrap()),
+        initial_peers: peers,
+    }
+}
+
+fn add_t(m: &Manager, bytes: &[u8], folder: &Path, only: Option<Vec<usize>>, ratio: f64) -> u64 {
+    m.add_torrent(NewTorrent {
+        source: Source { bytes: Some(bytes.to_vec()), ..Default::default() },
+        folder: Some(folder.display().to_string()),
+        only_files: only,
+        seed_ratio: ratio,
+        paused: false,
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reads_torrent_files_and_magnets() {
+    let d = dir("t-info");
+    let (bytes, s, ..) = seeder(&d).await;
+    let info = torrents::inspect(&Source { bytes: Some(bytes.clone()), ..Default::default() }).unwrap();
+    assert_eq!(info.name.as_deref(), Some("movie"));
+    assert_eq!(info.total, Some(4 * 1024 * 1024));
+    assert!(!info.single_file);
+    let mut names: Vec<(String, u64)> = info.files.iter().map(|f| (f.path.clone(), f.size)).collect();
+    names.sort();
+    assert_eq!(names, vec![("a.bin".into(), 3 * 1024 * 1024), ("b.bin".into(), 1024 * 1024)]);
+
+    let mg = format!("magnet:?xt=urn:btih:{}&dn=Some%20Name&tr=udp%3A%2F%2Ftracker.example%3A1337", info.info_hash);
+    let mi = torrents::inspect(&Source { magnet: Some(mg), ..Default::default() }).unwrap();
+    assert_eq!(mi.info_hash, info.info_hash);
+    assert_eq!(mi.name.as_deref(), Some("Some Name"));
+    assert_eq!(mi.trackers, vec!["udp://tracker.example:1337".to_string()]);
+    assert!(torrents::inspect(&Source { bytes: Some(b"not a torrent".to_vec()), ..Default::default() }).is_err());
+    assert!(torrents::inspect(&Source { magnet: Some("magnet:?dn=x".into()), ..Default::default() }).is_err());
+    assert_eq!(torrents::safe_name("..\\evil/name:"), "_evil_name_");
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrent_downloads_shares_to_its_ratio_and_is_kept() {
+    let d = dir("t-run");
+    let (bytes, seed, seed_addr, a, b) = seeder(&d).await;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    let dl = d.join("dl");
+    let id = add_t(&m, &bytes, &dl, None, 1.0);
+
+    wait_for("torrent downloaded", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(dl.join("movie").join("a.bin")).unwrap(), a);
+    assert_eq!(std::fs::read(dl.join("movie").join("b.bin")).unwrap(), b);
+    let j = job(&m, id);
+    assert_eq!(j.kind, "torrent");
+    assert_eq!(j.total, Some(4 * 1024 * 1024));
+    assert!(j.finished.is_some());
+    let t = j.torrent.clone().unwrap();
+    assert!(t.seeding, "below ratio 1.0, it keeps sharing");
+    assert_eq!(t.network.as_deref(), Some("net-a"), "torrents use one network");
+    assert!(t.files.iter().all(|f| f.done == f.size), "{:?}", t.files);
+    let v = m.view();
+    assert!(v.networks.iter().find(|n| n.name == "net-a").unwrap().used >= 4 * 1024 * 1024);
+    assert_eq!(v.networks.iter().find(|n| n.name == "net-b").unwrap().used, 0);
+
+    // The first seeder leaves; a new peer can only get the data from dm, which uploads
+    // it all, reaches ratio 1.0 and stops sharing.
+    seed.stop().await;
+    let dm_addr = m.swarm.lock().await.as_ref().unwrap().1.listen_addr().unwrap();
+    let leech = Session::new_with_opts(d.join("leech"), local_session_opts()).await.unwrap();
+    let lh = leech
+        .add_torrent(
+            AddTorrent::from_bytes(bytes.clone()),
+            Some(AddTorrentOptions {
+                output_folder: Some(d.join("leech").display().to_string()),
+                initial_peers: Some(vec![dm_addr]),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    wait_for("dm stops sharing at ratio 1.0", || {
+        let t = job(&m, id).torrent.unwrap();
+        !t.seeding && t.ratio >= 1.0
+    })
+    .await;
+    assert!(lh.stats().finished, "the new peer got everything from dm");
+    leech.stop().await;
+
+    // Kept across a restart, with its upload count and a copy of the .torrent.
+    let up = job(&m, id).torrent.unwrap().uploaded;
+    drop(m);
+    let m2 = manager(&d);
+    let j = job(&m2, id);
+    assert_eq!(j.kind, "torrent");
+    assert_eq!(j.state, State::Done);
+    assert_eq!(j.torrent.unwrap().uploaded, up);
+    assert_eq!(d.join("torrents").read_dir().unwrap().count(), 1, "a copy of the .torrent is kept");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrent_file_choice_and_removal() {
+    let d = dir("t-pick");
+    let (bytes, seed, seed_addr, a, _) = seeder(&d).await;
+    let info = torrents::parse_meta(&bytes).unwrap();
+    let ia = info.files.iter().find(|f| f.path == "a.bin").unwrap().index;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    let dl = d.join("dl");
+    let id = add_t(&m, &bytes, &dl, Some(vec![ia]), 0.0);
+    wait_for("chosen file downloaded", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(dl.join("movie").join("a.bin")).unwrap(), a);
+    let j = job(&m, id);
+    assert_eq!(j.total, Some(3 * 1024 * 1024), "size counts the chosen file only");
+    assert!(!j.torrent.unwrap().seeding, "ratio 0: stops once finished");
+    // Nothing else running: the session stops, and the files aren't held open.
+    wait_for("session stopped", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
+    let f = dl.join("movie").join("a.bin");
+    std::fs::rename(&f, f.with_extension("moved")).expect("file not locked");
+    std::fs::rename(f.with_extension("moved"), &f).unwrap();
+    let twice = m.add_torrent(NewTorrent {
+        source: Source { bytes: Some(bytes.clone()), ..Default::default() },
+        folder: None,
+        only_files: None,
+        seed_ratio: 1.0,
+        paused: false,
+    });
+    assert!(twice.is_err(), "the same torrent twice is refused");
+
+    // Removing a finished torrent keeps its files.
+    m.remove(id);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(dl.join("movie").join("a.bin").exists());
+
+    // An unfinished one (no peers) is removed with its files, and only its files.
+    seed.stop().await;
+    m.set_torrent_options(local_torrents(vec![]));
+    let other = d.join("dl2");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("keep.txt"), b"mine").unwrap();
+    let id2 = add_t(&m, &bytes, &other, None, 0.0);
+    wait_for("started", || job(&m, id2).state == State::Running).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    m.remove(id2);
+    wait_for("its files deleted", || !other.join("movie").exists()).await;
+    assert!(other.join("keep.txt").exists(), "other files stay");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrents_never_use_a_mobile_network() {
+    let d = dir("t-mobile");
+    let phone_only: Discover = Arc::new(|| {
+        vec![LinkInfo {
+            name: "Ethernet 2".into(),
+            description: Some("Remote NDIS based Internet Sharing Device".into()),
+            index: 7,
+            kind: "Ethernet".into(),
+            ipv4: Some(Ipv4Addr::LOCALHOST),
+            gateway: Some(Ipv4Addr::LOCALHOST),
+            speed_bps: None,
+            usable: true,
+            reason: None,
+        }]
+    });
+    let m = Manager::new(Handle::current(), phone_only, Some(d.join("state.json")), d.clone(), base());
+    m.set_torrent_options(local_torrents(vec![]));
+    let mg = format!("magnet:?xt=urn:btih:{}", "ab".repeat(20));
+    let id = m
+        .add_torrent(NewTorrent {
+            source: Source { magnet: Some(mg), ..Default::default() },
+            folder: None,
+            only_files: None,
+            seed_ratio: 1.0,
+            paused: false,
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let j = job(&m, id);
+    assert_eq!(j.state, State::Queued);
+    assert!(j.error.unwrap().contains("mobile"));
+    assert!(m.swarm.lock().await.is_none(), "no BitTorrent session was started");
+    assert_eq!(m.view().torrent_network, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn added_paused_starts_nothing() {
+    let d = dir("t-paused");
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![]));
+    let mg = format!("magnet:?xt=urn:btih:{}", "cd".repeat(20));
+    let id = m
+        .add_torrent(NewTorrent {
+            source: Source { magnet: Some(mg), ..Default::default() },
+            folder: None,
+            only_files: None,
+            seed_ratio: 1.0,
+            paused: true,
+        })
+        .unwrap();
+    let (url, _srv) = server(64 * 1024, 0).await;
+    let web = m.add(NewDownload { url, paused: true, ..Default::default() }).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(job(&m, id).state, State::Paused);
+    assert_eq!(job(&m, web).state, State::Paused);
+    assert!(m.swarm.lock().await.is_none(), "no BitTorrent session was started");
+    assert!(m.view().networks.iter().all(|n| n.used == 0), "no data used");
+}
+
+/// The real thing on this machine: a session bound to the first network that isn't a
+/// phone, with DHT and trackers off (so it sends nothing). It must start, and listen on
+/// that network's address. `cargo test -p dm-app -- --ignored bound_session`
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a real network interface"]
+async fn bound_session_starts_on_a_real_network() {
+    let net = dm_core::discover()
+        .into_iter()
+        .filter(|n| n.usable && !looks_mobile(n))
+        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4? }))
+        .expect("a non-mobile network");
+    let opts = TorrentOptions { dht: false, trackers: false, ..TorrentOptions::default() };
+    let s = torrents::new_session(&net, &opts, dir("t-bound")).await.expect("bound session starts");
+    let addr = s.listen_addr().expect("listens");
+    assert_eq!(addr.ip(), std::net::IpAddr::V4(net.ip), "listens on {} only", net.name);
+    s.stop().await;
 }

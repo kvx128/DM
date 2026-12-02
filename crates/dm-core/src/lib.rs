@@ -8,6 +8,7 @@ mod engine;
 mod fileio;
 mod journal;
 pub mod links;
+pub mod mirrors;
 pub mod naming;
 
 pub use engine::{
@@ -15,3 +16,9 @@ pub use engine::{
 };
 pub use journal::{journal_path, part_path};
 pub use links::{discover, Link, LinkInfo};
+
+/// Install the TLS crypto provider dm's HTTPS uses (ring). Done before any download; call
+/// it before other code in the process builds an HTTPS client on the same rustls.
+pub fn install_tls() {
+    engine::install_crypto();
+}

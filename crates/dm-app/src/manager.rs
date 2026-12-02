@@ -2,12 +2,16 @@
 //! user has turned on, pauses and resumes them through the engine's journal, and counts
 //! each network's data use. It knows nothing about Tauri, so it is tested directly.
 
-use dm_core::{LinkInfo, LinkProgress, Options, Progress, Summary};
+use crate::torrents::{self, Info, Meter, Net, NewTorrent, PeerView, Snapshot, TFile, TorrentOptions};
+use dm_core::mirrors::{Found, MirrorGroup, Tested};
+use dm_core::{Link, LinkInfo, LinkProgress, Options, Progress, Summary};
+use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
@@ -41,15 +45,43 @@ pub struct NewDownload {
     /// Folder to save into; the app's default folder when empty.
     #[serde(default)]
     pub folder: Option<String>,
+    /// Add it paused (it doesn't start, so it uses no data).
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Finished {
+    /// Time spent downloading, over every run (pauses and restarts left out).
     pub secs: f64,
-    /// Average speed of the bytes fetched in the run that finished, bits/s.
+    /// Average speed over that time, bits/s.
     pub bps: f64,
-    /// Bytes that were already on disk from earlier runs.
+    /// Bytes on disk that no run counted here fetched (e.g. from before an upgrade).
     pub resumed: u64,
+}
+
+/// One server of a download (the URL asked for, or a mirror).
+#[derive(Clone, Debug, Serialize)]
+pub struct SourceView {
+    pub url: String,
+    pub server: String,
+    /// The URL asked for: it defines the file and can't be removed.
+    pub primary: bool,
+    pub bps: f64,
+    pub connections: usize,
+    /// Bytes received from it, over every run.
+    pub bytes: u64,
+    /// "active", "starting" (no data yet), "parked", "dropped" or "idle".
+    pub state: &'static str,
+    pub note: Option<String>,
+    pub networks: Vec<SourceNet>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SourceNet {
+    pub name: String,
+    pub bps: f64,
+    pub connections: usize,
 }
 
 /// One network's share of a download right now.
@@ -66,10 +98,18 @@ pub struct NetLive {
 #[derive(Clone, Debug, Serialize)]
 pub struct JobView {
     pub id: u64,
+    pub kind: &'static str,
     pub name: String,
+    /// File-type group, as download managers sort them.
+    pub category: &'static str,
     pub url: String,
-    pub mirrors: usize,
+    pub mirrors: Vec<String>,
+    pub sha256: Option<String>,
     pub out: String,
+    /// Unix seconds.
+    pub added: u64,
+    pub completed: Option<u64>,
+    pub sources: Vec<SourceView>,
     pub state: State,
     pub error: Option<String>,
     pub total: Option<u64>,
@@ -77,8 +117,56 @@ pub struct JobView {
     pub bps: f64,
     /// Seconds left at the current speed.
     pub eta: Option<f64>,
+    /// Per network, over every run: data use, so it can add up to a little more than
+    /// the file (chunks in flight when a run stopped are fetched again).
     pub nets: Vec<NetLive>,
     pub finished: Option<Finished>,
+    /// Seconds spent downloading so far, over every run.
+    pub active_secs: f64,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub torrent: Option<TorrentView>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TorrentView {
+    pub info_hash: String,
+    pub up_bps: f64,
+    /// Over every run.
+    pub uploaded: u64,
+    /// Uploaded / size.
+    pub ratio: f64,
+    /// Finished and still sharing.
+    pub seeding: bool,
+    pub seed_ratio: f64,
+    pub peers: PeerCount,
+    pub peer_list: Vec<PeerView>,
+    pub files: Vec<FileView>,
+    pub trackers: Vec<TrackerView>,
+    /// The network it runs on.
+    pub network: Option<String>,
+    /// Checking the data already on disk.
+    pub checking: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PeerCount {
+    pub connected: usize,
+    pub seen: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FileView {
+    pub index: usize,
+    pub path: String,
+    pub size: u64,
+    pub done: u64,
+    pub wanted: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TrackerView {
+    pub url: String,
+    pub status: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -89,6 +177,8 @@ pub struct NetView {
     pub reason: Option<String>,
     /// The user wants downloads to use it.
     pub on: bool,
+    /// Looks like a phone or mobile connection (often metered).
+    pub mobile: bool,
     pub bps: f64,
     pub connections: usize,
     /// Bytes downloaded over it by the app (kept across restarts until reset).
@@ -102,6 +192,17 @@ pub struct View {
     pub max_active: usize,
     pub folder: String,
     pub bps: f64,
+    /// Upload speed of all torrents, bits/s.
+    pub up_bps: f64,
+    /// The network torrents use (never one that looks mobile), if any.
+    pub torrent_network: Option<String>,
+    /// The network mirror lookups and tests use.
+    pub lookup_network: Option<String>,
+    /// ...and whether it looks like a mobile one (the app then doesn't test servers
+    /// without being asked).
+    pub lookup_mobile: bool,
+    /// The user's choice of lookup network (None = automatic).
+    pub lookup_choice: Option<String>,
 }
 
 /// What survives a restart.
@@ -114,6 +215,11 @@ struct Saved {
     max_active: usize,
     #[serde(default)]
     used: BTreeMap<String, u64>,
+    /// None = dm's own list.
+    #[serde(default)]
+    groups: Option<Vec<MirrorGroup>>,
+    #[serde(default)]
+    lookup_network: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -128,6 +234,40 @@ struct SavedJob {
     total: Option<u64>,
     done: u64,
     finished: Option<Finished>,
+    #[serde(default)]
+    added: u64,
+    #[serde(default)]
+    completed: Option<u64>,
+    #[serde(default)]
+    active_secs: f64,
+    #[serde(default)]
+    net_bytes: BTreeMap<String, u64>,
+    #[serde(default)]
+    server_bytes: BTreeMap<String, u64>,
+    #[serde(default)]
+    torrent: Option<SavedTorrent>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct SavedTorrent {
+    info_hash: String,
+    #[serde(default)]
+    magnet: Option<String>,
+    /// Copy of the .torrent file (a magnet's, once peers sent the metadata).
+    #[serde(default)]
+    meta_file: Option<PathBuf>,
+    folder: PathBuf,
+    name: String,
+    single_file: bool,
+    #[serde(default)]
+    files: Vec<TFile>,
+    #[serde(default)]
+    only_files: Option<Vec<usize>>,
+    #[serde(default)]
+    trackers: Vec<String>,
+    seed_ratio: f64,
+    #[serde(default)]
+    uploaded: u64,
 }
 
 struct Job {
@@ -150,6 +290,284 @@ struct Job {
     stopping: bool,
     /// Bytes each network had received so far in this run, to count data use.
     seen: HashMap<String, u64>,
+    /// The same per server URL.
+    seen_servers: HashMap<String, u64>,
+    added: u64,
+    completed: Option<u64>,
+    /// Over runs that have ended.
+    active_secs: f64,
+    net_bytes: BTreeMap<String, u64>,
+    server_bytes: BTreeMap<String, u64>,
+    /// When the current run started.
+    run_started: Option<Instant>,
+    /// The current run's servers (the URL, then its mirrors) and latest per-source report.
+    run_urls: Vec<String>,
+    links: Vec<LinkProgress>,
+    /// A torrent (else a web download).
+    t: Option<Tor>,
+}
+
+struct Tor {
+    info_hash: String,
+    magnet: Option<String>,
+    meta: Option<Arc<Vec<u8>>>,
+    /// The folder the user chose; the files go in `torrents::output_folder` of it.
+    folder: PathBuf,
+    name: String,
+    single_file: bool,
+    files: Vec<TFile>,
+    only_files: Option<Vec<usize>>,
+    trackers: Vec<String>,
+    seed_ratio: f64,
+    /// Over runs that have ended.
+    uploaded: u64,
+    /// In the current run.
+    run_up: u64,
+    seeding: bool,
+    up_bps: f64,
+    connected: usize,
+    seen: usize,
+    peers: Vec<PeerView>,
+    file_done: Vec<u64>,
+    /// The network of the current run.
+    net: Option<String>,
+    checking: bool,
+}
+
+impl Tor {
+    fn new(info: &Info, folder: PathBuf, only_files: Option<Vec<usize>>, seed_ratio: f64) -> Self {
+        Tor {
+            info_hash: info.info_hash.clone(),
+            magnet: info.magnet.clone(),
+            meta: info.meta.clone().map(Arc::new),
+            folder,
+            name: info.name.clone().unwrap_or_else(|| info.info_hash.clone()),
+            single_file: info.single_file,
+            files: info.files.clone(),
+            only_files,
+            trackers: info.trackers.clone(),
+            seed_ratio,
+            uploaded: 0,
+            run_up: 0,
+            seeding: false,
+            up_bps: 0.0,
+            connected: 0,
+            seen: 0,
+            peers: Vec::new(),
+            file_done: Vec::new(),
+            net: None,
+            checking: false,
+        }
+    }
+
+    fn out_folder(&self) -> PathBuf {
+        torrents::output_folder(&self.folder, &self.name, self.single_file)
+    }
+
+    fn uploaded(&self) -> u64 {
+        self.uploaded + self.run_up
+    }
+
+    fn ratio(&self, total: Option<u64>) -> f64 {
+        self.uploaded() as f64 / total.unwrap_or(0).max(1) as f64
+    }
+
+    /// Should still share (finished, ratio not reached).
+    fn wants_seeding(&self, total: Option<u64>) -> bool {
+        self.seed_ratio > 0.0 && self.ratio(total) < self.seed_ratio
+    }
+
+    fn cleanup(&self, delete: bool) -> Cleanup {
+        Cleanup::Torrent {
+            hash: self.info_hash.clone(),
+            delete: delete.then(|| (self.out_folder(), self.files.clone(), !self.single_file)),
+        }
+    }
+}
+
+impl Job {
+    fn new(id: u64, url: String, mirrors: Vec<String>, sha256: Option<String>, out: PathBuf) -> Self {
+        Job {
+            id,
+            url,
+            mirrors,
+            sha256,
+            out,
+            state: State::Queued,
+            error: None,
+            total: None,
+            done: 0,
+            nets: Vec::new(),
+            finished: None,
+            run: 0,
+            task: None,
+            stopping: false,
+            seen: HashMap::new(),
+            seen_servers: HashMap::new(),
+            added: now_secs(),
+            completed: None,
+            active_secs: 0.0,
+            net_bytes: BTreeMap::new(),
+            server_bytes: BTreeMap::new(),
+            run_started: None,
+            run_urls: Vec::new(),
+            links: Vec::new(),
+            t: None,
+        }
+    }
+
+    /// Fold the current run's counts into the totals (it has ended or is ending).
+    fn end_run(&mut self) {
+        if let Some(t) = self.run_started.take() {
+            self.active_secs += t.elapsed().as_secs_f64();
+        }
+        for (n, b) in self.seen.drain() {
+            *self.net_bytes.entry(n).or_insert(0) += b;
+        }
+        for (u, b) in self.seen_servers.drain() {
+            *self.server_bytes.entry(u).or_insert(0) += b;
+        }
+        self.links.iter_mut().for_each(|l| {
+            l.bps = 0.0;
+            l.connections = 0;
+        });
+        if let Some(t) = &mut self.t {
+            t.uploaded += std::mem::take(&mut t.run_up);
+            t.up_bps = 0.0;
+            t.connected = 0;
+            t.peers.clear();
+            t.checking = false;
+        }
+    }
+
+    /// Count a run's per-network bytes so far into its totals and the networks' use.
+    fn count_nets(&mut self, used: &mut BTreeMap<String, u64>) {
+        for n in &self.nets {
+            let seen = self.seen.entry(n.name.clone()).or_insert(0);
+            *used.entry(n.name.clone()).or_insert(0) += n.bytes.saturating_sub(*seen);
+            *seen = (*seen).max(n.bytes);
+        }
+    }
+
+    fn torrent_view(&self) -> Option<TorrentView> {
+        let t = self.t.as_ref()?;
+        let running = self.task.is_some();
+        Some(TorrentView {
+            info_hash: t.info_hash.clone(),
+            up_bps: if running { t.up_bps } else { 0.0 },
+            uploaded: t.uploaded(),
+            ratio: t.ratio(self.total),
+            seeding: t.seeding && running,
+            seed_ratio: t.seed_ratio,
+            peers: PeerCount { connected: t.connected, seen: t.seen },
+            peer_list: t.peers.clone(),
+            files: t
+                .files
+                .iter()
+                .map(|f| FileView {
+                    index: f.index,
+                    path: f.path.clone(),
+                    size: f.size,
+                    done: t.file_done.get(f.index).copied().unwrap_or(if self.state == State::Done { f.size } else { 0 }),
+                    wanted: t.only_files.as_ref().is_none_or(|o| o.contains(&f.index)),
+                })
+                .collect(),
+            trackers: t
+                .trackers
+                .iter()
+                .map(|u| TrackerView {
+                    url: u.clone(),
+                    status: if running { "in use".into() } else { String::new() },
+                })
+                .collect(),
+            network: t.net.clone().filter(|_| running),
+            checking: t.checking && running,
+        })
+    }
+
+    fn active_secs(&self) -> f64 {
+        self.active_secs + self.run_started.map_or(0.0, |t| t.elapsed().as_secs_f64())
+    }
+
+    /// Per network, over every run.
+    fn nets_total(&self) -> Vec<NetLive> {
+        let mut out: Vec<NetLive> = self.nets.clone();
+        for n in &mut out {
+            n.bytes = n.bytes.max(self.seen.get(&n.name).copied().unwrap_or(0)) + self.net_bytes.get(&n.name).copied().unwrap_or(0);
+        }
+        for (name, b) in &self.net_bytes {
+            if !out.iter().any(|n| &n.name == name) {
+                out.push(NetLive { name: name.clone(), bps: 0.0, connections: 0, bytes: *b, note: None });
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    fn sources(&self) -> Vec<SourceView> {
+        let running = self.state == State::Running;
+        let urls: Vec<&String> = std::iter::once(&self.url).chain(&self.mirrors).collect();
+        urls.iter()
+            .map(|&u| {
+                let idx = self.run_urls.iter().position(|r| r == u);
+                let mine: Vec<&LinkProgress> = self.links.iter().filter(|l| Some(l.source) == idx).collect();
+                let live = |f: fn(&LinkProgress) -> bool| running && !mine.is_empty() && mine.iter().all(|l| f(l));
+                let dropped = !mine.is_empty() && mine.iter().all(|l| l.disabled.is_some());
+                let (state, note) = if dropped {
+                    ("dropped", mine[0].disabled.clone())
+                } else if live(|l| l.parked) {
+                    ("parked", Some("far slower than another server on the same network".into()))
+                } else if running && mine.iter().any(|l| l.started && l.disabled.is_none()) {
+                    ("active", mine.iter().any(|l| l.throttled).then(|| "asked to slow down (rate-limited)".to_string()))
+                } else if running && idx.is_some() {
+                    ("starting", None)
+                } else {
+                    ("idle", None)
+                };
+                let networks = mine
+                    .iter()
+                    .filter(|l| l.disabled.is_none())
+                    .map(|l| SourceNet { name: l.name.clone(), bps: if running { l.bps } else { 0.0 }, connections: if running { l.connections } else { 0 } })
+                    .collect::<Vec<_>>();
+                SourceView {
+                    url: u.clone(),
+                    server: server_of(u),
+                    primary: *u == self.url,
+                    bps: networks.iter().map(|n| n.bps).sum(),
+                    connections: networks.iter().map(|n| n.connections).sum(),
+                    bytes: self.server_bytes.get(u).copied().unwrap_or(0) + self.seen_servers.get(u).copied().unwrap_or(0),
+                    state,
+                    note,
+                    networks,
+                }
+            })
+            .collect()
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// "host" (plus ":port" if given) of a URL.
+fn server_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest).to_string()
+}
+
+/// The kind of file, by extension, as download managers group them.
+pub fn category(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" | "mpg" | "mpeg" | "ts" => "Video",
+        "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "opus" | "wma" => "Music",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "epub" | "odt" | "csv" | "md" => "Documents",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "zst" | "tgz" => "Compressed",
+        "exe" | "msi" | "msix" | "appx" | "dmg" | "pkg" | "deb" | "rpm" | "apk" | "appimage" => "Programs",
+        "iso" | "img" | "vhd" | "vhdx" | "qcow2" | "vmdk" => "Disk images",
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "svg" | "bmp" | "tiff" | "heic" => "Pictures",
+        _ => "Other",
+    }
 }
 
 struct Inner {
@@ -160,6 +578,10 @@ struct Inner {
     used: BTreeMap<String, u64>,
     networks: Option<(Instant, Vec<LinkInfo>)>,
     saved_at: Instant,
+    groups: Option<Vec<MirrorGroup>>,
+    lookup_network: Option<String>,
+    /// The network torrents run on now.
+    tnet: Option<Net>,
 }
 
 /// What happens once a stopped run has really ended.
@@ -168,8 +590,25 @@ enum AfterStop {
     Nothing,
     /// Start again (e.g. with a different set of networks).
     Restart,
-    /// Removed: delete its partial files.
-    DeletePartial(PathBuf),
+    /// Taken off the list.
+    Remove(Cleanup),
+}
+
+enum Cleanup {
+    /// A web download's partial file and journal.
+    Http(PathBuf),
+    /// Take a torrent out of the session; with `delete`, also its files (the folder they
+    /// go in, the files, whether that folder is the torrent's own).
+    Torrent { hash: String, delete: Option<(PathBuf, Vec<TFile>, bool)> },
+}
+
+/// What a running torrent does after reporting.
+enum Next {
+    Go,
+    /// Finished and done sharing: pause it in the session and end the run.
+    Stop,
+    /// The run was stopped or replaced.
+    Gone,
 }
 
 pub struct Manager {
@@ -181,6 +620,10 @@ pub struct Manager {
     /// Engine settings every download starts from.
     base: Options,
     me: Weak<Manager>,
+    torrent_opts: Mutex<TorrentOptions>,
+    /// The BitTorrent session and the network it is bound to (made when first needed,
+    /// replaced when torrents move to another network).
+    swarm: tokio::sync::Mutex<Option<(Net, Arc<Session>)>>,
 }
 
 impl Manager {
@@ -197,11 +640,6 @@ impl Manager {
             .jobs
             .into_iter()
             .map(|s| Job {
-                id: s.id,
-                url: s.url,
-                mirrors: s.mirrors,
-                sha256: s.sha256,
-                out: s.out,
                 state: match s.state {
                     State::Running | State::Queued => State::Paused,
                     st => st,
@@ -209,12 +647,40 @@ impl Manager {
                 error: s.error,
                 total: s.total,
                 done: s.done,
-                nets: Vec::new(),
                 finished: s.finished,
-                run: 0,
-                task: None,
-                stopping: false,
-                seen: HashMap::new(),
+                added: s.added,
+                completed: s.completed,
+                active_secs: s.active_secs,
+                net_bytes: s.net_bytes,
+                server_bytes: s.server_bytes,
+                t: s.torrent.map(|st| Tor {
+                    meta: st.meta_file.as_deref().and_then(|p| std::fs::read(p).ok()).map(Arc::new),
+                    magnet: st.magnet,
+                    folder: st.folder,
+                    name: st.name,
+                    single_file: st.single_file,
+                    files: st.files,
+                    only_files: st.only_files,
+                    trackers: st.trackers,
+                    seed_ratio: st.seed_ratio,
+                    uploaded: st.uploaded,
+                    ..Tor::new(
+                        &Info {
+                            name: None,
+                            info_hash: st.info_hash,
+                            total: None,
+                            files: Vec::new(),
+                            trackers: Vec::new(),
+                            single_file: false,
+                            meta: None,
+                            magnet: None,
+                        },
+                        PathBuf::new(),
+                        None,
+                        0.0,
+                    )
+                }),
+                ..Job::new(s.id, s.url, s.mirrors, s.sha256, s.out)
             })
             .collect();
         let next_id = jobs.iter().map(|j| j.id + 1).max().unwrap_or(1);
@@ -227,6 +693,9 @@ impl Manager {
                 used: saved.used,
                 networks: None,
                 saved_at: Instant::now(),
+                groups: saved.groups,
+                lookup_network: saved.lookup_network,
+                tnet: None,
             }),
             rt,
             discover,
@@ -234,6 +703,8 @@ impl Manager {
             folder,
             base,
             me: me.clone(),
+            torrent_opts: Mutex::new(TorrentOptions::default()),
+            swarm: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -268,23 +739,11 @@ impl Manager {
             dm_core::naming::free_path_avoiding(&folder.join(name), |p| g.jobs.iter().any(|j| j.out == p));
         let id = g.next_id;
         g.next_id += 1;
-        g.jobs.push(Job {
-            id,
-            url,
-            mirrors,
-            sha256,
-            out,
-            state: State::Queued,
-            error: None,
-            total: None,
-            done: 0,
-            nets: Vec::new(),
-            finished: None,
-            run: 0,
-            task: None,
-            stopping: false,
-            seen: HashMap::new(),
-        });
+        let mut j = Job::new(id, url, mirrors, sha256, out);
+        if d.paused {
+            j.state = State::Paused;
+        }
+        g.jobs.push(j);
         self.pump(&mut g);
         self.save(&mut g);
         Ok(id)
@@ -299,6 +758,13 @@ impl Manager {
                 self.stop(&mut g.jobs[i], AfterStop::Nothing);
             }
             State::Queued => g.jobs[i].state = State::Paused,
+            // A finished torrent that is sharing: stop sharing.
+            State::Done if g.jobs[i].task.is_some() => {
+                if let Some(t) = &mut g.jobs[i].t {
+                    t.seeding = false;
+                }
+                self.stop(&mut g.jobs[i], AfterStop::Nothing);
+            }
             _ => return,
         }
         self.pump(&mut g);
@@ -309,7 +775,9 @@ impl Manager {
     pub fn resume(&self, id: u64) {
         let mut g = self.lock();
         let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return };
-        if matches!(j.state, State::Paused | State::Failed) {
+        // A finished torrent below its ratio shares again.
+        let reseed = j.state == State::Done && j.task.is_none() && j.t.as_ref().is_some_and(|t| t.wants_seeding(j.total));
+        if matches!(j.state, State::Paused | State::Failed) || reseed {
             j.state = State::Queued;
             j.error = None;
             self.pump(&mut g);
@@ -334,10 +802,14 @@ impl Manager {
         let mut g = self.lock();
         let Some(i) = g.jobs.iter().position(|j| j.id == id) else { return };
         let mut job = g.jobs.remove(i);
-        if job.state != State::Done {
+        if let Some(t) = &job.t {
+            // An unfinished torrent's files go; a finished one's stay.
+            let c = t.cleanup(job.state != State::Done);
+            self.stop(&mut job, AfterStop::Remove(c));
+        } else if job.state != State::Done {
             let out = job.out.clone();
             if job.task.is_some() || job.stopping {
-                self.stop(&mut job, AfterStop::DeletePartial(out));
+                self.stop(&mut job, AfterStop::Remove(Cleanup::Http(out)));
             } else {
                 delete_partial(&out);
             }
@@ -346,10 +818,129 @@ impl Manager {
         self.save(&mut g);
     }
 
+    /// Add servers to a download. A running one restarts on the new set at once,
+    /// resuming from its journal.
+    pub fn add_mirrors(&self, id: u64, urls: &[String]) -> Result<(), String> {
+        let mut g = self.lock();
+        let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
+        let mut added = false;
+        for u in urls.iter().map(|u| u.trim()).filter(|u| !u.is_empty()) {
+            dm_core::naming::file_name_from_url(u).ok_or(format!("{u:?} must start with http:// or https://"))?;
+            if u != j.url && !j.mirrors.iter().any(|m| m == u) {
+                j.mirrors.push(u.to_string());
+                added = true;
+            }
+        }
+        if added {
+            self.restart_if_running(&mut g, id);
+            self.save(&mut g);
+        }
+        Ok(())
+    }
+
+    /// Stop using a mirror (not the URL asked for: that one defines the file).
+    pub fn remove_mirror(&self, id: u64, url: &str) {
+        let mut g = self.lock();
+        let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return };
+        let before = j.mirrors.len();
+        j.mirrors.retain(|m| m != url);
+        if j.mirrors.len() != before {
+            self.restart_if_running(&mut g, id);
+            self.save(&mut g);
+        }
+    }
+
+    fn restart_if_running(&self, g: &mut Inner, id: u64) {
+        if let Some(j) = g.jobs.iter_mut().find(|j| j.id == id && j.state == State::Running) {
+            j.state = State::Queued;
+            self.stop(j, AfterStop::Restart);
+        }
+        self.pump(g);
+    }
+
+    pub fn groups(&self) -> Vec<MirrorGroup> {
+        self.lock().groups.clone().unwrap_or_else(dm_core::mirrors::default_groups)
+    }
+
+    /// Replace the mirror groups; an empty list brings back dm's own.
+    pub fn set_groups(&self, groups: Vec<MirrorGroup>) -> Result<(), String> {
+        let mut clean = Vec::new();
+        for g in groups {
+            let mut bases = Vec::new();
+            for b in g.bases.iter().map(|b| b.trim()).filter(|b| !b.is_empty()) {
+                if !(b.starts_with("http://") || b.starts_with("https://")) {
+                    return Err(format!("{b:?} must start with http:// or https://"));
+                }
+                let b = if b.ends_with('/') { b.to_string() } else { format!("{b}/") };
+                if !bases.contains(&b) {
+                    bases.push(b);
+                }
+            }
+            if bases.len() >= 2 {
+                clean.push(MirrorGroup { name: g.name.trim().to_string(), bases });
+            }
+        }
+        let mut g = self.lock();
+        g.groups = (!clean.is_empty()).then_some(clean);
+        self.save(&mut g);
+        Ok(())
+    }
+
+    /// Choose the network mirror lookups and tests go over (None = automatic).
+    pub fn set_lookup_network(&self, name: Option<String>) {
+        let mut g = self.lock();
+        g.lookup_network = name.filter(|n| !n.is_empty());
+        self.save(&mut g);
+    }
+
+    /// The network for lookups: the one chosen, else the first turned-on network that
+    /// doesn't look like a phone or mobile connection, else any turned-on one. Lookups
+    /// are bound to it, so they never fall onto the default route (which may be the
+    /// phone).
+    fn lookup_link(&self, g: &mut Inner) -> Option<Link> {
+        let nets = self.networks(g);
+        let ok: Vec<&LinkInfo> = nets.iter().filter(|n| n.usable && !g.off.contains(&n.name)).collect();
+        if let Some(want) = &g.lookup_network {
+            return ok.iter().find(|n| &n.name == want).and_then(|n| n.link());
+        }
+        ok.iter().find(|n| !looks_mobile(n)).or(ok.first()).and_then(|n| n.link())
+    }
+
+    /// Look for mirrors and a published checksum of `url`.
+    pub async fn find_mirrors(&self, url: &str) -> Result<(String, Found), String> {
+        let url = url.trim();
+        dm_core::naming::file_name_from_url(url).ok_or("The address must start with http:// or https://")?;
+        let (link, groups) = {
+            let mut g = self.lock();
+            let link = self.lookup_link(&mut g).ok_or("No network is turned on and connected")?;
+            (link, g.groups.clone().unwrap_or_else(dm_core::mirrors::default_groups))
+        };
+        let found = dm_core::mirrors::find(url, &link, &groups).await;
+        Ok((link.name, found))
+    }
+
+    /// Try each server: does it have the file (at `size` bytes, if given), how fast?
+    /// Each test fetches up to 256 KiB.
+    pub async fn test_mirrors(&self, urls: &[String], size: Option<u64>) -> Result<(String, Vec<Tested>), String> {
+        let link = {
+            let mut g = self.lock();
+            self.lookup_link(&mut g).ok_or("No network is turned on and connected")?
+        };
+        let tests = urls.iter().map(|u| dm_core::mirrors::test(u, &link, size));
+        Ok((link.name.clone(), futures_util::future::join_all(tests).await))
+    }
+
     /// Clear finished downloads from the list (their files stay).
     pub fn clear_done(&self) {
         let mut g = self.lock();
-        g.jobs.retain(|j| j.state != State::Done);
+        let (done, keep): (Vec<Job>, Vec<Job>) = std::mem::take(&mut g.jobs).into_iter().partition(|j| j.state == State::Done);
+        g.jobs = keep;
+        for mut j in done {
+            if let Some(t) = &j.t {
+                let c = t.cleanup(false);
+                self.stop(&mut j, AfterStop::Remove(c));
+            }
+        }
         self.save(&mut g);
     }
 
@@ -361,7 +952,8 @@ impl Manager {
         if !changed {
             return;
         }
-        for j in g.jobs.iter_mut().filter(|j| j.state == State::Running) {
+        // Torrents move only if their network changes (pump sees to that).
+        for j in g.jobs.iter_mut().filter(|j| j.state == State::Running && j.t.is_none()) {
             j.state = State::Queued;
             self.stop(j, AfterStop::Restart);
         }
@@ -399,6 +991,7 @@ impl Manager {
                 .iter_mut()
                 .filter_map(|j| {
                     j.run += 1;
+                    j.end_run();
                     j.task.take()
                 })
                 .collect::<Vec<_>>();
@@ -441,6 +1034,7 @@ impl Manager {
                     usable: n.usable,
                     reason: n.reason.clone(),
                     on: !g.off.contains(&n.name),
+                    mobile: looks_mobile(n),
                     bps,
                     connections,
                     used: g.used.get(&n.name).copied().unwrap_or(0),
@@ -456,6 +1050,7 @@ impl Manager {
                     usable: false,
                     reason: Some("not connected".into()),
                     on: !g.off.contains(name),
+                    mobile: false,
                     bps: 0.0,
                     connections: 0,
                     used: *used,
@@ -469,29 +1064,50 @@ impl Manager {
                 let running = j.state == State::Running;
                 let bps: f64 = if running { j.nets.iter().map(|n| n.bps).sum() } else { 0.0 };
                 let eta = j.total.filter(|_| running && bps > 1.0).map(|t| t.saturating_sub(j.done) as f64 * 8.0 / bps);
+                let name = j.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                // A torrent's kind of file: its biggest file's.
+                let cat = match &j.t {
+                    Some(t) => t.files.iter().max_by_key(|f| f.size).map_or("Other", |f| category(&f.path)),
+                    None => category(&name),
+                };
                 JobView {
                     id: j.id,
-                    name: j.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    kind: if j.t.is_some() { "torrent" } else { "http" },
+                    category: cat,
+                    name,
                     url: j.url.clone(),
-                    mirrors: j.mirrors.len(),
+                    mirrors: j.mirrors.clone(),
+                    sha256: j.sha256.clone(),
                     out: j.out.display().to_string(),
+                    added: j.added,
+                    completed: j.completed,
+                    sources: if j.t.is_some() { Vec::new() } else { j.sources() },
                     state: j.state,
                     error: j.error.clone(),
                     total: j.total,
                     done: j.done,
                     bps,
                     eta,
-                    nets: j.nets.clone(),
+                    nets: j.nets_total(),
                     finished: j.finished.clone(),
+                    active_secs: j.active_secs(),
+                    torrent: j.torrent_view(),
                 }
             })
             .collect();
+        let lookup_network = self.lookup_link(&mut g).map(|l| l.name);
+        let lookup_mobile = networks.iter().any(|n| Some(&n.name) == lookup_network.as_ref() && looks_mobile(n));
         View {
             bps: jobs.iter().map(|j| j.bps).sum(),
+            up_bps: jobs.iter().filter_map(|j| j.torrent.as_ref()).map(|t| t.up_bps).sum(),
+            torrent_network: self.torrent_net(&mut g).map(|n| n.name),
             jobs,
             networks: nets,
             max_active: g.max_active,
             folder: self.folder.display().to_string(),
+            lookup_network,
+            lookup_mobile,
+            lookup_choice: g.lookup_network.clone(),
         }
     }
 
@@ -508,13 +1124,15 @@ impl Manager {
 
     /// Start waiting downloads while there is room.
     fn pump(&self, g: &mut Inner) {
-        // A run that is still shutting down keeps its place until it has.
-        let mut active = g.jobs.iter().filter(|j| j.state == State::Running || j.stopping).count();
+        self.pump_torrents(g);
+        // A run that is still shutting down keeps its place until it has. Torrents don't
+        // take web downloads' places.
+        let mut active = g.jobs.iter().filter(|j| j.t.is_none() && (j.state == State::Running || j.stopping)).count();
         let links: Vec<dm_core::Link> = {
             let nets = self.networks(g);
             nets.iter().filter(|n| n.usable && !g.off.contains(&n.name)).filter_map(LinkInfo::link).collect()
         };
-        for j in g.jobs.iter_mut().filter(|j| j.state == State::Queued && !j.stopping) {
+        for j in g.jobs.iter_mut().filter(|j| j.t.is_none() && j.state == State::Queued && !j.stopping) {
             if active >= g.max_active {
                 break;
             }
@@ -531,9 +1149,17 @@ impl Manager {
         j.state = State::Running;
         j.error = None;
         j.run += 1;
-        j.seen.clear();
+        j.end_run();
         j.nets.clear();
+        j.links.clear();
         j.finished = None;
+        j.run_started = Some(Instant::now());
+        j.run_urls = std::iter::once(j.url.clone()).chain(j.mirrors.iter().cloned()).fold(Vec::new(), |mut v, u| {
+            if !v.contains(&u) {
+                v.push(u);
+            }
+            v
+        });
         let (id, run) = (j.id, j.run);
         let me = self.me.clone();
         let opts = Options {
@@ -558,13 +1184,23 @@ impl Manager {
     /// Stop a job's run; `then` happens once it has really ended.
     fn stop(&self, j: &mut Job, then: AfterStop) {
         j.run += 1;
-        j.nets.iter_mut().for_each(|n| {
-            n.bps = 0.0;
-            n.connections = 0;
-        });
+        j.end_run();
+        j.nets.clear();
+        let hash = j.t.as_ref().map(|t| t.info_hash.clone());
         let Some(task) = j.task.take() else {
-            if let AfterStop::DeletePartial(out) = then {
-                delete_partial(&out);
+            match then {
+                AfterStop::Remove(Cleanup::Http(out)) => delete_partial(&out),
+                // It may still be in the session, paused.
+                AfterStop::Remove(c @ Cleanup::Torrent { .. }) => {
+                    let me = self.me.clone();
+                    self.rt.spawn(async move {
+                        if let Some(m) = me.upgrade() {
+                            m.cleanup(c).await;
+                            m.idle_swarm().await;
+                        }
+                    });
+                }
+                AfterStop::Nothing | AfterStop::Restart => {}
             }
             return;
         };
@@ -574,15 +1210,28 @@ impl Manager {
         self.rt.spawn(async move {
             let _ = task.await;
             match then {
-                AfterStop::DeletePartial(out) => delete_partial(&out),
-                AfterStop::Nothing | AfterStop::Restart => {}
+                AfterStop::Remove(c) => {
+                    if let Some(m) = me.upgrade() {
+                        m.cleanup(c).await;
+                    }
+                }
+                AfterStop::Nothing | AfterStop::Restart => {
+                    if let (Some(h), Some(m)) = (&hash, me.upgrade()) {
+                        m.forget_in_session(h).await;
+                    }
+                }
             }
             if let Some(m) = me.upgrade() {
-                let mut g = m.lock();
-                if let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) {
-                    j.stopping = false;
+                {
+                    let mut g = m.lock();
+                    if let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) {
+                        j.stopping = false;
+                    }
+                    m.pump(&mut g);
                 }
-                m.pump(&mut g);
+                if hash.is_some() {
+                    m.idle_swarm().await;
+                }
             }
         });
     }
@@ -596,11 +1245,13 @@ impl Manager {
         j.total = p.total;
         j.done = p.done_bytes;
         j.nets = per_network(&p.links);
-        for n in &j.nets {
-            let seen = j.seen.entry(n.name.clone()).or_insert(0);
-            *used.entry(n.name.clone()).or_insert(0) += n.bytes.saturating_sub(*seen);
-            *seen = (*seen).max(n.bytes);
+        j.count_nets(used);
+        for (i, u) in j.run_urls.iter().enumerate() {
+            let b: u64 = p.links.iter().filter(|l| l.source == i).map(|l| l.bytes).sum();
+            let seen = j.seen_servers.entry(u.clone()).or_insert(0);
+            *seen = (*seen).max(b);
         }
+        j.links = p.links.clone();
         if g.saved_at.elapsed() >= SAVE_EVERY {
             self.save(&mut g);
         }
@@ -619,33 +1270,357 @@ impl Manager {
         }
         match r {
             Ok(s) => {
-                let secs = s.elapsed.as_secs_f64().max(1e-3);
+                // The final count of the run that finished (its last progress report
+                // can be up to half a second old).
+                if j.run == run {
+                    for n in per_network(&s.links) {
+                        let seen = j.seen.entry(n.name.clone()).or_insert(0);
+                        *seen = (*seen).max(n.bytes);
+                    }
+                    for (i, u) in j.run_urls.iter().enumerate() {
+                        let b: u64 = s.links.iter().filter(|l| l.source == i).map(|l| l.bytes).sum();
+                        let seen = j.seen_servers.entry(u.clone()).or_insert(0);
+                        *seen = (*seen).max(b);
+                    }
+                    j.links = s.links.clone();
+                }
+                j.end_run();
+                j.nets.clear();
+                let secs = j.active_secs.max(1e-3);
+                let fetched: u64 = j.net_bytes.values().sum();
                 j.state = State::Done;
                 j.total = Some(s.bytes);
                 j.done = s.bytes;
-                j.nets = per_network(&s.links);
+                j.completed = Some(now_secs());
                 j.finished = Some(Finished {
                     secs,
-                    bps: (s.bytes - s.resumed_bytes) as f64 * 8.0 / secs,
-                    resumed: s.resumed_bytes,
+                    bps: fetched.min(s.bytes) as f64 * 8.0 / secs,
+                    resumed: s.bytes.saturating_sub(fetched),
                 });
             }
             Err(e) => {
+                j.end_run();
+                j.nets.clear();
                 j.state = State::Failed;
                 j.error = Some(e.to_string());
-                j.nets.iter_mut().for_each(|n| {
-                    n.bps = 0.0;
-                    n.connections = 0;
-                });
             }
         }
         self.pump(&mut g);
         self.save(&mut g);
     }
 
+    /// Settings for BitTorrent sessions made from now on (tests use loopback peers).
+    pub fn set_torrent_options(&self, o: TorrentOptions) {
+        *self.torrent_opts.lock().unwrap_or_else(|e| e.into_inner()) = o;
+    }
+
+    /// A torrent's name, size and files, without starting it or using the network.
+    pub fn torrent_info(&self, src: &torrents::Source) -> Result<Info, String> {
+        torrents::inspect(src)
+    }
+
+    /// Queue a torrent. Returns its id, or why it can't be added.
+    pub fn add_torrent(&self, nt: NewTorrent) -> Result<u64, String> {
+        let info = torrents::inspect(&nt.source)?;
+        if let Some(o) = &nt.only_files {
+            if o.is_empty() {
+                return Err("Pick at least one file.".into());
+            }
+            if let Some(bad) = o.iter().find(|i| !info.files.iter().any(|f| f.index == **i)) {
+                return Err(format!("The torrent has no file number {bad}"));
+            }
+        }
+        if !(nt.seed_ratio.is_finite() && nt.seed_ratio >= 0.0) {
+            return Err("The sharing ratio must be 0 or more".into());
+        }
+        let folder = match nt.folder.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(f) => PathBuf::from(f),
+            None => self.folder.clone(),
+        };
+        std::fs::create_dir_all(&folder).map_err(|e| format!("Can't use folder {}: {e}", folder.display()))?;
+        let mut g = self.lock();
+        if g.jobs.iter().any(|j| j.t.as_ref().is_some_and(|t| t.info_hash == info.info_hash)) {
+            return Err("This torrent is already in the list.".into());
+        }
+        let t = Tor::new(&info, folder, nt.only_files, nt.seed_ratio);
+        let id = g.next_id;
+        g.next_id += 1;
+        let mut j = Job::new(id, info.magnet.clone().unwrap_or_default(), Vec::new(), None, t.folder.join(&t.name));
+        j.total = info.total.filter(|_| t.only_files.is_none()).or_else(|| {
+            let o = t.only_files.as_ref()?;
+            Some(t.files.iter().filter(|f| o.contains(&f.index)).map(|f| f.size).sum())
+        });
+        j.t = Some(t);
+        if nt.paused {
+            j.state = State::Paused;
+        }
+        g.jobs.push(j);
+        self.pump(&mut g);
+        self.save(&mut g);
+        Ok(id)
+    }
+
+    /// The network torrents use: the first turned-on, connected network that doesn't
+    /// look like a phone or mobile connection. None if there isn't one; torrents then
+    /// wait (they never use mobile data in this version).
+    fn torrent_net(&self, g: &mut Inner) -> Option<Net> {
+        let nets = self.networks(g);
+        nets.iter()
+            .filter(|n| n.usable && !g.off.contains(&n.name) && !looks_mobile(n))
+            .find_map(|n| Some(Net { name: n.name.clone(), index: n.index, ip: n.ipv4? }))
+    }
+
+    fn pump_torrents(&self, g: &mut Inner) {
+        let tnet = self.torrent_net(g);
+        if tnet != g.tnet {
+            // Their network changed: runs on the old one start again on the new one.
+            for j in g.jobs.iter_mut().filter(|j| j.t.is_some() && j.task.is_some()) {
+                j.state = State::Queued;
+                self.stop(j, AfterStop::Restart);
+            }
+            g.tnet = tnet.clone();
+        }
+        for j in g.jobs.iter_mut().filter(|j| j.t.is_some() && j.state == State::Queued && !j.stopping) {
+            match &tnet {
+                Some(net) => self.start_torrent(j, net.clone()),
+                None => {
+                    j.error = Some(
+                        "Waiting for a network that isn't a phone or mobile connection (torrents don't use mobile data)"
+                            .into(),
+                    )
+                }
+            }
+        }
+    }
+
+    fn start_torrent(&self, j: &mut Job, net: Net) {
+        j.state = State::Running;
+        j.error = None;
+        j.run += 1;
+        j.end_run();
+        j.nets.clear();
+        j.run_started = Some(Instant::now());
+        let Some(t) = j.t.as_mut() else { return };
+        t.net = Some(net.name.clone());
+        t.seeding = false;
+        let add = match (&t.meta, &t.magnet) {
+            (Some(b), _) => AddTorrent::from_bytes(b.as_slice().to_vec()),
+            (None, Some(m)) => AddTorrent::from_url(m.clone()),
+            (None, None) => {
+                j.state = State::Failed;
+                j.error = Some("The torrent's metadata is missing (its .torrent copy was deleted?)".into());
+                return;
+            }
+        };
+        let peers = self.torrent_opts.lock().unwrap_or_else(|e| e.into_inner()).initial_peers.clone();
+        let opts = AddTorrentOptions {
+            output_folder: Some(t.out_folder().display().to_string()),
+            only_files: t.only_files.clone(),
+            // Resume (or seed) from the files already there.
+            overwrite: true,
+            initial_peers: (!peers.is_empty()).then_some(peers),
+            ..Default::default()
+        };
+        let (id, run, me) = (j.id, j.run, self.me.clone());
+        j.task = Some(self.rt.spawn(async move {
+            let r = Self::run_torrent(me.clone(), id, run, net, add, opts).await;
+            if let (Err(e), Some(m)) = (r, me.upgrade()) {
+                m.on_torrent_failed(id, run, e);
+            }
+        }));
+    }
+
+    async fn run_torrent(
+        me: Weak<Manager>,
+        id: u64,
+        run: u64,
+        net: Net,
+        add: AddTorrent<'static>,
+        opts: AddTorrentOptions,
+    ) -> Result<(), String> {
+        let session = me.upgrade().ok_or("closing")?.swarm_for(&net).await?;
+        let handle = match session.add_torrent(add, Some(opts)).await.map_err(|e| format!("{e:#}"))? {
+            AddTorrentResponse::Added(_, h) => h,
+            AddTorrentResponse::AlreadyManaged(_, h) => {
+                if h.is_paused() {
+                    session.unpause(&h).await.map_err(|e| format!("{e:#}"))?;
+                }
+                h
+            }
+            AddTorrentResponse::ListOnly(_) => return Err("librqbit only listed the torrent".into()),
+        };
+        let mut meter = Meter::default();
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tick.tick().await;
+            let snap = torrents::snapshot(&handle, &mut meter, &net.name);
+            let Some(m) = me.upgrade() else { return Ok(()) };
+            match m.on_torrent(id, run, snap, || torrents::meta_bytes(&handle)) {
+                Next::Go => {}
+                Next::Stop => {
+                    // Out of the session, so its files aren't held open.
+                    let _ = session.delete(handle.id().into(), false).await;
+                    drop(m);
+                    if let Some(m) = me.upgrade() {
+                        m.idle_swarm().await;
+                    }
+                    return Ok(());
+                }
+                Next::Gone => return Ok(()),
+            }
+        }
+    }
+
+    /// The session bound to `net`, made (and an old one on another network stopped)
+    /// if need be.
+    async fn swarm_for(&self, net: &Net) -> Result<Arc<Session>, String> {
+        let mut sw = self.swarm.lock().await;
+        if let Some((n, s)) = &*sw {
+            if n == net {
+                return Ok(s.clone());
+            }
+            s.stop().await;
+            *sw = None;
+        }
+        let opts = self.torrent_opts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let s = torrents::new_session(net, &opts, self.folder.clone()).await?;
+        *sw = Some((net.clone(), s.clone()));
+        Ok(s)
+    }
+
+    /// Take a stopped torrent out of the session (its files are closed; resuming adds
+    /// it again, and librqbit checks the data already on disk).
+    async fn forget_in_session(&self, hash: &str) {
+        let sw = self.swarm.lock().await;
+        let Some((_, s)) = &*sw else { return };
+        let Ok(id) = librqbit_core::hash_id::Id20::from_str(hash) else { return };
+        let _ = s.delete(id.into(), false).await;
+    }
+
+    /// With no torrent running or sharing, stop the session: no DHT or listener left
+    /// running while torrents are idle. The next torrent starts a new one.
+    async fn idle_swarm(&self) {
+        let mut sw = self.swarm.lock().await;
+        let busy = self.lock().jobs.iter().any(|j| j.t.is_some() && (j.task.is_some() || j.stopping));
+        if busy {
+            return;
+        }
+        if let Some((_, s)) = sw.take() {
+            s.stop().await;
+        }
+    }
+
+    async fn cleanup(&self, c: Cleanup) {
+        match c {
+            Cleanup::Http(out) => delete_partial(&out),
+            Cleanup::Torrent { hash, delete } => {
+                {
+                    let sw = self.swarm.lock().await;
+                    if let (Some((_, s)), Ok(id)) = (&*sw, librqbit_core::hash_id::Id20::from_str(&hash)) {
+                        let _ = s.delete(id.into(), false).await;
+                    }
+                }
+                if let Some((folder, files, own)) = delete {
+                    torrents::delete_files(&folder, &files, own);
+                }
+            }
+        }
+    }
+
+    /// A running torrent's report. `meta` gives its .torrent bytes (asked for only
+    /// until they are known).
+    fn on_torrent(&self, id: u64, run: u64, s: Snapshot, meta: impl FnOnce() -> Option<Vec<u8>>) -> Next {
+        let mut g = self.lock();
+        let Inner { jobs, used, .. } = &mut *g;
+        let Some(j) = jobs.iter_mut().find(|j| j.id == id && j.run == run) else { return Next::Gone };
+        if !matches!(j.state, State::Running | State::Done) || j.t.is_none() {
+            return Next::Gone;
+        }
+        if let Some(e) = s.error {
+            j.end_run();
+            j.nets.clear();
+            j.task = None;
+            j.state = State::Failed;
+            j.error = Some(e);
+            self.save(&mut g);
+            return Next::Gone;
+        }
+        let net = j.t.as_ref().and_then(|t| t.net.clone()).unwrap_or_default();
+        if j.t.as_ref().is_some_and(|t| t.meta.is_none()) {
+            // A magnet's metadata has arrived: keep it, and learn the files.
+            if let Some(b) = meta()
+                && let (Ok(info), Some(t)) = (torrents::parse_meta(&b), j.t.as_mut()) {
+                    t.files = info.files;
+                    t.trackers.extend(info.trackers.into_iter().filter(|u| !t.trackers.contains(u)).collect::<Vec<_>>());
+                    t.meta = Some(Arc::new(b));
+                }
+        }
+        if s.total > 0 {
+            j.total = Some(s.total);
+        }
+        j.done = s.done;
+        j.nets = vec![NetLive { name: net, bps: s.down_bps, connections: s.connected, bytes: s.fetched, note: None }];
+        j.count_nets(used);
+        let total = j.total;
+        let t = j.t.as_mut().expect("torrent");
+        t.run_up = s.uploaded;
+        t.up_bps = s.up_bps;
+        t.connected = s.connected;
+        t.seen = s.seen;
+        t.peers = s.peers;
+        t.file_done = s.file_done;
+        t.checking = s.checking;
+        if s.finished && !s.checking && j.state == State::Running {
+            // Finished: the download's time stops here (sharing isn't counted).
+            if let Some(st) = j.run_started.take() {
+                j.active_secs += st.elapsed().as_secs_f64();
+            }
+            let secs = j.active_secs.max(1e-3);
+            let fetched: u64 = j.net_bytes.values().sum::<u64>() + j.seen.values().sum::<u64>();
+            let size = total.unwrap_or(s.done);
+            j.state = State::Done;
+            j.completed = Some(now_secs());
+            j.finished = Some(Finished {
+                secs,
+                bps: fetched.min(size) as f64 * 8.0 / secs,
+                resumed: size.saturating_sub(fetched),
+            });
+        }
+        let mut next = Next::Go;
+        if j.state == State::Done {
+            let t = j.t.as_mut().expect("torrent");
+            t.seeding = t.wants_seeding(total);
+            if !t.seeding {
+                j.end_run();
+                j.nets.clear();
+                j.task = None;
+                next = Next::Stop;
+            }
+        }
+        if !matches!(next, Next::Go) || g.saved_at.elapsed() >= SAVE_EVERY {
+            self.save(&mut g);
+        }
+        if matches!(next, Next::Stop) {
+            self.pump(&mut g);
+        }
+        next
+    }
+
+    fn on_torrent_failed(&self, id: u64, run: u64, e: String) {
+        let mut g = self.lock();
+        let Some(j) = g.jobs.iter_mut().find(|j| j.id == id && j.run == run) else { return };
+        j.end_run();
+        j.nets.clear();
+        j.task = None;
+        j.state = State::Failed;
+        j.error = Some(e);
+        self.save(&mut g);
+    }
+
     fn save(&self, g: &mut Inner) {
         g.saved_at = Instant::now();
         let Some(path) = &self.store else { return };
+        let meta_dir = path.parent().unwrap_or(Path::new(".")).join("torrents");
         let saved = Saved {
             jobs: g
                 .jobs
@@ -661,11 +1636,50 @@ impl Manager {
                     total: j.total,
                     done: j.done,
                     finished: j.finished.clone(),
+                    added: j.added,
+                    completed: j.completed,
+                    active_secs: j.active_secs(),
+                    net_bytes: {
+                        let mut m = j.net_bytes.clone();
+                        for (n, b) in &j.seen {
+                            *m.entry(n.clone()).or_insert(0) += b;
+                        }
+                        m
+                    },
+                    server_bytes: {
+                        let mut m = j.server_bytes.clone();
+                        for (u, b) in &j.seen_servers {
+                            *m.entry(u.clone()).or_insert(0) += b;
+                        }
+                        m
+                    },
+                    torrent: j.t.as_ref().map(|t| SavedTorrent {
+                        info_hash: t.info_hash.clone(),
+                        magnet: t.magnet.clone(),
+                        meta_file: t.meta.as_ref().and_then(|b| {
+                            let f = meta_dir.join(format!("{}.torrent", t.info_hash));
+                            if !f.exists() {
+                                std::fs::create_dir_all(&meta_dir).ok()?;
+                                std::fs::write(&f, b.as_slice()).ok()?;
+                            }
+                            Some(f)
+                        }),
+                        folder: t.folder.clone(),
+                        name: t.name.clone(),
+                        single_file: t.single_file,
+                        files: t.files.clone(),
+                        only_files: t.only_files.clone(),
+                        trackers: t.trackers.clone(),
+                        seed_ratio: t.seed_ratio,
+                        uploaded: t.uploaded(),
+                    }),
                 })
                 .collect(),
             off: g.off.clone(),
             max_active: g.max_active,
             used: g.used.clone(),
+            groups: g.groups.clone(),
+            lookup_network: g.lookup_network.clone(),
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {
@@ -676,6 +1690,13 @@ impl Manager {
             let _ = std::fs::rename(&tmp, path);
         }
     }
+}
+
+/// A phone's USB tether, or a mobile-broadband adapter: often metered.
+fn looks_mobile(n: &LinkInfo) -> bool {
+    let d = n.description.as_deref().unwrap_or("").to_ascii_lowercase();
+    ["remote ndis", "rndis", "mobile", "cellular", "wwan", "broadband", "iphone", "android"].iter().any(|k| d.contains(k))
+        || n.kind.to_ascii_lowercase().contains("wwan")
 }
 
 fn delete_partial(out: &Path) {

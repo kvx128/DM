@@ -17,6 +17,12 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 dm-core = { version = "0.1.0", path = "../dm-core" }
+futures-util = "0.3.34"
+# BitTorrent. Its own TLS choice is off: it would bring in aws-lc (needs cmake on Windows);
+# HTTPS trackers use the ring-based rustls dm-core already installs.
+librqbit = { version = "9.1.0", default-features = false }
+librqbit-core = { version = "9.1.0", default-features = false, features = ["sha1-crypto-hash"] }
+librqbit-sha1-wrapper = { version = "9.1.0", default-features = false, features = ["sha1-crypto-hash"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2", features = [] }
@@ -25,7 +31,9 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "
 [dev-dependencies]
 axum = "0.8.9"
 bytes = "1.12.2"
-futures-util = "0.3.34"
+hex = "0.4.3"
+librqbit-dualstack-sockets = "0.7"
+sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["full"] }
 
 [features]

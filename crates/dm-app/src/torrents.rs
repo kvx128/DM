@@ -1,0 +1,346 @@
+//! BitTorrent through librqbit: reading .torrent files and magnet links, the session
+//! (bound to one network), and what a running torrent reports.
+//!
+//! Windows can't bind librqbit's sockets to a network on its own; dm's patched copies
+//! (patches/) add that, so every peer connection, the DHT, trackers and the listener go
+//! over the chosen network and never fall onto the default route, which may be a phone.
+
+use librqbit::{DhtSessionConfig, ListenerOptions, Magnet, ManagedTorrent, Session, SessionOptions};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Largest .torrent file read (real ones are well under 10 MB).
+const MAX_TORRENT_FILE: u64 = 16 * 1024 * 1024;
+/// Peers listed in the details pane, fastest first.
+const MAX_PEERS_SHOWN: usize = 200;
+
+/// Where a torrent comes from: the file's bytes (picked in the page), a file on disk
+/// (dropped on the window), or a magnet link.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Source {
+    #[serde(default)]
+    pub bytes: Option<Vec<u8>>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub magnet: Option<String>,
+}
+
+/// A torrent the user asked for.
+#[derive(Clone, Debug, Deserialize)]
+pub struct NewTorrent {
+    pub source: Source,
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// File indexes (as `Info::files` gives them) to download; all when None.
+    #[serde(default)]
+    pub only_files: Option<Vec<usize>>,
+    /// Keep sharing (on non-mobile networks) until uploaded/size reaches this; 0 = stop
+    /// once finished.
+    #[serde(default = "one")]
+    pub seed_ratio: f64,
+    /// Add it paused (it doesn't start, so it uses no data).
+    #[serde(default)]
+    pub paused: bool,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TFile {
+    /// librqbit's file index (padding files are left out of the list, not the count).
+    pub index: usize,
+    pub path: String,
+    pub size: u64,
+}
+
+/// What's known about a torrent before it starts.
+#[derive(Clone, Debug, Serialize)]
+pub struct Info {
+    pub name: Option<String>,
+    pub info_hash: String,
+    /// Known once the metadata is (a magnet link has none until peers send it).
+    pub total: Option<u64>,
+    pub files: Vec<TFile>,
+    pub trackers: Vec<String>,
+    /// One file, saved straight into the folder (else a folder named after it).
+    pub single_file: bool,
+    /// The .torrent file's bytes, when it came from one.
+    #[serde(skip)]
+    pub meta: Option<Vec<u8>>,
+    #[serde(skip)]
+    pub magnet: Option<String>,
+}
+
+/// Read a torrent's details without starting it (and without using the network).
+pub fn inspect(src: &Source) -> Result<Info, String> {
+    if let Some(m) = src.magnet.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        return parse_magnet(m);
+    }
+    if let Some(b) = &src.bytes {
+        return parse_meta(b);
+    }
+    if let Some(p) = src.path.as_deref().filter(|p| !p.is_empty()) {
+        let len = std::fs::metadata(p).map_err(|e| format!("Can't read {p}: {e}"))?.len();
+        if len > MAX_TORRENT_FILE {
+            return Err(format!("{p} is too big to be a .torrent file"));
+        }
+        let b = std::fs::read(p).map_err(|e| format!("Can't read {p}: {e}"))?;
+        return parse_meta(&b);
+    }
+    Err("Choose a .torrent file or paste a magnet link.".into())
+}
+
+pub fn parse_meta(bytes: &[u8]) -> Result<Info, String> {
+    let t = librqbit::torrent_from_bytes(bytes).map_err(|e| format!("Not a valid .torrent file: {e}"))?;
+    let info = t.info.data.clone().validate().map_err(|e| format!("Not a valid .torrent file: {e}"))?;
+    let name = info.name().map(|n| safe_name(&n));
+    let mut files = Vec::new();
+    for (index, d) in info.iter_file_details().enumerate() {
+        if d.attrs().padding {
+            continue;
+        }
+        files.push(TFile { index, path: d.filename.to_pathbuf().display().to_string(), size: d.len });
+    }
+    let trackers = t
+        .iter_announce()
+        .map(|b| String::from_utf8_lossy(b.as_ref()).into_owned())
+        .fold(Vec::new(), |mut v, u| {
+            if !v.contains(&u) {
+                v.push(u);
+            }
+            v
+        });
+    Ok(Info {
+        name,
+        info_hash: t.info_hash.as_string(),
+        total: Some(info.lengths().total_length()),
+        single_file: info.info().files.is_none(),
+        files,
+        trackers,
+        meta: Some(bytes.to_vec()),
+        magnet: None,
+    })
+}
+
+pub fn parse_magnet(m: &str) -> Result<Info, String> {
+    if !m.to_ascii_lowercase().starts_with("magnet:?") {
+        return Err("A magnet link starts with magnet:?".into());
+    }
+    let mg = Magnet::parse(m).map_err(|e| format!("Not a valid magnet link: {e:#}"))?;
+    let hash = mg.as_id20().ok_or("This magnet link has no BitTorrent v1 hash (v2-only links aren't supported yet)")?;
+    Ok(Info {
+        name: mg.name.as_deref().map(safe_name),
+        info_hash: hash.as_string(),
+        total: None,
+        files: Vec::new(),
+        trackers: mg.trackers.clone(),
+        single_file: false,
+        meta: None,
+        magnet: Some(m.to_string()),
+    })
+}
+
+/// A torrent's name as a file or folder name: no path separators or characters
+/// Windows refuses, no "..".
+pub fn safe_name(n: &str) -> String {
+    let s: String = n.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
+    let s = s.trim().trim_end_matches('.').trim_start_matches('.').to_string();
+    if s.is_empty() { "torrent".into() } else { s }
+}
+
+/// The network a session is bound to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Net {
+    pub name: String,
+    pub index: u32,
+    pub ip: Ipv4Addr,
+}
+
+/// Session settings. The defaults are the app's; tests turn binding and the internet
+/// parts off and point torrents at a local peer.
+#[derive(Clone, Debug)]
+pub struct TorrentOptions {
+    /// Bind every socket to the network (off only in loopback tests).
+    pub bind: bool,
+    pub dht: bool,
+    pub trackers: bool,
+    /// Address to accept peers on; the network's own address by default.
+    pub listen_ip: Option<IpAddr>,
+    /// Peers every torrent is told about at the start (tests).
+    pub initial_peers: Vec<SocketAddr>,
+}
+
+impl Default for TorrentOptions {
+    fn default() -> Self {
+        TorrentOptions { bind: true, dht: true, trackers: true, listen_ip: None, initial_peers: Vec::new() }
+    }
+}
+
+pub async fn new_session(net: &Net, opts: &TorrentOptions, folder: PathBuf) -> Result<Arc<Session>, String> {
+    // librqbit's HTTPS client (trackers) uses the rustls provider dm installs.
+    dm_core::install_tls();
+    let listen_ip = opts.listen_ip.unwrap_or(IpAddr::V4(net.ip));
+    let so = SessionOptions {
+        dht: opts.dht.then_some(DhtSessionConfig { bootstrap_addrs: None, port: None, persistence: None }),
+        bind_device_name: opts.bind.then(|| net.index.to_string()),
+        bind_local_ip: opts.bind.then_some(IpAddr::V4(net.ip)),
+        disable_trackers: !opts.trackers,
+        listen: Some(ListenerOptions {
+            listen_addr: SocketAddr::new(listen_ip, 0),
+            enable_upnp_port_forwarding: false,
+            ipv4_only: true,
+            ..Default::default()
+        }),
+        ipv4_only: true,
+        disable_local_service_discovery: true,
+        fastresume: false,
+        persistence: None,
+        ..Default::default()
+    };
+    Session::new_with_opts(folder, so).await.map_err(|e| format!("Couldn't start BitTorrent on {}: {e:#}", net.name))
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PeerView {
+    pub addr: String,
+    pub network: String,
+    pub client: Option<String>,
+    pub down_bps: f64,
+    pub up_bps: f64,
+}
+
+/// A running torrent, read once a second.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub total: u64,
+    pub done: u64,
+    pub finished: bool,
+    /// Bytes received / sent since this run's start (all peers, incl. thrown-away data).
+    pub fetched: u64,
+    pub uploaded: u64,
+    pub down_bps: f64,
+    pub up_bps: f64,
+    pub connected: usize,
+    pub seen: usize,
+    pub peers: Vec<PeerView>,
+    pub file_done: Vec<u64>,
+    pub error: Option<String>,
+    /// Still checking the files already on disk.
+    pub checking: bool,
+}
+
+/// Turns counters into speeds between reads.
+#[derive(Default)]
+pub struct Meter {
+    last: Option<(Instant, u64, u64)>,
+    down: f64,
+    up: f64,
+    /// Fetched/uploaded counters at the start of the run (a torrent that was still live
+    /// keeps counting from where it was).
+    base: Option<(u64, u64)>,
+    peers: HashMap<String, (u64, u64)>,
+}
+
+pub fn snapshot(h: &ManagedTorrent, m: &mut Meter, net: &str) -> Snapshot {
+    let st = h.stats();
+    let mut s = Snapshot {
+        total: st.total_bytes,
+        done: st.progress_bytes,
+        finished: st.finished,
+        error: st.error.clone(),
+        file_done: st.file_progress.clone(),
+        checking: matches!(st.state, librqbit::TorrentStatsState::Initializing { .. }),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    if let Some(live) = h.live() {
+        let snap = live.stats_snapshot();
+        let (base_f, base_u) = *m.base.get_or_insert((snap.fetched_bytes, snap.uploaded_bytes));
+        s.fetched = snap.fetched_bytes.saturating_sub(base_f);
+        s.uploaded = snap.uploaded_bytes.saturating_sub(base_u);
+        s.connected = snap.peer_stats.live as usize;
+        s.seen = snap.peer_stats.seen as usize;
+        let dt = m.last.map(|(t, _, _)| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
+        if let Some((_, f0, u0)) = m.last.filter(|_| dt > 0.05) {
+            let down = s.fetched.saturating_sub(f0) as f64 * 8.0 / dt;
+            let up = s.uploaded.saturating_sub(u0) as f64 * 8.0 / dt;
+            // Smoothed over a few seconds, as a client's speed display is.
+            m.down = if m.down == 0.0 { down } else { m.down * 0.6 + down * 0.4 };
+            m.up = if m.up == 0.0 { up } else { m.up * 0.6 + up * 0.4 };
+        }
+        m.last = Some((now, s.fetched, s.uploaded));
+        s.down_bps = m.down;
+        s.up_bps = m.up;
+        let per = live.per_peer_stats_snapshot(Default::default());
+        let mut peers: Vec<PeerView> = per
+            .peers
+            .into_iter()
+            .map(|(addr, p)| {
+                let (f, u) = (p.counters.fetched_bytes, p.counters.uploaded_bytes);
+                let (f0, u0) = m.peers.insert(addr.clone(), (f, u)).unwrap_or((f, u));
+                let k = if dt > 0.05 { 8.0 / dt } else { 0.0 };
+                PeerView {
+                    addr,
+                    network: net.to_string(),
+                    client: p.client_name,
+                    down_bps: f.saturating_sub(f0) as f64 * k,
+                    up_bps: u.saturating_sub(u0) as f64 * k,
+                }
+            })
+            .collect();
+        peers.sort_by(|a, b| (b.down_bps + b.up_bps).total_cmp(&(a.down_bps + a.up_bps)));
+        peers.truncate(MAX_PEERS_SHOWN);
+        s.peers = peers;
+    } else {
+        m.last = None;
+        m.down = 0.0;
+        m.up = 0.0;
+    }
+    s
+}
+
+/// The .torrent bytes of a torrent whose metadata is known (a magnet's, once resolved).
+pub fn meta_bytes(h: &ManagedTorrent) -> Option<Vec<u8>> {
+    h.with_metadata(|m| m.torrent_bytes.to_vec()).ok()
+}
+
+/// Where librqbit writes a torrent's files: a single file straight into the folder,
+/// several into a folder named after the torrent.
+pub fn output_folder(folder: &Path, name: &str, single_file: bool) -> PathBuf {
+    if single_file { folder.to_path_buf() } else { folder.join(name) }
+}
+
+/// Delete a torrent's files (only those it lists) and the folders they leave empty,
+/// `out_folder` itself only when it is the torrent's own folder (`own_folder`).
+pub fn delete_files(out_folder: &Path, files: &[TFile], own_folder: bool) {
+    let mut dirs = Vec::new();
+    for f in files {
+        let rel = Path::new(&f.path);
+        if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+            continue;
+        }
+        let p = out_folder.join(rel);
+        let _ = std::fs::remove_file(&p);
+        let mut d = p.parent();
+        while let Some(dir) = d {
+            if !dir.starts_with(out_folder) || (dir == out_folder && !own_folder) {
+                break;
+            }
+            dirs.push(dir.to_path_buf());
+            d = dir.parent();
+        }
+    }
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    dirs.dedup();
+    for d in dirs {
+        // Only if empty: never a folder that holds anything else.
+        let _ = std::fs::remove_dir(d);
+    }
+}

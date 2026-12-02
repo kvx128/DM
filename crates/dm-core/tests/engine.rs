@@ -48,6 +48,8 @@ struct Srv {
     header_delay: Option<(IpAddr, Duration)>,
     /// When each client address was last sent a body piece.
     last_piece: Mutex<std::collections::HashMap<IpAddr, Instant>>,
+    /// The first request (only) waits this long for its response headers.
+    first_header_delay: Mutex<Option<Duration>>,
 }
 
 /// Lives as long as a response body. Counts responses cut off mid-body, and (with
@@ -101,6 +103,7 @@ impl Srv {
             cut: AtomicUsize::new(0),
             header_delay: None,
             last_piece: Mutex::new(Default::default()),
+            first_header_delay: Mutex::new(None),
         }
     }
 }
@@ -144,6 +147,10 @@ async fn serve_file(
 ) -> Response {
     let delay = s.slow.filter(|(ip, _)| *ip == peer.ip()).map(|(_, d)| d).or(s.delay_all);
     if let Some((_, d)) = s.header_delay.filter(|(ip, _)| *ip == peer.ip()) {
+        tokio::time::sleep(d).await;
+    }
+    let first_wait = s.first_header_delay.lock().unwrap().take();
+    if let Some(d) = first_wait {
         tokio::time::sleep(d).await;
     }
     if let Some(limit) = s.per_ip_limit {
@@ -819,12 +826,15 @@ async fn mirrors_share_the_download() {
 
     assert!(std::fs::read(&out).unwrap() == body);
     let peak = peak.lock().unwrap().clone();
+    // Two servers: each network's budget is connections_per_link plus one mirror's extra.
+    let budget = o.connections_per_link + o.extra_connections_per_mirror;
+    assert!(peak.values().all(|&c| c <= budget), "a network's servers share its {budget} connections: peaks {peak:?}");
+    // Each server is the limit here, so the extra connections raise the network's
+    // speed and get used.
     assert!(
-        peak.values().all(|&c| c <= o.connections_per_link),
-        "a network's servers share its {} connections: peaks {peak:?}",
-        o.connections_per_link
+        peak.values().any(|&c| c > o.connections_per_link),
+        "servers that are the limit should get the extra connections: {peak:?}"
     );
-    assert!(peak.values().any(|&c| c > 2), "connections should still be added within the budget: {peak:?}");
     assert_eq!(s.links.len(), 4, "two networks x two servers: {:?}", s.links);
     assert!(s.links.iter().all(|l| l.disabled.is_none()), "no server dropped: {:?}", s.links);
     let (sa, sb) = (a.served.load(SeqCst), b.served.load(SeqCst));
@@ -869,6 +879,8 @@ async fn connections_move_to_the_faster_server() {
     let events = Arc::new(Mutex::new(Vec::<dm_core::Event>::new()));
     let o = Options {
         connections_per_link: 4,
+        // A fixed budget, so connections have to move rather than be added.
+        extra_connections_per_mirror: 0,
         progress: Some(Arc::new(move |p: &dm_core::Progress| {
             for net in ["net-a", "net-b"] {
                 let conns = |server: &str| {
@@ -941,7 +953,9 @@ fn event_log() -> (Arc<Mutex<Vec<dm_core::Event>>>, dm_core::EventFn) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn far_slower_mirror_is_parked() {
-    let body = data(8 * 1024 * 1024, 54);
+    // Big enough that the fast server is still busy for many rebalancing windows
+    // after the slow one has sent its first data (those first windows aren't judged).
+    let body = data(16 * 1024 * 1024, 54);
     let mut a = Srv::new(body.clone(), true);
     let mut b = mirror(body.clone(), true);
     // Per connection, the mirror moves a twentieth of what the primary does.
@@ -980,7 +994,9 @@ async fn parked_mirror_takes_over_when_the_fast_server_fails() {
     let (ua, ub) = (start(a).await, start(b).await);
     let out = out_path("mirror-unpark");
     let (log, events) = event_log();
-    let o = Options { connections_per_link: 3, events: Some(events), ..with_mirrors(&[&ub]) };
+    // A fixed budget: with the mirror's extra connections it carries over 1 MiB before
+    // being parked, and the fast server never reaches the point where it dies.
+    let o = Options { connections_per_link: 3, extra_connections_per_mirror: 0, events: Some(events), ..with_mirrors(&[&ub]) };
 
     let s = dm_core::download(&ua, &out, &two_links(), o).await.unwrap();
 
@@ -990,6 +1006,46 @@ async fn parked_mirror_takes_over_when_the_fast_server_fails() {
     assert!(count(|e| matches!(e, dm_core::Event::Parked { .. })) >= 1, "{log:?}");
     assert!(count(|e| matches!(e, dm_core::Event::Unparked { .. })) >= 1, "the parked mirror must come back: {log:?}");
     assert!(entries(&s, &ua).iter().all(|l| l.disabled.is_some()), "{:?}", s.links);
+}
+
+/// A server still waiting for its first data looks slow but hasn't started: on the
+/// phone one lost a connection 2.6 s in and then turned out to be the faster server.
+/// Here the mirror's first data arrives just before the end of a rebalancing window, so
+/// in that window it moved ~20x less per connection than the primary: judged on it, the
+/// mirror would be parked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_waiting_for_its_first_data_is_not_judged() {
+    let body = data(6 * 1024 * 1024, 56);
+    let mut a = Srv::new(body.clone(), true);
+    let mut b = mirror(body.clone(), true);
+    // The same speed per connection, but the mirror's first answer comes late.
+    a.delay_all = Some(Duration::from_millis(4));
+    b.delay_all = Some(Duration::from_millis(4));
+    *b.first_header_delay.lock().unwrap() = Some(Duration::from_millis(1180));
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (ua, ub) = (start(a).await, start(b.clone()).await);
+    let out = out_path("mirror-first-byte");
+    let (log, events) = event_log();
+    // One network and a fixed budget, which the primary fills while the mirror waits.
+    // Windows of 400 ms (2 x ramp_interval).
+    let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let o = Options {
+        connections_per_link: 4,
+        extra_connections_per_mirror: 0,
+        ramp_interval: Duration::from_millis(200),
+        events: Some(events),
+        ..with_mirrors(&[&ub])
+    };
+
+    let s = dm_core::download(&ua, &out, &[Link::new("net", lo)], o).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    let log = log.lock().unwrap().clone();
+    let mirror = server_of(&ub);
+    let parked = log.iter().filter(|e| matches!(e, dm_core::Event::Parked { server, .. } if *server == mirror));
+    assert_eq!(parked.count(), 0, "the mirror is as fast once started: {log:?}");
+    assert!(entries(&s, &ub).iter().all(|l| !l.parked && l.started), "{:?}", s.links);
+    assert!(b.served.load(SeqCst) >= 512 * 1024, "the mirror should carry a real share");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1002,7 +1058,7 @@ async fn dropped_mirror_gives_its_connection_back() {
     let out = out_path("mirror-budget");
     // Two connections per network: one per server to start, so the primary can only get
     // a second one once the wrong mirror is dropped and frees its share.
-    let o = Options { connections_per_link: 2, ..with_mirrors(&[&ub]) };
+    let o = Options { connections_per_link: 2, extra_connections_per_mirror: 0, ..with_mirrors(&[&ub]) };
 
     let s = dm_core::download(&ua, &out, &two_links(), o).await.unwrap();
 

@@ -8,10 +8,13 @@ const tauri = window.__TAURI__;
 const call = tauri ? (cmd, args) => tauri.core.invoke(cmd, args) : previewBackend();
 
 // ---------------------------------------------------------------------------
-// Formatting
+// Helpers
 // ---------------------------------------------------------------------------
 
+const $ = (id) => document.getElementById(id);
+
 function fmtBytes(b) {
+  if (b === null || b === undefined) return "–";
   const u = ["B", "KiB", "MiB", "GiB", "TiB"];
   let v = b, i = 0;
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
@@ -19,21 +22,50 @@ function fmtBytes(b) {
 }
 
 function fmtBps(bps) {
+  if (!bps || bps < 500) return "–";
   if (bps >= 1e9) return `${(bps / 1e9).toFixed(2)} Gbit/s`;
   if (bps >= 1e6) return `${(bps / 1e6).toFixed(1)} Mbit/s`;
   return `${Math.round(bps / 1e3)} kbit/s`;
 }
 
 function fmtSecs(s) {
+  if (s === null || s === undefined || !isFinite(s)) return "–";
   if (s < 1) return "<1 s";
   if (s < 60) return `${Math.round(s)} s`;
-  if (s < 3600) return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
-  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, "0")} s`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+  return `${Math.floor(s / 86400)} d ${Math.round((s % 86400) / 3600)} h`;
+}
+
+function fmtWhen(unix) {
+  if (!unix) return "–";
+  const d = new Date(unix * 1000), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return time;
+  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
 }
 
 function hostOf(url) {
   try { return new URL(url).host; } catch { return url; }
 }
+
+function fileNameOf(url) {
+  try {
+    const u = new URL(url);
+    if (!/^https?:$/.test(u.protocol)) return null;
+    const last = decodeURIComponent(u.pathname.split("/").pop() || "");
+    return last || u.host;
+  } catch { return null; }
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = text;
+  return e;
+}
+
+function setText(e, t) { if (e.textContent !== t) e.textContent = t; }
 
 // Each network keeps its colour for as long as the app is open.
 const palette = ["#1d9bb5", "#7c5ce6", "#e08a1e", "#e0456b", "#2fa45a", "#5a7fa6"];
@@ -43,81 +75,116 @@ function colourOf(name) {
   return colours.get(name);
 }
 
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
+const CATEGORIES = [
+  ["Video", "🎬"], ["Music", "🎵"], ["Documents", "📄"], ["Compressed", "🗜️"],
+  ["Programs", "💿"], ["Disk images", "💽"], ["Pictures", "🖼️"], ["Other", "📦"],
+];
+const catIcon = (c) => (CATEGORIES.find((x) => x[0] === c) || [0, "📦"])[1];
+
+function categoryOf(name) {
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  const m = {
+    Video: "mp4 mkv avi mov webm wmv flv m4v mpg mpeg ts",
+    Music: "mp3 flac wav aac ogg m4a opus wma",
+    Documents: "pdf doc docx xls xlsx ppt pptx txt epub odt csv md",
+    Compressed: "zip rar 7z tar gz xz bz2 zst tgz",
+    Programs: "exe msi msix appx dmg pkg deb rpm apk appimage",
+    "Disk images": "iso img vhd vhdx qcow2 vmdk",
+    Pictures: "jpg jpeg png gif webp svg bmp tiff heic",
+  };
+  for (const [k, v] of Object.entries(m)) if (v.split(" ").includes(ext)) return k;
+  return "Other";
 }
 
-function setText(e, t) { if (e.textContent !== t) e.textContent = t; }
+let toastTimer;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 3200);
+}
+
+const prefs = Object.assign(
+  { sort: "added", dir: -1, filter: "all", kind: null, cat: null, tab: "general", detailsH: 260 },
+  JSON.parse(localStorage.getItem("dm-prefs") || "{}"),
+);
+const savePrefs = () => localStorage.setItem("dm-prefs", JSON.stringify(prefs));
 
 // ---------------------------------------------------------------------------
-// Add form
+// State
 // ---------------------------------------------------------------------------
 
-const $ = (id) => document.getElementById(id);
-const form = $("add-form"), urlIn = $("url"), addErr = $("add-error");
+let view = { jobs: [], networks: [], max_active: 1, folder: "", bps: 0 };
+const selected = new Set();
+let focusId = null;
+let anchorId = null; // for shift-click ranges
+let visible = [];    // jobs shown, in order
 
-$("more-toggle").addEventListener("click", () => {
-  const more = $("more");
-  more.hidden = !more.hidden;
-  $("more-toggle").setAttribute("aria-expanded", String(!more.hidden));
-  setText($("more-toggle"), more.hidden ? "More options" : "Fewer options");
-});
+const stateOf = (j) => (j.kind === "torrent" && j.state === "done" && j.seeding ? "seeding" : j.state);
+// Pause also stops a finished torrent sharing; resume shares again while it is below its ratio.
+const pausable = (j) => j.state === "running" || j.state === "queued" || stateOf(j) === "seeding";
+const resumable = (j) => j.state === "paused" || j.state === "failed" ||
+  (j.kind === "torrent" && j.state === "done" && !j.seeding && j.seed_ratio > 0 && (j.ratio ?? 0) < j.seed_ratio);
+const STATE_LABEL = {
+  queued: "Queued", running: "Downloading", paused: "Paused", done: "Finished", failed: "Failed", seeding: "Seeding",
+};
 
-form.addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  addErr.hidden = true;
-  const url = urlIn.value.trim();
-  if (!url) { urlIn.focus(); return; }
-  const download = {
-    url,
-    mirrors: $("mirrors").value.split(/\s+/).filter(Boolean),
-    sha256: $("sha").value.trim() || null,
-    folder: $("folder").value.trim() || null,
-  };
-  $("add-btn").disabled = true;
-  try {
-    await call("add", { download });
-    urlIn.value = "";
-    $("mirrors").value = "";
-    $("sha").value = "";
-    refresh();
-  } catch (e) {
-    addErr.textContent = String(e);
-    addErr.hidden = false;
-  } finally {
-    $("add-btn").disabled = false;
+const FILTERS = [
+  ["all", "All", "≡", () => true],
+  ["running", "Downloading", "↓", (j) => j.state === "running" || j.state === "queued"],
+  ["paused", "Paused", "⏸", (j) => j.state === "paused"],
+  ["done", "Finished", "✓", (j) => j.state === "done"],
+  ["seeding", "Seeding", "↑", (j) => stateOf(j) === "seeding"],
+  ["failed", "Failed", "!", (j) => j.state === "failed"],
+];
+const KINDS = [["http", "Web downloads", "🌐"], ["torrent", "Torrents", "🧲"]];
+
+function matches(j) {
+  const f = FILTERS.find((x) => x[0] === prefs.filter) || FILTERS[0];
+  if (!f[3](j)) return false;
+  if (prefs.kind && j.kind !== prefs.kind) return false;
+  if (prefs.cat && j.category !== prefs.cat) return false;
+  const q = $("search").value.trim().toLowerCase();
+  if (q && !(j.name.toLowerCase().includes(q) || (j.url || "").toLowerCase().includes(q))) return false;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar
+// ---------------------------------------------------------------------------
+
+function filterItem(list, key, label, icon, count, on, onClick) {
+  let li = list.querySelector(`[data-key="${CSS.escape(key)}"]`);
+  if (!li) {
+    li = el("li");
+    li.dataset.key = key;
+    li.append(el("span", "ico", icon), el("span", "lbl", label), el("span", "count"));
+    li.addEventListener("click", onClick);
+    list.append(li);
   }
-});
+  li.classList.toggle("on", on);
+  li.classList.toggle("empty-filter", count === 0 && !on);
+  setText(li.querySelector(".count"), count ? String(count) : "");
+}
 
-$("reset-usage").addEventListener("click", () => confirmThen($("reset-usage"), "Reset? Click again", () => call("reset_usage")));
-$("pause-all").addEventListener("click", () => call("pause_all").then(refresh));
-$("resume-all").addEventListener("click", () => call("resume_all").then(refresh));
-$("clear-done").addEventListener("click", () => call("clear_done").then(refresh));
-$("max-active").addEventListener("change", (e) => call("set_max_active", { n: Number(e.target.value) }).then(refresh));
-
-/** A second click within 3 s confirms. */
-function confirmThen(button, prompt, action) {
-  if (button.dataset.armed) {
-    delete button.dataset.armed;
-    button.classList.remove("danger");
-    setText(button, button.dataset.label);
-    action().then(refresh);
-    return;
+function renderSidebar() {
+  const jobs = view.jobs;
+  for (const [key, label, icon, test] of FILTERS) {
+    filterItem($("f-state"), key, label, icon, jobs.filter(test).length, prefs.filter === key, () => {
+      prefs.filter = key; savePrefs(); render();
+    });
   }
-  button.dataset.armed = "1";
-  button.dataset.label = button.textContent;
-  button.classList.add("danger");
-  setText(button, prompt);
-  setTimeout(() => {
-    if (button.dataset.armed) {
-      delete button.dataset.armed;
-      button.classList.remove("danger");
-      setText(button, button.dataset.label);
-    }
-  }, 3000);
+  for (const [key, label, icon] of KINDS) {
+    filterItem($("f-kind"), key, label, icon, jobs.filter((j) => j.kind === key).length, prefs.kind === key, () => {
+      prefs.kind = prefs.kind === key ? null : key; savePrefs(); render();
+    });
+  }
+  for (const [key, icon] of CATEGORIES) {
+    filterItem($("f-cat"), key, key, icon, jobs.filter((j) => j.category === key).length, prefs.cat === key, () => {
+      prefs.cat = prefs.cat === key ? null : key; savePrefs(); render();
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -126,289 +193,1178 @@ function confirmThen(button, prompt, action) {
 
 const netCards = new Map();
 
-function renderNetworks(networks) {
-  const usable = networks.filter((n) => n.usable || n.used > 0);
-  const others = networks.filter((n) => !n.usable && n.used === 0);
+function renderNetworks() {
+  const nets = view.networks;
+  const shown = nets.filter((n) => n.usable || n.used > 0);
+  const others = nets.filter((n) => !n.usable && n.used === 0);
   const box = $("nets");
-  const seen = new Set();
-  usable.forEach((n, i) => {
-    seen.add(n.name);
+  const keep = new Set();
+  shown.forEach((n, i) => {
+    keep.add(n.name);
     let c = netCards.get(n.name);
     if (!c) {
-      c = makeNetCard(n.name);
+      c = el("div", "net");
+      c.innerHTML = `<div class="net-top"><span class="net-name"></span><span class="net-badge" hidden></span>
+        <label class="switch" title="Use this network for downloads"><input type="checkbox"><span></span></label></div>
+        <div class="net-line"><span class="net-speed"></span><span class="net-conns"></span></div>
+        <div class="net-line"><span class="net-ip"></span><span class="net-used"></span></div>`;
+      c.querySelector("input").addEventListener("change", (e) => {
+        call("set_network", { name: n.name, on: e.target.checked }).then(refresh);
+      });
       netCards.set(n.name, c);
     }
-    if (box.children[i] !== c.root) box.insertBefore(c.root, box.children[i] || null);
-    c.root.style.setProperty("--net", colourOf(n.name));
-    c.root.classList.toggle("off", !n.on || !n.usable);
-    setText(c.ip, n.ip || "");
-    c.toggle.checked = n.on;
-    c.toggle.disabled = !n.usable && !n.on;
-    setText(c.speed, n.on && n.usable ? fmtBps(n.bps) : n.usable ? "Off" : "Not connected");
-    setText(c.conns, n.connections ? `${n.connections} connection${n.connections === 1 ? "" : "s"}` : "idle");
-    setText(c.used, `${fmtBytes(n.used)} used`);
-    c.state.hidden = n.usable;
-    setText(c.state, n.reason ? `Not usable: ${n.reason}` : "");
+    c.style.setProperty("--c", colourOf(n.name));
+    c.classList.toggle("off", !n.on || !n.usable);
+    setText(c.querySelector(".net-name"), n.name);
+    c.querySelector(".net-name").title = n.name;
+    const badge = c.querySelector(".net-badge");
+    badge.hidden = !n.mobile;
+    setText(badge, "mobile");
+    badge.title = "Looks like a phone or mobile connection: torrents don't use it";
+    c.querySelector("input").checked = n.on;
+    c.querySelector("input").disabled = !n.usable && !n.on;
+    setText(c.querySelector(".net-speed"), n.usable ? (n.on ? (n.bps > 500 ? fmtBps(n.bps) : "idle") : "off") : (n.reason || "not connected"));
+    setText(c.querySelector(".net-conns"), n.connections ? `${n.connections} conn` : "");
+    setText(c.querySelector(".net-ip"), n.ip || "");
+    setText(c.querySelector(".net-used"), `${fmtBytes(n.used)} used`);
+    if (box.children[i] !== c) box.insertBefore(c, box.children[i] || null);
   });
-  for (const [name, c] of netCards) {
-    if (!seen.has(name)) { c.root.remove(); netCards.delete(name); }
-  }
-  const det = $("other-nets");
+  for (const [name, c] of netCards) if (!keep.has(name)) { c.remove(); netCards.delete(name); }
+
+  const det = $("unusable");
   det.hidden = others.length === 0;
-  setText(det.querySelector("summary"), `${others.length} other interface${others.length === 1 ? "" : "s"} can't be used`);
-  const list = others.map((n) => `${n.name}: ${n.reason || "not usable"}`).join("\n");
-  if (det.dataset.list !== list) {
-    det.dataset.list = list;
-    const ul = det.querySelector("ul");
-    ul.replaceChildren(...others.map((n) => el("li", "", `${n.name}: ${n.reason || "not usable"}`)));
-  }
-  if (usable.length === 0) {
-    box.replaceChildren(el("div", "empty", "No usable network found. Connect Wi-Fi, Ethernet or a phone tether."));
-    netCards.clear();
-  } else if (box.querySelector(".empty")) {
-    box.querySelector(".empty").remove();
+  setText($("unusable-summary"), `${others.length} other interface${others.length === 1 ? "" : "s"} can't be used`);
+  const list = $("unusable-list");
+  const text = others.map((n) => `${n.name}: ${n.reason}`).join("\n");
+  if (list.dataset.text !== text) {
+    list.dataset.text = text;
+    list.replaceChildren(...others.map((n) => el("li", null, `${n.name}: ${n.reason}`)));
   }
 }
 
-function makeNetCard(name) {
-  const root = el("div", "card net");
-  const head = el("div", "net-head");
-  const titles = el("div");
-  titles.append(el("div", "net-name", name));
-  const ip = el("div", "net-ip");
-  titles.append(ip);
-  const sw = el("label", "switch");
-  sw.title = "Use this network for downloads";
-  const toggle = el("input");
-  toggle.type = "checkbox";
-  toggle.setAttribute("aria-label", `Use ${name}`);
-  sw.append(toggle, el("span"));
-  toggle.addEventListener("change", () => call("set_network", { name, on: toggle.checked }).then(refresh));
-  head.append(titles, sw);
-  const speed = el("div", "net-speed");
-  const meta = el("div", "net-meta");
-  const conns = el("span"), used = el("span");
-  meta.append(conns, used);
-  const state = el("div", "net-state");
-  root.append(head, speed, meta, state);
-  return { root, ip, toggle, speed, conns, used, state };
-}
-
 // ---------------------------------------------------------------------------
-// Downloads
+// Downloads table
 // ---------------------------------------------------------------------------
 
-const jobRows = new Map();
-const stateLabel = { queued: "Waiting", running: "Downloading", paused: "Paused", done: "Done", failed: "Failed" };
+const COLUMNS = [
+  { key: "name", label: "Name", width: "", sort: (j) => j.name.toLowerCase() },
+  { key: "size", label: "Size", width: "86px", cls: "num", sort: (j) => j.total ?? -1 },
+  { key: "progress", label: "Progress", width: "150px", sort: (j) => (j.total ? j.done / j.total : 0) },
+  { key: "status", label: "Status", width: "130px", sort: (j) => stateOf(j) },
+  { key: "down", label: "Down", width: "92px", cls: "num", sort: (j) => j.bps },
+  { key: "up", label: "Up", width: "84px", cls: "num", sort: (j) => j.up_bps || 0 },
+  { key: "eta", label: "Time left", width: "92px", cls: "num", sort: (j) => j.eta ?? Infinity },
+  { key: "nets", label: "Networks", width: "78px", sort: (j) => (j.nets || []).filter((n) => n.bps > 500).length },
+  { key: "added", label: "Added", width: "96px", cls: "num", sort: (j) => j.added || 0 },
+];
 
-function renderJobs(jobs) {
-  const box = $("jobs");
-  $("empty").hidden = jobs.length > 0;
-  const seen = new Set();
-  jobs.forEach((j, i) => {
-    seen.add(j.id);
-    let r = jobRows.get(j.id);
-    if (!r) {
-      r = makeJobRow(j.id);
-      jobRows.set(j.id, r);
-    }
-    if (box.children[i] !== r.root) box.insertBefore(r.root, box.children[i] || null);
-    updateJobRow(r, j);
+function buildHead() {
+  const row = $("thead-row");
+  const cols = COLUMNS.map((c) => {
+    const th = el("th", `${c.cls || ""} c-${c.key}`);
+    if (c.key !== "name") th.style.width = c.width;
+    th.dataset.key = c.key;
+    th.append(el("span", null, c.label), el("span", "dir"));
+    th.addEventListener("click", () => {
+      if (prefs.sort === c.key) prefs.dir = -prefs.dir;
+      else { prefs.sort = c.key; prefs.dir = c.key === "name" || c.key === "status" ? 1 : -1; }
+      savePrefs();
+      render();
+    });
+    return th;
   });
-  for (const [id, r] of jobRows) {
-    if (!seen.has(id)) { r.root.remove(); jobRows.delete(id); }
-  }
+  row.replaceChildren(...cols);
+  // Narrow windows drop the least useful columns first.
+  const drop = [["added", 1180], ["up", 1080], ["nets", 980], ["eta", 860], ["size", 760]];
+  new ResizeObserver(([e]) => {
+    const w = e.contentRect.width + 220;
+    for (const [key, min] of drop) $("jobs").classList.toggle(`hide-${key}`, w < min);
+  }).observe($("table-wrap"));
 }
 
-function makeJobRow(id) {
-  const root = el("div", "card job");
-  const top = el("div", "job-top");
-  const main = el("div", "job-main");
-  const nameLine = el("div", "job-name");
-  const name = el("span");
-  const pill = el("span", "pill");
-  nameLine.append(name, pill);
-  const src = el("div", "job-src");
-  main.append(nameLine, src);
-  const actions = el("div", "job-actions");
-  const primary = el("button");
-  const reveal = el("button", "", "Show in folder");
-  const remove = el("button", "", "Remove");
-  actions.append(primary, reveal, remove);
-  top.append(main, actions);
-
+function progressBar(j, big) {
   const bar = el("div", "bar");
-  const fill = el("div", "bar-fill");
-  bar.append(fill);
-  const line = el("div", "job-line");
-  const left = el("span"), right = el("span");
-  line.append(left, right);
-  const hint = el("div", "job-hint");
-  const error = el("div", "job-error");
-  const chips = el("div", "chips");
-  root.append(top, bar, line, hint, error, chips);
-
-  const r = { root, name, pill, src, primary, reveal, remove, fill, left, right, hint, error, chips, state: null, segs: new Map() };
-  primary.addEventListener("click", () => {
-    const cmd = r.state === "running" || r.state === "queued" ? "pause" : "resume";
-    call(cmd, { id }).then(refresh);
-  });
-  reveal.addEventListener("click", () => call("reveal", { id }).catch((e) => showRowError(r, e)));
-  remove.addEventListener("click", () => {
-    if (r.state === "done") call("remove", { id }).then(refresh);
-    else confirmThen(remove, "Delete partial file?", () => call("remove", { id }));
-  });
-  return r;
+  bar.append(el("span", "pct"));
+  return bar;
 }
 
-function showRowError(r, e) {
-  r.error.hidden = false;
-  setText(r.error, String(e));
-}
-
-function updateJobRow(r, j) {
-  r.state = j.state;
-  r.root.className = `card job ${j.state}`;
-  setText(r.name, j.name);
-  setText(r.pill, stateLabel[j.state]);
-  r.pill.className = `pill ${j.state}`;
-  const servers = j.mirrors ? ` + ${j.mirrors} mirror${j.mirrors === 1 ? "" : "s"}` : "";
-  setText(r.src, `${hostOf(j.url)}${servers} → ${j.out}`);
-  r.src.title = j.url;
-
-  const running = j.state === "running", queued = j.state === "queued";
-  r.primary.hidden = j.state === "done";
-  setText(r.primary, running || queued ? "Pause" : j.state === "failed" ? "Retry" : "Resume");
-
-  // Progress bar: the done part, split by how much each network brought in.
-  const pct = j.total ? Math.min(100, (j.done / j.total) * 100) : j.state === "done" ? 100 : 0;
-  r.fill.style.width = `${pct}%`;
-  const fetched = j.nets.reduce((s, n) => s + n.bytes, 0);
-  const segNames = new Set();
-  for (const n of j.nets) {
-    segNames.add(n.name);
-    let s = r.segs.get(n.name);
-    if (!s) { s = el("span"); r.segs.set(n.name, s); r.fill.append(s); }
-    s.style.background = colourOf(n.name);
-    s.style.flexGrow = String(fetched ? n.bytes / fetched : 0);
-    s.title = `${n.name}: ${fmtBytes(n.bytes)}`;
+function updateBar(bar, j) {
+  const total = j.total || 0;
+  const pct = total ? Math.min(100, (j.done / total) * 100) : (j.state === "done" ? 100 : 0);
+  // Coloured by how much each network brought in.
+  const nets = (j.nets || []).filter((n) => n.bytes > 0);
+  const sum = nets.reduce((a, n) => a + n.bytes, 0);
+  const key = nets.map((n) => n.name).join("|");
+  if (bar.dataset.key !== key) {
+    bar.dataset.key = key;
+    bar.querySelectorAll(".seg").forEach((s) => s.remove());
+    const segs = nets.length ? nets : [{ name: "", bytes: 1 }];
+    for (const n of segs) {
+      const s = el("div", "seg");
+      s.style.background = n.name ? colourOf(n.name) : "var(--accent)";
+      s.title = n.name;
+      bar.insertBefore(s, bar.querySelector(".pct"));
+    }
   }
-  for (const [name, s] of r.segs) if (!segNames.has(name)) { s.remove(); r.segs.delete(name); }
-  if (j.nets.length === 0 || fetched === 0) {
-    // Nothing fetched in this run yet (e.g. resumed): show the done part in grey-blue.
-    if (!r.segs.has("")) { const s = el("span"); s.style.flexGrow = "1"; s.style.background = "var(--faint)"; r.segs.set("", s); r.fill.append(s); }
-  } else if (r.segs.has("")) { r.segs.get("").remove(); r.segs.delete(""); }
+  const segs = bar.querySelectorAll(".seg");
+  if (nets.length) nets.forEach((n, i) => (segs[i].style.width = `${(pct * n.bytes) / sum}%`));
+  else segs[0].style.width = `${pct}%`;
+  bar.classList.toggle("done", j.state === "done");
+  setText(bar.querySelector(".pct"), total ? `${pct >= 99.95 || j.state === "done" ? 100 : pct.toFixed(1)}%` : (j.state === "done" ? "100%" : ""));
+}
 
-  const size = j.total != null ? `${fmtBytes(j.done)} of ${fmtBytes(j.total)}` : fmtBytes(j.done);
-  if (running) {
-    setText(r.left, `${size}${j.total ? ` · ${pct.toFixed(1)}%` : ""}`);
-    setText(r.right, `${fmtBps(j.bps)}${j.eta != null ? ` · ${fmtSecs(j.eta)} left` : ""}`);
-  } else if (j.state === "done" && j.finished) {
-    const f = j.finished;
-    const resumed = f.resumed ? ` (${fmtBytes(f.resumed)} resumed)` : "";
-    setText(r.left, `${fmtBytes(j.total || j.done)} in ${fmtSecs(f.secs)}${resumed}`);
-    setText(r.right, `${fmtBps(f.bps)} average`);
+function statusText(j) {
+  const s = stateOf(j);
+  if (j.state === "failed") return j.error ? `Failed: ${j.error}` : "Failed";
+  if (j.state === "queued" && j.error) return j.error;
+  if (j.state === "running" && j.kind === "torrent" && j.checking) return "Checking files already on disk…";
+  if (j.state === "running" && j.kind === "torrent" && j.peers) return `Downloading (${j.peers.connected} peers)`;
+  if (s === "seeding" && j.ratio !== undefined) return `Seeding · ratio ${j.ratio.toFixed(2)}`;
+  return STATE_LABEL[s] || s;
+}
+
+const rows = new Map();
+
+function makeRow(j) {
+  const tr = el("tr");
+  tr.dataset.id = j.id;
+  tr.innerHTML = `<td class="c-name"><div class="name-cell"><span class="cat"></span><span class="nm"></span><span class="tag" hidden>torrent</span></div></td>
+    <td class="num c-size"></td><td class="c-progress"></td><td class="c-status"><span class="status"><span class="dot"></span><span class="st"></span></span></td>
+    <td class="num c-down"></td><td class="num c-up"></td><td class="num c-eta"></td><td class="c-nets"><span class="netdots"></span></td><td class="num c-added"></td>`;
+  tr.querySelector(".c-progress").append(progressBar(j));
+  tr.addEventListener("mousedown", (e) => onRowClick(e, j.id));
+  tr.addEventListener("dblclick", () => onRowDouble(j.id));
+  tr.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (!selected.has(j.id)) { selected.clear(); selected.add(j.id); focusId = j.id; anchorId = j.id; render(); }
+    openMenu(e.clientX, e.clientY);
+  });
+  return tr;
+}
+
+function updateRow(tr, j) {
+  const s = stateOf(j);
+  tr.classList.toggle("sel", selected.has(j.id));
+  setText(tr.querySelector(".cat"), j.kind === "torrent" ? "🧲" : catIcon(j.category));
+  setText(tr.querySelector(".nm"), j.name);
+  tr.querySelector(".nm").title = `${j.name}\n${j.url || ""}`;
+  tr.querySelector(".tag").hidden = j.kind !== "torrent";
+  setText(tr.querySelector(".c-size"), j.total ? fmtBytes(j.total) : "–");
+  updateBar(tr.querySelector(".bar"), j);
+  const st = tr.querySelector(".status");
+  st.className = `status st-${s}`;
+  const text = statusText(j);
+  setText(st.querySelector(".st"), text);
+  tr.querySelector(".c-status").title = text;
+  setText(tr.querySelector(".c-down"), j.state === "running" ? fmtBps(j.bps) : "");
+  setText(tr.querySelector(".c-up"), j.up_bps ? fmtBps(j.up_bps) : "");
+  setText(tr.querySelector(".c-eta"), j.state === "running" && j.eta ? fmtSecs(j.eta) : "");
+  const dots = tr.querySelector(".netdots");
+  const active = (j.nets || []).filter((n) => n.bps > 500);
+  const key = active.map((n) => n.name).join("|");
+  if (dots.dataset.key !== key) {
+    dots.dataset.key = key;
+    dots.replaceChildren(...active.map((n) => { const i = el("i"); i.style.background = colourOf(n.name); i.title = n.name; return i; }));
+  }
+  tr.querySelector(".c-nets").title = active.map((n) => `${n.name}: ${fmtBps(n.bps)}`).join("\n");
+  setText(tr.querySelector(".c-added"), fmtWhen(j.added));
+}
+
+function renderTable() {
+  const col = COLUMNS.find((c) => c.key === prefs.sort) || COLUMNS[COLUMNS.length - 1];
+  visible = view.jobs.filter(matches).sort((a, b) => {
+    const x = col.sort(a), y = col.sort(b);
+    return (x < y ? -1 : x > y ? 1 : b.id - a.id) * prefs.dir;
+  });
+  const body = $("tbody");
+  const keep = new Set();
+  visible.forEach((j, i) => {
+    keep.add(j.id);
+    let tr = rows.get(j.id);
+    if (!tr) { tr = makeRow(j); rows.set(j.id, tr); }
+    updateRow(tr, j);
+    if (body.children[i] !== tr) body.insertBefore(tr, body.children[i] || null);
+  });
+  for (const [id, tr] of rows) if (!keep.has(id)) { tr.remove(); rows.delete(id); }
+  // Selection only covers downloads that still exist.
+  for (const id of [...selected]) if (!view.jobs.some((j) => j.id === id)) selected.delete(id);
+  if (focusId !== null && !view.jobs.some((j) => j.id === focusId)) focusId = null;
+
+  document.querySelectorAll("#thead-row th").forEach((th) => {
+    const on = th.dataset.key === prefs.sort;
+    th.classList.toggle("sorted", on);
+    setText(th.querySelector(".dir"), on ? (prefs.dir > 0 ? "▲" : "▼") : "");
+  });
+  const empty = $("empty");
+  empty.hidden = visible.length > 0;
+  if (view.jobs.length && !visible.length) {
+    setText(empty.querySelector(".empty-title"), "No downloads match");
+    setText(empty.querySelector(".empty-hint"), "Try another filter in the sidebar, or clear the search.");
+  } else if (!view.jobs.length) {
+    setText(empty.querySelector(".empty-title"), "Nothing here yet");
+    empty.querySelector(".empty-hint").innerHTML = "Paste a link (Ctrl+V), click <b>Add link</b>, or drop a <b>.torrent</b> file on the window.";
+  }
+}
+
+function onRowClick(e, id) {
+  if (e.button === 2) return;
+  if (e.shiftKey && anchorId !== null) {
+    const ids = visible.map((j) => j.id);
+    const [a, b] = [ids.indexOf(anchorId), ids.indexOf(id)].sort((x, y) => x - y);
+    if (!e.ctrlKey) selected.clear();
+    ids.slice(a, b + 1).forEach((x) => selected.add(x));
+  } else if (e.ctrlKey || e.metaKey) {
+    selected.has(id) ? selected.delete(id) : selected.add(id);
+    anchorId = id;
   } else {
-    setText(r.left, j.done ? size : j.total ? `0 of ${fmtBytes(j.total)}` : "");
-    setText(r.right, "");
+    selected.clear();
+    selected.add(id);
+    anchorId = id;
   }
+  focusId = id;
+  render();
+}
 
-  r.hint.hidden = !(queued && j.error);
-  setText(r.hint, queued && j.error ? j.error : "");
-  r.error.hidden = !(j.state === "failed" && j.error);
-  if (j.state === "failed") setText(r.error, j.error || "");
+function onRowDouble(id) {
+  const j = view.jobs.find((x) => x.id === id);
+  if (!j) return;
+  if (j.state === "done") call("open_file", { id }).catch(() => call("reveal", { id }).catch((e) => toast(String(e))));
+  else if (pausable(j)) act("pause", [id]);
+  else if (resumable(j)) act("resume", [id]);
+}
 
-  // One chip per network: its speed now, connections, and bytes this run.
-  const showChips = running || (j.state === "done" && j.nets.length > 1);
-  r.chips.hidden = !showChips;
-  if (showChips) {
-    const key = j.nets.map((n) => n.name).join("|");
-    if (r.chips.dataset.key !== key) {
-      r.chips.dataset.key = key;
-      r.chips.replaceChildren(...j.nets.map((n) => {
-        const c = el("span", "chip");
-        c.style.setProperty("--net", colourOf(n.name));
-        c.append(el("span", "dot"), el("b", "", n.name), el("span", "val"), el("span", "note"));
-        return c;
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+const sel = () => view.jobs.filter((j) => selected.has(j.id));
+
+async function act(cmd, ids) {
+  for (const id of ids) {
+    try { await call(cmd, { id }); } catch (e) { toast(String(e)); }
+  }
+  refresh();
+}
+
+function pauseOrResumeSelected() {
+  const js = sel();
+  if (!js.length) return;
+  const anyRunning = js.some(pausable);
+  act(anyRunning ? "pause" : "resume", js.filter(anyRunning ? pausable : resumable).map((j) => j.id));
+}
+
+async function removeSelected() {
+  const js = sel();
+  if (!js.length) return;
+  const unfinished = js.filter((j) => j.state !== "done").length;
+  const what = js.length === 1 ? `“${js[0].name}”` : `${js.length} downloads`;
+  const detail = unfinished
+    ? `${unfinished === js.length ? "Its" : `${unfinished} unfinished download${unfinished === 1 ? "'s" : "s'"}`} partial data will be deleted. Finished files stay on disk.`
+    : "The files stay on disk; only the list entries go.";
+  if (await confirmBox(`Remove ${what}?`, detail, "Remove")) {
+    await act("remove", js.map((j) => j.id));
+    selected.clear();
+    render();
+  }
+}
+
+function confirmBox(title, text, ok) {
+  return new Promise((resolve) => {
+    const d = el("dialog", "dialog");
+    d.innerHTML = `<form method="dialog"><header class="dlg-head"><h2></h2></header><div class="dlg-body"><p style="margin:0"></p></div>
+      <footer class="dlg-foot"><span class="grow"></span><button class="btn" value="no">Cancel</button><button class="btn primary" value="yes"></button></footer></form>`;
+    d.querySelector("h2").textContent = title;
+    d.querySelector("p").textContent = text;
+    d.querySelector("[value=yes]").textContent = ok;
+    document.body.append(d);
+    d.addEventListener("close", () => { resolve(d.returnValue === "yes"); d.remove(); });
+    d.showModal();
+    d.querySelector("[value=yes]").focus();
+  });
+}
+
+function copy(text) {
+  navigator.clipboard.writeText(text).then(() => toast("Copied"), () => toast("Couldn't copy"));
+}
+
+// Context menu
+
+function openMenu(x, y) {
+  const js = sel();
+  if (!js.length) return;
+  const one = js.length === 1 ? js[0] : null;
+  const canPause = js.some(pausable);
+  const canResume = js.some(resumable);
+  const items = [
+    ["Open", "Enter", one && one.state === "done", () => call("open_file", { id: one.id }).catch((e) => toast(String(e)))],
+    ["Show in folder", "", !!one, () => call("reveal", { id: one.id }).catch((e) => toast(String(e)))],
+    null,
+    ["Resume", "Space", canResume, () => act("resume", js.filter(resumable).map((j) => j.id))],
+    ["Pause", "Space", canPause, () => act("pause", js.filter(pausable).map((j) => j.id))],
+    null,
+    ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
+    ["Copy link", "", one && !!one.url, () => copy(one.url)],
+    ["Copy SHA-256", "", one && !!one.sha256, () => copy(one.sha256)],
+    null,
+    ["Remove…", "Del", true, removeSelected, "danger"],
+  ];
+  const m = $("menu");
+  m.replaceChildren();
+  for (const it of items) {
+    if (!it) { m.append(el("hr")); continue; }
+    const [label, key, enabled, fn, cls] = it;
+    const b = el("button", cls);
+    b.append(el("span", null, label), el("span", "k", key));
+    b.disabled = !enabled;
+    b.addEventListener("click", () => { closeMenu(); fn(); });
+    m.append(b);
+  }
+  m.hidden = false;
+  const r = m.getBoundingClientRect();
+  m.style.left = `${Math.min(x, innerWidth - r.width - 6)}px`;
+  m.style.top = `${Math.min(y, innerHeight - r.height - 6)}px`;
+}
+function closeMenu() { $("menu").hidden = true; }
+document.addEventListener("mousedown", (e) => { if (!$("menu").contains(e.target)) closeMenu(); });
+window.addEventListener("blur", closeMenu);
+
+// Toolbar
+
+$("t-add").addEventListener("click", () => openAdd(""));
+$("t-torrent").addEventListener("click", () => openTorrent());
+$("t-resume").addEventListener("click", () => act("resume", sel().filter(resumable).map((j) => j.id)));
+$("t-pause").addEventListener("click", () => act("pause", sel().filter(pausable).map((j) => j.id)));
+$("t-remove").addEventListener("click", removeSelected);
+$("t-resume-all").addEventListener("click", () => call("resume_all").then(refresh));
+$("t-pause-all").addEventListener("click", () => call("pause_all").then(refresh));
+$("t-settings").addEventListener("click", openSettings);
+$("search").addEventListener("input", render);
+$("max-active").addEventListener("change", (e) => call("set_max_active", { n: Number(e.target.value) }).then(refresh));
+$("reset-usage").addEventListener("click", async () => {
+  if (await confirmBox("Reset the data counters?", "Each network's “used” count goes back to zero.", "Reset")) call("reset_usage").then(refresh);
+});
+
+function renderToolbar() {
+  const js = sel();
+  $("t-resume").disabled = !js.some(resumable);
+  $("t-pause").disabled = !js.some(pausable);
+  $("t-remove").disabled = !js.length;
+  $("t-resume-all").disabled = !view.jobs.some((j) => j.state === "paused");
+  $("t-pause-all").disabled = !view.jobs.some((j) => j.state === "running" || j.state === "queued");
+  setText($("sp-down"), fmtBps(view.bps) === "–" ? "0 kbit/s" : fmtBps(view.bps));
+  const up = view.up_bps || 0;
+  setText($("sp-up"), fmtBps(up) === "–" ? "0 kbit/s" : fmtBps(up));
+}
+
+// Keyboard
+
+document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+  if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); openAdd(""); return; }
+  if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); openTorrent(); return; }
+  if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("search").focus(); return; }
+  if (typing) return;
+  if (e.key === "Delete") { e.preventDefault(); removeSelected(); }
+  else if (e.key === " ") { e.preventDefault(); pauseOrResumeSelected(); }
+  else if (e.key === "Enter" && focusId !== null) { e.preventDefault(); onRowDouble(focusId); }
+  else if (e.ctrlKey && e.key.toLowerCase() === "a") { e.preventDefault(); visible.forEach((j) => selected.add(j.id)); render(); }
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const ids = visible.map((j) => j.id);
+    if (!ids.length) return;
+    let i = ids.indexOf(focusId);
+    i = i < 0 ? 0 : Math.max(0, Math.min(ids.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)));
+    if (!e.shiftKey) selected.clear();
+    selected.add(ids[i]);
+    focusId = ids[i];
+    if (!e.shiftKey) anchorId = ids[i];
+    render();
+    rows.get(ids[i])?.scrollIntoView({ block: "nearest" });
+  } else if (e.key === "Escape") { selected.clear(); render(); }
+});
+
+// Pasting a link anywhere (outside a text box) opens the add dialog with it.
+document.addEventListener("paste", (e) => {
+  if (document.querySelector("dialog[open]")) return;
+  if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
+  const text = (e.clipboardData?.getData("text") || "").trim();
+  if (/^magnet:\?/i.test(text)) { e.preventDefault(); openTorrent(text); }
+  else if (/^https?:\/\/\S+$/i.test(text)) { e.preventDefault(); openAdd(text); }
+});
+
+// Clicking empty table space clears the selection.
+$("table-wrap").addEventListener("mousedown", (e) => {
+  if (e.target === $("table-wrap") || e.target.closest(".empty")) { selected.clear(); render(); }
+});
+
+// ---------------------------------------------------------------------------
+// Details pane
+// ---------------------------------------------------------------------------
+
+function tabsFor(j) {
+  if (!j) return [];
+  const t = [["general", "General"], ["networks", "Networks"]];
+  if (j.kind === "torrent") t.push(["peers", "Peers", j.peers?.connected], ["files", "Files", j.files?.length], ["trackers", "Trackers"]);
+  else t.push(["servers", "Servers", (j.sources || []).length]);
+  return t;
+}
+
+let detailsKey = "";
+
+function renderDetails() {
+  const j = view.jobs.find((x) => x.id === focusId) || (selected.size === 1 ? sel()[0] : null);
+  const tabs = tabsFor(j);
+  if (j && !tabs.some((t) => t[0] === prefs.tab)) prefs.tab = "general";
+  const tabBar = $("tabs");
+  const key = tabs.map((t) => t[0]).join("|");
+  if (tabBar.dataset.key !== key) {
+    tabBar.dataset.key = key;
+    tabBar.replaceChildren(...tabs.map(([k, label]) => {
+      const b = el("button", "tab");
+      b.dataset.tab = k;
+      b.append(el("span", null, label), el("span", "badge"));
+      b.addEventListener("click", () => { prefs.tab = k; savePrefs(); renderDetails(); });
+      return b;
+    }));
+  }
+  tabBar.querySelectorAll(".tab").forEach((b) => {
+    const t = tabs.find((x) => x[0] === b.dataset.tab);
+    b.classList.toggle("on", b.dataset.tab === prefs.tab);
+    const badge = b.querySelector(".badge");
+    badge.hidden = !t || !t[2];
+    setText(badge, t && t[2] ? String(t[2]) : "");
+  });
+  const body = $("tab-body");
+  if (!j) {
+    if (detailsKey !== "none") {
+      detailsKey = "none";
+      body.replaceChildren(el("p", "muted pad", selected.size > 1 ? `${selected.size} downloads selected.` : "Select a download to see its details."));
+    }
+    return;
+  }
+  const want = `${j.id}:${prefs.tab}`;
+  if (detailsKey !== want) {
+    detailsKey = want;
+    body.replaceChildren(buildTab(prefs.tab, j));
+  }
+  updateTab(prefs.tab, j, body);
+}
+
+function buildTab(tab, j) {
+  const box = el("div", `tab-${tab}`);
+  if (tab === "general") {
+    box.innerHTML = `<div class="big-bar"></div><div class="legend"></div><p class="error-line" hidden></p><dl class="kv"></dl>`;
+    box.querySelector(".big-bar").append(progressBar(j, true));
+  } else if (tab === "networks") {
+    box.innerHTML = `<table class="grid"><thead><tr><th>Network</th><th class="num">Speed</th><th class="num">Connections</th><th class="num">Data</th><th>Share</th><th>Note</th></tr></thead><tbody></tbody></table>`;
+  } else if (tab === "servers") {
+    box.innerHTML = `<table class="grid"><thead><tr><th>Server</th><th>State</th><th class="num">Speed</th><th class="num">Conns</th><th class="num">Data</th><th>Networks</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="servers-foot"><input id="srv-in" type="url" placeholder="Add a server: another link to the same file" spellcheck="false">
+      <button class="btn small" id="srv-add">Add</button><button class="btn small" id="srv-find">Find mirrors</button></div>
+      <p class="muted small pad" style="padding-top:0">Adding or removing a server restarts the download at once on the new set; it carries on from where it was.</p>`;
+    const add = async (urls) => {
+      try { await call("add_mirrors", { id: j.id, urls }); $("srv-in").value = ""; refresh(); toast(urls.length === 1 ? "Server added" : `${urls.length} servers added`); }
+      catch (e) { toast(String(e)); }
+    };
+    box.querySelector("#srv-add").addEventListener("click", () => { const v = $("srv-in").value.trim(); if (v) add([v]); });
+    box.querySelector("#srv-in").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); const v = e.target.value.trim(); if (v) add([v]); } });
+    box.querySelector("#srv-find").addEventListener("click", async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      setText(b, "Looking…");
+      try {
+        const r = await call("find_mirrors", { url: j.url });
+        const have = new Set([j.url, ...(j.mirrors || [])]);
+        const fresh = r.found.mirrors.map((m) => m.url).filter((u) => !have.has(u));
+        if (!fresh.length) { toast("No other servers found"); return; }
+        setText(b, `Testing ${fresh.length}…`);
+        const t = await call("test_mirrors", { urls: fresh, size: j.total ?? null });
+        const ok = t.results.filter((x) => x.ok).map((x) => x.url);
+        if (ok.length) add(ok);
+        else toast(`Found ${fresh.length}, but none had the same file`);
+      } catch (err) { toast(String(err)); }
+      finally { b.disabled = false; setText(b, "Find mirrors"); }
+    });
+  } else if (tab === "peers") {
+    box.innerHTML = `<table class="grid"><thead><tr><th>Peer</th><th>Network</th><th>Client</th><th class="num">Down</th><th class="num">Up</th><th class="num">Has</th></tr></thead><tbody></tbody></table>`;
+  } else if (tab === "files") {
+    box.innerHTML = `<table class="grid"><thead><tr><th>File</th><th class="num">Size</th><th>Progress</th></tr></thead><tbody></tbody></table>`;
+  } else if (tab === "trackers") {
+    box.innerHTML = `<table class="grid"><thead><tr><th>Tracker</th><th>Status</th></tr></thead><tbody></tbody></table>`;
+  }
+  return box;
+}
+
+function kvPairs(j) {
+  const f = j.finished;
+  const pairs = [
+    ["Saved to", j.out, "wrap full"],
+    [j.kind === "torrent" ? "Source" : "Link", j.kind === "torrent" ? (j.info_hash ? `info hash ${j.info_hash}` : "magnet") : j.url, "wrap full"],
+    ["Size", j.total ? fmtBytes(j.total) : "unknown yet"],
+    ["Downloaded", fmtBytes(j.done)],
+    ["Status", statusText(j)],
+    ["Time downloading", fmtSecs(j.active_secs)],
+  ];
+  if (j.state === "running") pairs.push(["Speed", fmtBps(j.bps)], ["Time left", j.eta ? fmtSecs(j.eta) : "–"]);
+  if (f) pairs.push(["Average speed", fmtBps(f.bps)], ["Finished", fmtWhen(j.completed)]);
+  if (f && f.resumed) pairs.push(["Already on disk", fmtBytes(f.resumed)]);
+  if (j.kind === "torrent") pairs.push(["Uploaded", fmtBytes(j.uploaded || 0)],
+    ["Ratio", `${(j.ratio ?? 0).toFixed(2)}${j.seed_ratio ? ` (shares until ${j.seed_ratio})` : " (doesn't share once finished)"}`],
+    ["Network", j.network || view.torrent_network || "none (waiting)"]);
+  else pairs.push(["Servers", String(1 + (j.mirrors || []).length)]);
+  pairs.push(["SHA-256", j.sha256 || (j.kind === "torrent" ? "checked piece by piece" : "not given"), "wrap full"]);
+  pairs.push(["Added", fmtWhen(j.added)]);
+  return pairs;
+}
+
+function updateTab(tab, j, body) {
+  if (tab === "general") {
+    updateBar(body.querySelector(".bar"), j);
+    const legend = body.querySelector(".legend");
+    const sum = (j.nets || []).reduce((a, n) => a + n.bytes, 0);
+    const lkey = (j.nets || []).map((n) => `${n.name}:${n.bytes}`).join("|");
+    if (legend.dataset.key !== lkey) {
+      legend.dataset.key = lkey;
+      legend.replaceChildren(...(j.nets || []).filter((n) => n.bytes > 0).map((n) => {
+        const s = el("span");
+        const i = el("i");
+        i.style.background = colourOf(n.name);
+        s.append(i, el("b", null, n.name), el("span", "muted", ` ${fmtBytes(n.bytes)} (${Math.round((n.bytes * 100) / (sum || 1))}%)`));
+        return s;
       }));
     }
-    j.nets.forEach((n, i) => {
-      const c = r.chips.children[i];
-      const share = fetched ? Math.round((n.bytes / fetched) * 100) : 0;
-      const val = running
-        ? `${fmtBps(n.bps)} · ${n.connections} conn · ${fmtBytes(n.bytes)}`
-        : `${fmtBytes(n.bytes)} (${share}%)`;
-      setText(c.querySelector(".val"), val);
-      setText(c.querySelector(".note"), n.note ? `· ${n.note}` : "");
-    });
+    const err = body.querySelector(".error-line");
+    err.hidden = !j.error;
+    setText(err, j.error || "");
+    const kv = body.querySelector(".kv");
+    const pairs = kvPairs(j);
+    const key = pairs.map((p) => p[0]).join("|");
+    if (kv.dataset.key !== key) {
+      kv.dataset.key = key;
+      kv.replaceChildren(...pairs.flatMap(([k, , c]) => [el("dt", null, k), el("dd", c || "")]));
+    }
+    const dds = kv.querySelectorAll("dd");
+    pairs.forEach((p, i) => { setText(dds[i], p[1]); dds[i].title = p[1]; });
+  } else if (tab === "networks") {
+    const tb = body.querySelector("tbody");
+    const sum = (j.nets || []).reduce((a, n) => a + n.bytes, 0);
+    tb.replaceChildren(...(j.nets || []).map((n) => {
+      const tr = el("tr");
+      const name = el("td");
+      const sw = el("i");
+      sw.style.cssText = `display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:7px;background:${colourOf(n.name)}`;
+      name.append(sw, el("span", null, n.name));
+      const share = el("td");
+      const mb = el("span", "minibar"), fill = el("i");
+      fill.style.width = `${(n.bytes * 100) / (sum || 1)}%`;
+      fill.style.background = colourOf(n.name);
+      mb.append(fill);
+      share.append(mb, el("span", "muted", ` ${Math.round((n.bytes * 100) / (sum || 1))}%`));
+      tr.append(name, el("td", "num", fmtBps(n.bps)), el("td", "num", n.connections ? String(n.connections) : "–"),
+        el("td", "num", fmtBytes(n.bytes)), share, el("td", "muted", n.note || ""));
+      return tr;
+    }));
+    if (!(j.nets || []).length) tb.replaceChildren(rowNote(6, "No network has carried data for this download yet."));
+  } else if (tab === "servers") {
+    const tb = body.querySelector("tbody");
+    const sources = j.sources || [];
+    tb.replaceChildren(...sources.map((s) => {
+      const tr = el("tr");
+      const host = el("td", "url");
+      host.append(el("b", null, s.server), s.primary ? el("span", "muted small", "  link you added") : "");
+      host.title = s.url;
+      const state = el("td");
+      const pill = el("span", `pill ${s.state}`, s.state === "starting" ? "waiting for data" : s.state);
+      if (s.note) pill.title = s.note;
+      state.append(pill);
+      const nets = el("td");
+      for (const n of s.networks || []) {
+        const i = el("i");
+        i.style.cssText = `display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:3px;background:${colourOf(n.name)}`;
+        i.title = `${n.name}: ${fmtBps(n.bps)}, ${n.connections} conn`;
+        nets.append(i);
+      }
+      const act = el("td");
+      if (!s.primary && j.state !== "done") {
+        const rm = el("button", "link small danger", "remove");
+        rm.addEventListener("click", () => call("remove_mirror", { id: j.id, url: s.url }).then(refresh).catch((e) => toast(String(e))));
+        act.append(rm);
+      }
+      const copyB = el("button", "link small", "copy");
+      copyB.style.marginLeft = "8px";
+      copyB.addEventListener("click", () => copy(s.url));
+      act.append(copyB);
+      tr.append(host, state, el("td", "num", fmtBps(s.bps)), el("td", "num", s.connections ? String(s.connections) : "–"),
+        el("td", "num", fmtBytes(s.bytes)), nets, act);
+      return tr;
+    }));
+    body.querySelector(".servers-foot").hidden = j.state === "done";
+  } else if (tab === "peers") {
+    const tb = body.querySelector("tbody");
+    const peers = j.peer_list || [];
+    tb.replaceChildren(...peers.map((p) => {
+      const tr = el("tr");
+      tr.append(el("td", null, p.addr), el("td", null, p.network || "–"), el("td", "muted", p.client || ""),
+        el("td", "num", fmtBps(p.down_bps)), el("td", "num", fmtBps(p.up_bps)), el("td", "num", p.has !== undefined ? `${Math.round(p.has * 100)}%` : ""));
+      return tr;
+    }));
+    if (!peers.length) tb.replaceChildren(rowNote(6, j.peers ? `${j.peers.connected} connected, ${j.peers.seen || 0} known.` : "No peers yet."));
+  } else if (tab === "files") {
+    const tb = body.querySelector("tbody");
+    tb.replaceChildren(...(j.files || []).map((f) => {
+      const tr = el("tr");
+      const p = el("td");
+      const mb = el("span", "minibar"), fill = el("i");
+      fill.style.width = `${f.size ? (f.done * 100) / f.size : 0}%`;
+      mb.append(fill);
+      p.append(mb, el("span", "muted", ` ${f.size ? Math.floor((f.done * 100) / f.size) : 0}%`));
+      if (f.wanted === false) p.replaceChildren(el("span", "muted", "skipped"));
+      tr.append(el("td", "url", f.path), el("td", "num", fmtBytes(f.size)), p);
+      return tr;
+    }));
+  } else if (tab === "trackers") {
+    const tb = body.querySelector("tbody");
+    tb.replaceChildren(...(j.trackers || []).map((t) => {
+      const tr = el("tr");
+      tr.append(el("td", "url", t.url || t), el("td", "muted", t.status || ""));
+      return tr;
+    }));
+    if (!(j.trackers || []).length) tb.replaceChildren(rowNote(2, "Peers are found through DHT and other peers."));
   }
 }
 
+function rowNote(span, text) {
+  const tr = el("tr"), td = el("td", "muted", text);
+  td.colSpan = span;
+  tr.append(td);
+  return tr;
+}
+
+// Splitter
+(() => {
+  const d = $("details");
+  d.style.height = `${prefs.detailsH}px`;
+  let startY = 0, startH = 0;
+  const move = (e) => {
+    const h = Math.max(110, Math.min(innerHeight - 220, startH + (startY - e.clientY)));
+    d.style.height = `${h}px`;
+    prefs.detailsH = h;
+  };
+  $("splitter").addEventListener("mousedown", (e) => {
+    startY = e.clientY; startH = d.offsetHeight;
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", () => { document.removeEventListener("mousemove", move); savePrefs(); }, { once: true });
+    e.preventDefault();
+  });
+})();
+
 // ---------------------------------------------------------------------------
-// Refresh loop
+// Status bar
 // ---------------------------------------------------------------------------
 
-let busy = false;
-async function refresh() {
-  if (busy) return;
-  busy = true;
+function renderStatus() {
+  const n = view.jobs.length, running = view.jobs.filter((j) => j.state === "running").length;
+  setText($("st-count"), n ? `${n} download${n === 1 ? "" : "s"}${running ? ` · ${running} running` : ""}` : "No downloads");
+  const ma = $("max-active");
+  if (document.activeElement !== ma) ma.value = String(view.max_active);
+  setText($("st-lookup"), view.lookup_network ? `Lookups over ${view.lookup_network}` : "");
+  const used = view.networks.filter((x) => x.used > 0).map((x) => `${x.name} ${fmtBytes(x.used)}`).join(" · ");
+  setText($("st-data"), used ? `Data used: ${used}` : "");
+}
+
+// ---------------------------------------------------------------------------
+// Add-link dialog
+// ---------------------------------------------------------------------------
+
+const add = {
+  dlg: $("dlg-add"),
+  // url -> { url, origin, checked, test }
+  servers: new Map(),
+  found: null,
+  lookupFor: "",
+  token: 0,
+};
+
+for (const d of document.querySelectorAll("dialog")) {
+  d.addEventListener("click", (e) => { if (e.target.closest("[data-close]")) d.close(); });
+}
+
+function openAdd(url) {
+  add.servers.clear();
+  add.found = null;
+  add.lookupFor = "";
+  add.token++;
+  $("a-url").value = url || "";
+  $("a-sha").value = "";
+  setText($("a-sha-from"), "");
+  $("a-folder").value = view.folder || "";
+  $("a-error").hidden = true;
+  $("a-mirror-in").value = "";
+  $("a-paused").checked = false;
+  $("a-notes").replaceChildren();
+  setText($("a-lookup-status"), "");
+  updateAddFile();
+  renderAddServers();
+  add.dlg.showModal();
+  $("a-url").focus();
+  if (url) lookup();
+}
+
+function updateAddFile() {
+  const url = $("a-url").value.trim();
+  const name = fileNameOf(url);
+  setText($("a-name"), name || "Paste or type a link");
+  const cat = name ? categoryOf(name) : "Other";
+  setText($("a-cat-icon"), name ? catIcon(cat) : "🔗");
+  const size = add.found?.size;
+  setText($("a-size"), name ? `${cat}${size ? ` · ${fmtBytes(size)}` : ""} · from ${hostOf(url)}` : "");
+}
+
+let lookupTimer;
+$("a-url").addEventListener("input", () => {
+  updateAddFile();
+  clearTimeout(lookupTimer);
+  lookupTimer = setTimeout(lookup, 700);
+});
+$("a-find").addEventListener("click", () => lookup(true));
+$("a-test").addEventListener("click", () => testServers());
+$("a-mirror-add").addEventListener("click", addTypedMirror);
+$("a-mirror-in").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addTypedMirror(); } });
+
+function addTypedMirror() {
+  const v = $("a-mirror-in").value.trim();
+  if (!fileNameOf(v)) { toast("A server link starts with http:// or https://"); return; }
+  if (!add.servers.has(v) && v !== $("a-url").value.trim()) add.servers.set(v, { url: v, origin: "you", checked: true, test: null });
+  $("a-mirror-in").value = "";
+  renderAddServers();
+  testServers([v]);
+}
+
+async function lookup(force) {
+  const url = $("a-url").value.trim();
+  if (!fileNameOf(url)) return;
+  if (add.lookupFor === url && !force) return;
+  add.lookupFor = url;
+  const token = ++add.token;
+  // Drop suggestions for a different link; keep ones the user typed.
+  for (const [k, s] of add.servers) if (s.origin !== "you") add.servers.delete(k);
+  add.found = null;
+  renderAddServers();
+  $("a-status-spin")?.remove();
+  setText($("a-lookup-status"), "");
+  $("a-lookup-status").append(el("span", "spin"), " looking for mirrors and a checksum…");
+  $("a-find").disabled = true;
   try {
-    const s = await call("state");
-    setText($("total-speed"), fmtBps(s.bps));
-    $("folder").placeholder = s.folder;
-    if (document.activeElement !== $("max-active")) $("max-active").value = String(s.max_active);
-    renderNetworks(s.networks);
-    renderJobs(s.jobs);
+    const r = await call("find_mirrors", { url });
+    if (token !== add.token) return;
+    add.found = r.found;
+    for (const m of r.found.mirrors) {
+      if (!add.servers.has(m.url)) add.servers.set(m.url, { url: m.url, origin: m.origin, location: m.location, checked: m.origin !== "group", test: null });
+    }
+    if (r.found.sha256 && !$("a-sha").value.trim()) {
+      $("a-sha").value = r.found.sha256;
+      setText($("a-sha-from"), `(found: ${r.found.sha256_from})`);
+    }
+    $("a-notes").replaceChildren(...r.found.notes.map((n) => el("li", null, n)));
+    const n = r.found.mirrors.length;
+    setText($("a-lookup-status"), `${n ? `${n} other server${n === 1 ? "" : "s"} found` : "no other servers found"} (over ${r.network})`);
+    updateAddFile();
+    renderAddServers();
+    // Testing fetches 256 KiB per server: done automatically except over a mobile network.
+    if (n && !view.lookup_mobile) testServers();
+  } catch (e) {
+    if (token !== add.token) return;
+    setText($("a-lookup-status"), `lookup failed: ${e}`);
+  } finally {
+    if (token === add.token) $("a-find").disabled = false;
+  }
+}
+
+async function testServers(only) {
+  const url = $("a-url").value.trim();
+  if (!fileNameOf(url)) return;
+  const urls = only || [url, ...add.servers.keys()];
+  if (!urls.length) return;
+  const token = add.token;
+  for (const u of urls) { const s = add.servers.get(u); if (s) s.test = "testing"; }
+  if (urls.includes(url)) add.primaryTest = "testing";
+  renderAddServers();
+  $("a-test").disabled = true;
+  try {
+    // The link itself first: its size is what the mirrors must match.
+    let size = add.found?.size ?? null;
+    if (urls.includes(url)) {
+      const r = await call("test_mirrors", { urls: [url], size: null });
+      if (token !== add.token) return;
+      add.primaryTest = r.results[0];
+      size = r.results[0].size ?? size;
+      if (add.found) add.found.size = size; else add.found = { size, mirrors: [], notes: [] };
+      updateAddFile();
+    }
+    const rest = urls.filter((u) => u !== url);
+    if (rest.length) {
+      const r = await call("test_mirrors", { urls: rest, size });
+      if (token !== add.token) return;
+      for (const t of r.results) {
+        const s = add.servers.get(t.url);
+        if (!s) continue;
+        s.test = t;
+        s.checked = t.ok;
+      }
+    }
+  } catch (e) {
+    toast(String(e));
+  } finally {
+    if (token === add.token) $("a-test").disabled = false;
+    renderAddServers();
+  }
+}
+
+function testCells(t) {
+  const check = el("td"), ttfb = el("td", "num"), speed = el("td", "num");
+  if (t === "testing") check.append(el("span", "spin"));
+  else if (t && t.ok) check.append(el("span", "pill ok", "same file"));
+  else if (t) { const p = el("span", "pill bad", "no"); p.title = t.problem || ""; check.append(p, el("span", "muted small", ` ${t.problem || ""}`)); }
+  else check.append(el("span", "muted", "–"));
+  if (t && t !== "testing") {
+    setText(ttfb, t.ttfb_ms !== null && t.ttfb_ms !== undefined ? `${t.ttfb_ms} ms` : "–");
+    setText(speed, t.bps ? fmtBps(t.bps) : "–");
+  }
+  return [check, ttfb, speed];
+}
+
+function renderAddServers() {
+  const url = $("a-url").value.trim();
+  const tb = $("a-mirrors");
+  const rowsOut = [];
+  if (fileNameOf(url)) {
+    const tr = el("tr", "primary");
+    const c = el("td", "c-check");
+    const box = el("input");
+    box.type = "checkbox"; box.checked = true; box.disabled = true;
+    box.title = "The link you added defines the file";
+    c.append(box);
+    tr.append(c, el("td", "host", hostOf(url)), el("td", "muted", "your link"), ...testCells(add.primaryTest));
+    rowsOut.push(tr);
+  }
+  const ORIGIN = { metalink: "Metalink", header: "server's list", group: "mirror list", you: "you" };
+  for (const s of add.servers.values()) {
+    const tr = el("tr");
+    const c = el("td", "c-check");
+    const box = el("input");
+    box.type = "checkbox";
+    box.checked = s.checked;
+    box.addEventListener("change", () => { s.checked = box.checked; });
+    c.append(box);
+    const host = el("td", "host", hostOf(s.url) + (s.location ? ` (${s.location})` : ""));
+    host.title = s.url;
+    tr.append(c, host, el("td", "muted", ORIGIN[s.origin] || s.origin), ...testCells(s.test));
+    rowsOut.push(tr);
+  }
+  tb.replaceChildren(...rowsOut);
+  $("a-test").disabled = !fileNameOf(url);
+}
+
+$("add-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const url = $("a-url").value.trim();
+  if (!fileNameOf(url)) { showErr("a-error", "The link must start with http:// or https://"); return; }
+  const download = {
+    url,
+    mirrors: [...add.servers.values()].filter((s) => s.checked).map((s) => s.url),
+    sha256: $("a-sha").value.trim() || null,
+    folder: $("a-folder").value.trim() || null,
+  };
+  $("a-start").disabled = true;
+  try {
+    const id = await call("add", { download: { ...download, paused: $("a-paused").checked } });
+    add.token++;
+    add.dlg.close();
+    selected.clear(); selected.add(id); focusId = id; anchorId = id;
+    refresh();
+  } catch (err) {
+    showErr("a-error", String(err));
+  } finally {
+    $("a-start").disabled = false;
+  }
+});
+
+function showErr(id, text) { const e = $(id); e.textContent = text; e.hidden = false; }
+
+// ---------------------------------------------------------------------------
+// Torrent dialog
+// ---------------------------------------------------------------------------
+
+const tor = { source: null, info: null };
+
+function openTorrent(magnet) {
+  tor.source = null;
+  tor.info = null;
+  $("t-magnet").value = magnet || "";
+  $("t-folder").value = view.folder || "";
+  $("t-error").hidden = true;
+  $("t-info").hidden = true;
+  $("t-paused").checked = false;
+  $("t-file").value = "";
+  setText($("t-net"), view.torrent_network
+    ? `Torrents run over ${view.torrent_network} only, downloading and sharing.`
+    : "No network that isn't a phone or mobile connection is on: torrents wait until one is (they don't use mobile data).");
+  $("t-net").classList.toggle("warn", !view.torrent_network);
+  $("dlg-torrent").showModal();
+  if (magnet) inspect({ magnet });
+}
+
+async function inspect(source) {
+  tor.source = source;
+  tor.info = null;
+  $("t-error").hidden = true;
+  $("t-info").hidden = true;
+  try {
+    const info = await call("torrent_info", { source });
+    tor.info = info;
+    setText($("t-name"), info.name || "(name not known yet)");
+    const nfiles = (info.files || []).length;
+    setText($("t-summary"), [info.total ? fmtBytes(info.total) : null, nfiles ? `${nfiles} file${nfiles === 1 ? "" : "s"}` : null,
+      info.info_hash ? `hash ${info.info_hash.slice(0, 12)}…` : null].filter(Boolean).join(" · ") || "details arrive from peers once it starts");
+    $("t-files").replaceChildren(...(info.files || []).map((f, i) => {
+      const l = el("label");
+      const c = el("input");
+      c.type = "checkbox"; c.checked = true; c.dataset.i = f.index ?? i;
+      l.append(c, el("span", null, f.path), el("span", "sz", fmtBytes(f.size)));
+      return l;
+    }));
+    $("t-info").hidden = false;
+  } catch (e) {
+    showErr("t-error", String(e).includes("not found") ? "Torrent support isn't in this build yet." : String(e));
+  }
+}
+
+$("t-file").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const bytes = Array.from(new Uint8Array(await f.arrayBuffer()));
+  $("t-magnet").value = "";
+  inspect({ bytes, name: f.name });
+});
+$("t-magnet").addEventListener("change", () => {
+  const v = $("t-magnet").value.trim();
+  if (/^magnet:\?/i.test(v)) inspect({ magnet: v });
+  else if (v) showErr("t-error", "A magnet link starts with magnet:?");
+});
+$("t-all").addEventListener("click", () => $("t-files").querySelectorAll("input").forEach((c) => (c.checked = true)));
+$("t-none").addEventListener("click", () => $("t-files").querySelectorAll("input").forEach((c) => (c.checked = false)));
+(() => {
+  const drop = $("t-drop");
+  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    drop.classList.remove("over");
+    const f = e.dataTransfer.files[0];
+    if (f) inspect({ bytes: Array.from(new Uint8Array(await f.arrayBuffer())), name: f.name });
+  });
+})();
+
+$("torrent-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!tor.source) {
+    const v = $("t-magnet").value.trim();
+    if (/^magnet:\?/i.test(v)) tor.source = { magnet: v };
+    else { showErr("t-error", "Choose a .torrent file or paste a magnet link."); return; }
+  }
+  const only = [...$("t-files").querySelectorAll("input")].filter((c) => c.checked).map((c) => Number(c.dataset.i));
+  const all = $("t-files").querySelectorAll("input").length;
+  if (all && !only.length) { showErr("t-error", "Pick at least one file."); return; }
+  const seedMode = document.querySelector("input[name=seed]:checked").value;
+  const torrent = {
+    source: tor.source,
+    folder: $("t-folder").value.trim() || null,
+    only_files: all && only.length < all ? only : null,
+    seed_ratio: seedMode === "none" ? 0 : Number($("t-ratio").value) || 0,
+  };
+  $("t-start").disabled = true;
+  try {
+    const id = await call("add_torrent", { torrent: { ...torrent, paused: $("t-paused").checked } });
+    $("dlg-torrent").close();
+    selected.clear(); selected.add(id); focusId = id; anchorId = id;
+    refresh();
+  } catch (err) {
+    showErr("t-error", String(err).includes("not found") ? "Torrent support isn't in this build yet." : String(err));
+  } finally {
+    $("t-start").disabled = false;
+  }
+});
+
+// Dropping a .torrent file on the window (Tauri gives the file's path).
+if (tauri?.event) {
+  tauri.event.listen("tauri://drag-enter", () => ($("dropping").hidden = false));
+  tauri.event.listen("tauri://drag-leave", () => ($("dropping").hidden = true));
+  tauri.event.listen("tauri://drag-drop", (e) => {
+    $("dropping").hidden = true;
+    const p = (e.payload?.paths || []).find((x) => /\.torrent$/i.test(x));
+    if (p) {
+      if (!$("dlg-torrent").open) openTorrent();
+      inspect({ path: p });
+    } else if ((e.payload?.paths || []).length) toast("Only .torrent files can be dropped here");
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+function groupsToText(groups) {
+  return groups.map((g) => [g.name, ...g.bases].join("\n")).join("\n\n");
+}
+
+function textToGroups(text) {
+  return text.split(/\n\s*\n/).map((block) => {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) return null;
+    const named = !/^https?:\/\//i.test(lines[0]);
+    return { name: named ? lines[0] : "", bases: named ? lines.slice(1) : lines };
+  }).filter(Boolean);
+}
+
+async function openSettings() {
+  $("s-error").hidden = true;
+  const sel = $("s-lookup");
+  const nets = view.networks.filter((n) => n.usable);
+  sel.replaceChildren(el("option", null, "Automatic"), ...nets.map((n) => el("option", null, n.name)));
+  sel.options[0].value = "";
+  sel.value = view.lookup_choice || "";
+  try { $("s-groups").value = groupsToText(await call("mirror_groups")); } catch (e) { $("s-groups").value = ""; }
+  $("dlg-settings").showModal();
+}
+
+$("s-groups-reset").addEventListener("click", async () => {
+  await call("set_mirror_groups", { groups: [] });
+  $("s-groups").value = groupsToText(await call("mirror_groups"));
+});
+
+$("settings-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await call("set_mirror_groups", { groups: textToGroups($("s-groups").value) });
+    await call("set_lookup_network", { name: $("s-lookup").value || null });
+    $("dlg-settings").close();
+    refresh();
+  } catch (err) {
+    showErr("s-error", String(err));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Main loop
+// ---------------------------------------------------------------------------
+
+function render() {
+  renderSidebar();
+  renderNetworks();
+  renderTable();
+  renderToolbar();
+  renderDetails();
+  renderStatus();
+}
+
+let refreshing = false;
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    view = await call("state");
+    render();
   } catch (e) {
     console.error(e);
   } finally {
-    busy = false;
+    refreshing = false;
   }
 }
 
+buildHead();
 refresh();
-setInterval(() => { if (!document.hidden) refresh(); }, 500);
-urlIn.focus();
+setInterval(refresh, 500);
 
 // ---------------------------------------------------------------------------
-// Preview: sample data, so the layout can be checked in a plain browser.
+// Preview backend: sample data for looking at the page in a plain browser.
 // ---------------------------------------------------------------------------
 
 function previewBackend() {
-  document.getElementById("preview-note").hidden = false;
-  const MiB = 1024 * 1024;
-  const t0 = Date.now();
-  let off = new Set();
-  const jobs = [
-    { id: 3, name: "alpine-standard-3.24.4-x86_64.iso", url: "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-standard-3.24.4-x86_64.iso", mirrors: 1, out: "C:\\Users\\you\\Downloads\\alpine-standard-3.24.4-x86_64.iso", state: "running", error: null, total: 353 * MiB, done: 0, bps: 0, eta: null, nets: [], finished: null },
-    { id: 4, name: "ubuntu-26.04-desktop-amd64.iso", url: "https://releases.ubuntu.com/26.04/ubuntu-26.04-desktop-amd64.iso", mirrors: 0, out: "C:\\Users\\you\\Downloads\\ubuntu-26.04-desktop-amd64.iso", state: "queued", error: null, total: null, done: 0, bps: 0, eta: null, nets: [], finished: null },
-    { id: 2, name: "big-dataset.tar.zst", url: "https://data.example.org/big-dataset.tar.zst", mirrors: 0, out: "C:\\Users\\you\\Downloads\\big-dataset.tar.zst", state: "paused", error: null, total: 2048 * MiB, done: 611 * MiB, bps: 0, eta: null, nets: [], finished: null },
-    { id: 1, name: "alpine-virt-3.24.4-x86_64.iso", url: "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/releases/x86_64/alpine-virt-3.24.4-x86_64.iso", mirrors: 1, out: "C:\\Users\\you\\Downloads\\alpine-virt-3.24.4-x86_64.iso", state: "done", error: null, total: 67 * MiB, done: 67 * MiB, bps: 0, eta: null, nets: [{ name: "Sample network A", bps: 0, connections: 0, bytes: 21 * MiB, note: null }, { name: "Sample network B", bps: 0, connections: 0, bytes: 46 * MiB, note: null }], finished: { secs: 7.8, bps: 71.7e6, resumed: 0 } },
-    { id: 0, name: "old-release.zip", url: "https://example.com/old-release.zip", mirrors: 0, out: "C:\\Users\\you\\Downloads\\old-release.zip", state: "failed", error: "server replied HTTP 404", total: null, done: 0, bps: 0, eta: null, nets: [], finished: null },
+  const now = Date.now() / 1000;
+  const MiB = 1 << 20;
+  const s = {
+    max_active: 2,
+    folder: "C:\\Users\\you\\Downloads",
+    lookup_network: "Sample network A",
+    lookup_choice: "",
+    lookup_mobile: false,
+    off: new Set(),
+    groups: [{ name: "Example mirrors", bases: ["https://mirror-one.example/pub/", "https://mirror-two.example/pub/"] }],
+    jobs: [
+      { id: 1, kind: "http", name: "example-os-24.04-x86_64.iso", category: "Disk images", url: "https://downloads.example.org/os/example-os-24.04-x86_64.iso",
+        mirrors: ["https://mirror-one.example/os/example-os-24.04-x86_64.iso"], sha256: "0".repeat(64), out: "C:\\Users\\you\\Downloads\\example-os-24.04-x86_64.iso",
+        state: "running", error: null, total: 1200 * MiB, done: 430 * MiB, bps: 74e6, eta: 87, added: now - 300, completed: null, active_secs: 61, finished: null,
+        nets: [{ name: "Sample network A", bps: 41e6, connections: 4, bytes: 250 * MiB, note: null }, { name: "Sample network B", bps: 33e6, connections: 3, bytes: 180 * MiB, note: null }],
+        sources: [
+          { url: "https://downloads.example.org/os/example-os-24.04-x86_64.iso", server: "downloads.example.org", primary: true, bps: 52e6, connections: 5, bytes: 300 * MiB, state: "active", note: null,
+            networks: [{ name: "Sample network A", bps: 30e6, connections: 3 }, { name: "Sample network B", bps: 22e6, connections: 2 }] },
+          { url: "https://mirror-one.example/os/example-os-24.04-x86_64.iso", server: "mirror-one.example", primary: false, bps: 22e6, connections: 2, bytes: 130 * MiB, state: "active", note: null,
+            networks: [{ name: "Sample network A", bps: 11e6, connections: 1 }, { name: "Sample network B", bps: 11e6, connections: 1 }] },
+        ] },
+      { id: 2, kind: "torrent", name: "Sample Open Movie (1080p)", category: "Video", url: null, mirrors: [], sha256: null, info_hash: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+        out: "C:\\Users\\you\\Downloads\\Sample Open Movie (1080p)", state: "running", error: null, total: 3.4 * 1024 * MiB, done: 1.1 * 1024 * MiB, bps: 28e6, up_bps: 3.1e6,
+        eta: 690, added: now - 1200, completed: null, active_secs: 400, finished: null, uploaded: 210 * MiB, ratio: 0.19, peers: { connected: 23, seen: 140 },
+        nets: [{ name: "Sample network A", bps: 28e6, connections: 23, bytes: 1130 * MiB, note: null }],
+        files: [{ path: "movie.mkv", size: 3.3 * 1024 * MiB, done: 1.05 * 1024 * MiB }, { path: "subtitles/en.srt", size: 90 * 1024, done: 90 * 1024 }],
+        peer_list: [{ addr: "198.51.100.23:51413", network: "Sample network A", client: "Example client 4.6", down_bps: 4.2e6, up_bps: 0.4e6, has: 1 },
+          { addr: "203.0.113.77:6881", network: "Sample network A", client: "Example client 2.1", down_bps: 2.8e6, up_bps: 0, has: 0.62 }],
+        trackers: [{ url: "udp://tracker.example.net:1337/announce", status: "in use" }], sources: [], seed_ratio: 1, network: "Sample network A", checking: false },
+      { id: 3, kind: "http", name: "report-2026.pdf", category: "Documents", url: "https://files.example.com/report-2026.pdf", mirrors: [], sha256: null,
+        out: "C:\\Users\\you\\Downloads\\report-2026.pdf", state: "done", error: null, total: 8.4 * MiB, done: 8.4 * MiB, bps: 0, eta: null, added: now - 86400, completed: now - 86390,
+        active_secs: 3.2, finished: { secs: 3.2, bps: 22e6, resumed: 0 },
+        nets: [{ name: "Sample network A", bps: 0, connections: 0, bytes: 5 * MiB, note: null }, { name: "Sample network B", bps: 0, connections: 0, bytes: 3.4 * MiB, note: null }],
+        sources: [{ url: "https://files.example.com/report-2026.pdf", server: "files.example.com", primary: true, bps: 0, connections: 0, bytes: 8.4 * MiB, state: "idle", note: null, networks: [] }] },
+      { id: 4, kind: "http", name: "toolkit-setup-3.2.exe", category: "Programs", url: "https://cdn.example.net/toolkit-setup-3.2.exe", mirrors: [], sha256: null,
+        out: "C:\\Users\\you\\Downloads\\toolkit-setup-3.2.exe", state: "paused", error: null, total: 240 * MiB, done: 96 * MiB, bps: 0, eta: null, added: now - 5000, completed: null,
+        active_secs: 20, finished: null, nets: [{ name: "Sample network A", bps: 0, connections: 0, bytes: 96 * MiB, note: null }], sources: [] },
+      { id: 5, kind: "http", name: "dataset.tar.zst", category: "Compressed", url: "https://data.example.edu/dataset.tar.zst", mirrors: [], sha256: null,
+        out: "C:\\Users\\you\\Downloads\\dataset.tar.zst", state: "failed", error: "server replied HTTP 404", total: null, done: 0, bps: 0, eta: null, added: now - 9000, completed: null,
+        active_secs: 1, finished: null, nets: [], sources: [] },
+    ],
+  };
+  const nets = () => [
+    { name: "Sample network A", ip: "192.0.2.10", usable: true, reason: null, mobile: false, on: !s.off.has("Sample network A"), bps: 61e6, connections: 19, used: 2.1 * 1024 * MiB },
+    { name: "Sample network B", ip: "198.51.100.7", usable: true, reason: null, mobile: true, on: !s.off.has("Sample network B"), bps: 41e6, connections: 11, used: 610 * MiB },
+    { name: "Sample adapter C", ip: null, usable: false, reason: "down", mobile: false, on: true, bps: 0, connections: 0, used: 0 },
   ];
-  return async (cmd, args) => {
-    if (cmd === "set_network") { args.on ? off.delete(args.name) : off.add(args.name); return; }
-    if (cmd === "add") throw new Error("Preview only: open this page in the dm app to download.");
-    if (cmd !== "state") return;
-    const t = (Date.now() - t0) / 1000;
-    const wifi = off.has("Sample network A") ? 0 : 38e6 + 6e6 * Math.sin(t / 2);
-    const phone = off.has("Sample network B") ? 0 : 170e6 + 25e6 * Math.sin(t / 3 + 1);
-    const j = jobs[0];
-    j.done = Math.min(j.total, (40 + t * 22) * MiB);
-    j.bps = wifi + phone;
-    j.eta = (j.total - j.done) * 8 / j.bps;
-    j.nets = [
-      { name: "Sample network A", bps: wifi, connections: wifi ? 3 : 0, bytes: j.done * 0.18, note: null },
-      { name: "Sample network B", bps: phone, connections: phone ? 4 : 0, bytes: j.done * 0.82, note: null },
-    ];
-    return {
-      bps: j.bps, max_active: 1, folder: "C:\\Users\\you\\Downloads", jobs,
-      networks: [
-        { name: "Sample network A", ip: "192.0.2.10", usable: true, reason: null, on: !off.has("Sample network A"), bps: wifi, connections: wifi ? 3 : 0, used: 1.31 * 1024 * MiB },
-        { name: "Sample network B", ip: "198.51.100.20", usable: true, reason: null, on: !off.has("Sample network B"), bps: phone, connections: phone ? 4 : 0, used: 4.52 * 1024 * MiB },
-        { name: "Sample adapter C", ip: null, usable: false, reason: "down", on: true, bps: 0, connections: 0, used: 0 },
-        { name: "Sample adapter D", ip: "203.0.113.5", usable: false, reason: "no gateway (no internet route)", on: true, bps: 0, connections: 0, used: 0 },
-      ],
-    };
+  const job = (id) => s.jobs.find((j) => j.id === id);
+  return async (cmd, a) => {
+    switch (cmd) {
+      case "state": return { jobs: s.jobs, networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A" };
+      case "pause": { const j = job(a.id); if (j) { j.state = "paused"; j.bps = 0; } return; }
+      case "resume": { const j = job(a.id); if (j) j.state = "running"; return; }
+      case "remove": s.jobs = s.jobs.filter((j) => j.id !== a.id); return;
+      case "set_network": a.on ? s.off.delete(a.name) : s.off.add(a.name); return;
+      case "set_max_active": s.max_active = a.n; return;
+      case "mirror_groups": return s.groups;
+      case "set_mirror_groups": s.groups = a.groups; return;
+      case "set_lookup_network": s.lookup_choice = a.name || ""; return;
+      case "find_mirrors": await new Promise((r) => setTimeout(r, 600));
+        return { network: "Sample network A", found: { mirrors: [
+          { url: a.url.replace(/^https?:\/\/[^/]+/, "https://mirror-one.example"), origin: "metalink", priority: 1, location: "DE" },
+          { url: a.url.replace(/^https?:\/\/[^/]+/, "https://mirror-two.example"), origin: "group", priority: null, location: null }],
+          sha256: "f".repeat(64), sha256_from: "Metalink", size: 70254592, notes: ["Metalink: 1 mirror(s)", "mirror list: 1 suggestion(s)"] } };
+      case "test_mirrors": await new Promise((r) => setTimeout(r, 700));
+        return { network: "Sample network A", results: a.urls.map((u, i) => ({ url: u, ok: !u.includes("two"), problem: u.includes("two") ? "HTTP 404" : null,
+          size: 70254592, ttfb_ms: 80 + i * 60, bps: 30e6 / (i + 1) })) };
+      case "add": { const id = Math.max(0, ...s.jobs.map((j) => j.id)) + 1; const name = fileNameOf(a.download.url) || "download";
+        s.jobs.push({ id, kind: "http", name, category: categoryOf(name), url: a.download.url, mirrors: a.download.mirrors, sha256: a.download.sha256, out: `${s.folder}\\${name}`,
+          state: "queued", error: null, total: null, done: 0, bps: 0, eta: null, added: Date.now() / 1000, completed: null, active_secs: 0, finished: null, nets: [], sources: [] });
+        return id; }
+      case "torrent_info": throw "command torrent_info not found";
+      case "add_torrent": throw "command add_torrent not found";
+      default: return null;
+    }
   };
 }

@@ -74,6 +74,12 @@ const REBALANCE_RATIO: f64 = 1.3;
 /// moves this much more per connection. On Wi-Fi, where the network is the limit,
 /// servers measured at most ~5× apart; the slow mirror on the phone, 15–500×.
 const PARK_RATIO: f64 = 8.0;
+/// With mirrors, a network's connections aren't moved between its servers during a
+/// window in which one of them was still waiting for its first data (it looks slow but
+/// hasn't started), unless that wait has gone on this long since the download began.
+/// On the phone, a server lost a connection 2.6 s in while still waiting, and then
+/// turned out to be the faster one.
+const FIRST_BYTE_WAIT: Duration = Duration::from_secs(10);
 
 /// What `Shared::rebalance` did (source indices).
 enum Rebalanced {
@@ -117,8 +123,14 @@ pub struct Options {
     /// connection well under a second (1 MiB ≈ 0.85 s at 10 Mbit/s).
     pub chunk_size: u64,
     /// Parallel connections opened on each link. With mirrors, a link's servers share
-    /// them (each still gets at least one).
+    /// them (each still gets at least one), plus `extra_connections_per_mirror`.
     pub connections_per_link: usize,
+    /// With mirrors, each server in use beyond the first adds this many connections to
+    /// a network's budget. They are only opened while they raise the network's total
+    /// speed: when servers, not the network, are the limit. On the phone two similar
+    /// mirrors didn't add up because the network's four connections were the cap.
+    /// The extra never takes a network past twice `connections_per_link`.
+    pub extra_connections_per_mirror: usize,
     /// Consecutive transient failures before a link is dropped for this download.
     pub max_retries: u32,
     /// Base back-off after a transient failure (multiplied by the failure count).
@@ -157,6 +169,7 @@ impl Default for Options {
         Self {
             chunk_size: 1024 * 1024,
             connections_per_link: 4,
+            extra_connections_per_mirror: 2,
             max_retries: 5,
             retry_delay: Duration::from_millis(500),
             expected_sha256: None,
@@ -216,6 +229,11 @@ pub struct LinkProgress {
     /// With mirrors: this server was far slower than another on the same network and
     /// gave up its connections (it stays in reserve).
     pub parked: bool,
+    /// Which server: 0 = the URL asked for, then the mirrors in the order given
+    /// (duplicates removed).
+    pub source: usize,
+    /// Data has arrived from this server on this network.
+    pub started: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -287,7 +305,7 @@ pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options) -> R
     }
 }
 
-fn install_crypto() {
+pub(crate) fn install_crypto() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -323,7 +341,7 @@ impl reqwest::dns::Resolve for FamilyResolver {
     }
 }
 
-fn build_client(link: &Link, conns: usize) -> Result<Client, Error> {
+pub(crate) fn build_client(link: &Link, conns: usize) -> Result<Client, Error> {
     Client::builder()
         .local_address(link.local_ip)
         .dns_resolver(Arc::new(FamilyResolver { v4: link.local_ip.is_ipv4() }))
@@ -342,7 +360,7 @@ fn build_client(link: &Link, conns: usize) -> Result<Client, Error> {
         .map_err(|e| Error::Client(err_chain(&e)))
 }
 
-fn err_chain(e: &dyn std::error::Error) -> String {
+pub(crate) fn err_chain(e: &dyn std::error::Error) -> String {
     let mut s = e.to_string();
     let mut src = e.source();
     while let Some(c) = src {
@@ -389,6 +407,10 @@ struct LinkState {
     /// Responses currently streaming on this link. While none is, the measured speed is
     /// kept rather than decayed: an idle link isn't a slow one.
     streaming: AtomicUsize,
+    /// When its first data arrived.
+    first_byte: Mutex<Option<Instant>>,
+    /// A request has been sent on it (so a missing first byte means it is waiting).
+    requested: AtomicBool,
 }
 
 /// Counts a streaming response on its link for as long as it lives.
@@ -429,6 +451,8 @@ impl LinkState {
             rate_bits: AtomicU64::new(bps.to_bits()),
             hdr_us: AtomicU64::new(0),
             streaming: AtomicUsize::new(0),
+            first_byte: Mutex::new(None),
+            requested: AtomicBool::new(false),
         })
     }
 
@@ -464,6 +488,12 @@ impl LinkState {
 
     fn ramp_held(&self, now: Instant) -> bool {
         self.ramp_hold.lock().unwrap().is_some_and(|until| now < until)
+    }
+
+    fn count_bytes(&self, n: u64) {
+        if self.bytes.fetch_add(n, Relaxed) == 0 && n > 0 {
+            self.first_byte.lock().unwrap().get_or_insert_with(Instant::now);
+        }
     }
 }
 
@@ -640,14 +670,25 @@ impl Shared {
         self.links[li].disabled.lock().unwrap().is_some()
     }
 
+    /// Network `net`'s connection budget: `connections_per_link`, plus
+    /// `extra_connections_per_mirror` for each server in use beyond the first, at most
+    /// twice `connections_per_link` (five Alpine mirrors on Wi-Fi had grown to 12).
+    fn net_budget(&self, net: usize) -> usize {
+        let servers = (0..self.links.len())
+            .filter(|&li| self.links[li].net == net && !self.is_disabled(li) && !self.links[li].parked.load(Acquire))
+            .count();
+        let base = self.opts.connections_per_link.max(1);
+        base + (servers.saturating_sub(1) * self.opts.extra_connections_per_mirror).min(base)
+    }
+
     /// Whether network `net` may open another connection: its sources still in use
-    /// (one per server) share `connections_per_link` between them.
+    /// (one per server) share its budget (`net_budget`).
     fn net_has_room(&self, net: usize) -> bool {
         let used: usize = (0..self.links.len())
             .filter(|&li| self.links[li].net == net && !self.is_disabled(li))
             .map(|li| self.links[li].cap.load(Acquire))
             .sum();
-        used < self.opts.connections_per_link.max(1)
+        used < self.net_budget(net)
     }
 
     /// With network `net`'s connections all in use, move one from its slowest server
@@ -655,19 +696,16 @@ impl Shared {
     /// `REBALANCE_RATIO` times as much per connection. Without this the budget went to
     /// whichever server ramped first: on real Wi-Fi a slow mirror held half of it.
     ///
-    /// A server down to its last connection is parked instead (no connections at all)
-    /// if the fastest moves at least `PARK_RATIO` times as much per connection: on the
-    /// phone, a mirror ~15× slower kept one of four connections and cost the fast
-    /// server more than the mirror added. A parked server is used again only if its
-    /// network has no other server left (see `unpark`).
+    /// A server is parked instead (no connections at all) if the fastest moves at least
+    /// `PARK_RATIO` times as much per connection, whether or not the budget is all in
+    /// use: on the phone, a mirror ~15x slower kept one of
+    /// four connections and cost the fast server more than the mirror added. A parked
+    /// server is used again only if its network has no other server left (see `unpark`).
     ///
     /// `conn_rates[li]` is source `li`'s average speed per connection over the last
     /// window (0 = it moved nothing), not the smoothed speed: that swings several-fold
     /// within a second and made connections bounce between servers.
     fn rebalance(&self, net: usize, conn_rates: &[f64]) -> Option<Rebalanced> {
-        if self.net_has_room(net) {
-            return None;
-        }
         // Only while work is still waiting to be handed out: near the end a server that
         // ran out of work looks slow, and a move then achieves nothing.
         if !self.slots.lock().unwrap().contains(&Slot::Pending) {
@@ -681,22 +719,26 @@ impl Shared {
         let slowest = |min_cap: usize, max_cap: usize| {
             busy.iter().copied().filter(|&li| (min_cap..=max_cap).contains(&cap(li))).min_by(|a, b| rate(a).total_cmp(&rate(b)))
         };
-        let f = busy
-            .iter()
-            .copied()
-            .filter(|&li| cap(li) < self.links[li].max_conns)
-            .max_by(|a, b| rate(a).total_cmp(&rate(b)))?;
-        if let Some(s) = slowest(2, usize::MAX).filter(|&s| s != f && rate(&f) >= rate(&s) * REBALANCE_RATIO) {
-            // The slow server's extra worker finishes its current request, then stops.
-            self.links[s].cap.fetch_sub(1, AcqRel);
-            self.links[f].cap.fetch_add(1, AcqRel);
-            return Some(Rebalanced::Moved { from: s, to: f });
+        let can_grow = |li: usize| cap(li) < self.links[li].max_conns;
+        let fastest = busy.iter().copied().max_by(|a, b| rate(a).total_cmp(&rate(b)))?;
+        if let Some(s) = slowest(1, usize::MAX).filter(|&s| s != fastest && rate(&fastest) >= rate(&s) * PARK_RATIO) {
+            // Its workers finish their current requests, then stop.
+            self.links[s].parked.store(true, Release);
+            self.links[s].cap.store(0, Release);
+            if can_grow(fastest) && self.net_has_room(net) {
+                self.links[fastest].cap.fetch_add(1, AcqRel);
+            }
+            return Some(Rebalanced::Parked { server: s, to: fastest });
         }
-        let s = slowest(1, 1).filter(|&s| s != f && rate(&f) >= rate(&s) * PARK_RATIO)?;
-        self.links[s].parked.store(true, Release);
-        self.links[s].cap.store(0, Release);
+        if self.net_has_room(net) {
+            return None;
+        }
+        let f = busy.iter().copied().filter(|&li| can_grow(li)).max_by(|a, b| rate(a).total_cmp(&rate(b)))?;
+        let s = slowest(2, usize::MAX).filter(|&s| s != f && rate(&f) >= rate(&s) * REBALANCE_RATIO)?;
+        // The slow server's extra worker finishes its current request, then stops.
+        self.links[s].cap.fetch_sub(1, AcqRel);
         self.links[f].cap.fetch_add(1, AcqRel);
-        Some(Rebalanced::Parked { server: s, to: f })
+        Some(Rebalanced::Moved { from: s, to: f })
     }
 
     /// A network whose servers are all dropped or parked takes its parked servers back
@@ -1088,6 +1130,7 @@ impl Shared {
     async fn send_inner(&self, li: usize, job: Job) -> Result<Response, ChunkErr> {
         let (start, end) = (job.from, self.chunk_range(job.last).1);
         let link = &self.links[li];
+        link.requested.store(true, Relaxed);
         let mut req = link
             .client
             .get(&self.urls[link.src])
@@ -1214,7 +1257,7 @@ impl Shared {
                 Ok(None) => break,
                 Err(e) => return Err(ChunkErr::Transient(err_chain(&e))),
             };
-            link.bytes.fetch_add(piece.len() as u64, Relaxed);
+            link.count_bytes(piece.len() as u64);
             got += piece.len() as u64;
             // This connection's speed: the link's measured per-connection speed, or until
             // there is one, this response's own pace. The latter only after 100 ms: a
@@ -1303,6 +1346,8 @@ impl Shared {
                     throttled: l.was_throttled.load(Relaxed),
                     disabled: l.disabled.lock().unwrap().clone(),
                     parked: l.parked.load(Relaxed),
+                    source: l.src,
+                    started: l.first_byte.lock().unwrap().is_some(),
                 })
                 .collect(),
         }
@@ -1502,6 +1547,7 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> Reporter {
         // only adds more if they beat the remembered speed.
         let mut ramp: Vec<Ramp> = bps.iter().map(|&b| Ramp { baseline: b, ..Ramp::new(Instant::now()) }).collect();
         let mut t = Instant::now();
+        let began = t;
         let rebalance_every = (sh.opts.ramp_interval * 2).max(sh.opts.progress_interval * 4);
         let mut next_rebalance = t + rebalance_every;
         // The current rebalancing window: when it began, each source's byte count then,
@@ -1526,7 +1572,19 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> Reporter {
                 }
                 l.rate_bits.store(bps[i].to_bits(), Relaxed);
                 last[i] = b;
-                ramp[i].step(l, b, bps[i], t, &sh.opts, sh.net_has_room(l.net));
+            }
+            for (i, l) in sh.links.iter().enumerate() {
+                // With mirrors, a connection is worth adding only if it raises the whole
+                // network's speed, not just its own server's share of it: on a network
+                // that is itself the limit, one server would gain only what another lost.
+                let (b, speed) = if sh.mirrored() {
+                    (0..n)
+                        .filter(|&j| sh.links[j].net == l.net && !sh.is_disabled(j))
+                        .fold((0, 0.0), |(b, s), j| (b + last[j], s + bps[j]))
+                } else {
+                    (last[i], bps[i])
+                };
+                ramp[i].step(l, b, speed, t, &sh.opts, sh.net_has_room(l.net));
             }
             if sh.mirrored() {
                 // A network left with only parked servers (the fast one failed) takes them
@@ -1572,6 +1630,19 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> Reporter {
                             sh.emit(Event::Speeds { network: network.clone(), servers });
                         }
                         let name = |li: usize| server_name(&sh.urls[sh.links[li].src]);
+                        // A server still waiting for its first data during this window
+                        // looks slow but hasn't started: judge at the next window.
+                        let settling = on_net.iter().any(|&li| {
+                            let l = &sh.links[li];
+                            l.cap.load(Acquire) > 0
+                                && match *l.first_byte.lock().unwrap() {
+                                    Some(fb) => fb > win_start,
+                                    None => l.requested.load(Relaxed) && t.duration_since(began) < FIRST_BYTE_WAIT,
+                                }
+                        });
+                        if settling {
+                            continue;
+                        }
                         match sh.rebalance(net, &conn_rates) {
                             Some(Rebalanced::Moved { from, to }) => {
                                 sh.emit(Event::ConnectionMoved { network, from: name(from), to: name(to) })
@@ -1811,6 +1882,9 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
         None => (0..racers.len()).collect(),
     };
     let missing = if missing.is_empty() { vec![0] } else { missing };
+    for &li in racers.iter().take(missing.len()) {
+        states[li].requested.store(true, Relaxed);
+    }
     let probes: Vec<Probe> = missing
         .iter()
         .zip(&racers)
@@ -2108,7 +2182,7 @@ async fn single_stream(
                 .map_err(|e| Error::AllLinksFailed(format!("{}: {}", sh.links[winner].link.name, err_chain(&e))))?;
             let end = piece.is_none();
             if let Some(p) = piece {
-                sh.links[winner].bytes.fetch_add(p.len() as u64, Relaxed);
+                sh.links[winner].count_bytes(p.len() as u64);
                 buf.extend_from_slice(&p);
             }
             if buf.len() >= WRITE_BUF || (end && !buf.is_empty()) {
@@ -2160,6 +2234,8 @@ fn final_links(sh: &Shared, elapsed: Duration) -> Vec<LinkProgress> {
                 throttled: l.was_throttled.load(Relaxed),
                 disabled: l.disabled.lock().unwrap().clone(),
                 parked: l.parked.load(Relaxed),
+                source: l.src,
+                started: bytes > 0,
             }
         })
         .collect()
