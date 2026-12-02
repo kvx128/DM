@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use dm_core::naming::free_path;
 use dm_core::{Event, Link, LinkHint, LinkProgress, Options, Progress, RampMode};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -133,7 +134,7 @@ async fn get(a: GetArgs) -> Result<()> {
         verbose,
     } = a;
     for m in &mirrors {
-        reqwest_url(m).with_context(|| format!("bad mirror {m:?}"))?;
+        file_name_from_url(m).with_context(|| format!("bad mirror {m:?}"))?;
     }
     let links = pick_links(&wanted)?;
     let wanted_out = match output {
@@ -313,30 +314,8 @@ fn pick_links(wanted: &[String]) -> Result<Vec<Link>> {
 /// `path` if nothing is there, else the first free "stem (n).ext", the way browsers do.
 /// A path whose download was interrupted doesn't exist yet (only its .dmpart does), so
 /// re-running the same command still picks it and resumes.
-fn free_path(path: &Path) -> PathBuf {
-    if !path.exists() {
-        return path.to_path_buf();
-    }
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    (1..)
-        .map(|n| path.with_file_name(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
-        .expect("unbounded search")
-}
-
 fn file_name_from_url(url: &str) -> Result<String> {
-    let u = reqwest_url(url)?;
-    let name = u.rsplit('/').find(|s| !s.is_empty()).unwrap_or("download");
-    let name: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-    Ok(if name.is_empty() { "download".into() } else { name })
-}
-
-/// URL path without scheme, host, query or fragment.
-fn reqwest_url(url: &str) -> Result<String> {
-    let rest = url.split_once("://").map(|(_, r)| r).context("URL must start with http:// or https://")?;
-    let path = rest.split_once('/').map_or("", |(_, p)| p);
-    Ok(path.split(['?', '#']).next().unwrap_or("").to_string())
+    dm_core::naming::file_name_from_url(url).context("URL must start with http:// or https://")
 }
 
 fn print_progress(p: &Progress) {
@@ -434,30 +413,6 @@ fn truncate(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn free_path_numbers_existing_files() {
-        let dir = std::env::temp_dir().join(format!("dm-cli-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("movie.mkv");
-        assert_eq!(free_path(&p), p, "free name is kept");
-
-        std::fs::write(&p, b"x").unwrap();
-        assert_eq!(free_path(&p), dir.join("movie (1).mkv"));
-        std::fs::write(dir.join("movie (1).mkv"), b"x").unwrap();
-        assert_eq!(free_path(&p), dir.join("movie (2).mkv"));
-
-        let noext = dir.join("README");
-        std::fs::write(&noext, b"x").unwrap();
-        assert_eq!(free_path(&noext), dir.join("README (1)"));
-
-        // An interrupted download (only the .dmpart exists) keeps its name, so it resumes.
-        let partial = dir.join("big.iso");
-        std::fs::write(dir.join("big.iso.dmpart"), b"x").unwrap();
-        assert_eq!(free_path(&partial), partial);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn remembered_speeds_round_trip() {

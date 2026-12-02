@@ -352,7 +352,7 @@ Two alternating pairs (phone, both, both, phone), 140 MB `linux-6.6.tar.xz` from
 (Wi-Fi alone, same file, earlier today: 47.1 s, 23.8 Mbit/s.)
 
 - **Both runs were faster than every phone-only run**, including the better one (run 4). Run 1 is partly a cold start: its first byte took 1.5 s against 0.17 s in the others, and it opened at 17 Mbit/s.
-- **The size of the gain is mostly phone noise, not Wi-Fi.** Wi-Fi carried 7–13% at 13–22 Mbit/s, which is its full capacity, so it adds at most ~15% on top of the phone. The phone's own speed swung from 66 to 236 Mbit/s within runs. What this proves is the target from section 13: combining no longer slows the fast network down, and the slow one contributes what it has.
+- **The size of the gain is mostly phone noise, not Wi-Fi.** Wi-Fi carried 7–13% at 13–22 Mbit/s, which is its full capacity, so it adds at most ~15% on top of the phone. The phone's own speed swung from 66 to 236 Mbit/s within runs. What this proves is the target from section 14: combining no longer slows the fast network down, and the slow one contributes what it has.
 - **Wasted bytes ≈ 4%.** The networks together received 139.2 and 139.0 MiB for a 133.6 MiB file: endgame duplicates and cut-off stolen runs.
 - **Phone-only settled at 2 connections**, while in run 2 the same phone ramped to 3 and peaked at 236 Mbit/s. On a network whose speed jumps around, the "+10% or stop" ramp test can stop early by chance.
 - **Resuming across CDN edges is safe.** kernel.org sends no ETag, so dm validates with `Last-Modified`, and both edges serving us (Wi-Fi: `BOM`, phone: `KTU` this time) report the same `Last-Modified` and length. No download restarted.
@@ -588,10 +588,60 @@ Tests: a mirror 20× slower per connection is parked on both networks and the pr
 
 Mobile data: ≈ 740 MB (two runs); total ≈ 4.3 GB.
 
-## 13. Next step
+### Two similar mirrors on the phone (2026-12-02)
+
+Can two servers that are each slower than the network add up? Phone only, `alpine-virt-3.24.4-x86_64.iso` (67 MiB). A 2 MB single-request check picked the pair: Tsinghua 7.4 Mbit/s, Aachen 8.0, kernel.org 7.2, Leaseweb 6.9 (dl-cdn 40.3; albony.in doesn't have 3.24.4). Tsinghua sends an ETag and Aachen doesn't, which also exercised the per-server version tags. All three copies matched the SHA-256.
+
+| Run | Time | Average | First byte | Split | Connections at the end |
+|---|---|---|---|---|---|
+| Tsinghua alone | 8.3 s | 67.6 Mbit/s | 711 ms | — | 4 |
+| Aachen alone | 10.6 s | 53.0 Mbit/s | 1759 ms | — | 4 |
+| Both (`-v`) | 7.8 s | 71.7 Mbit/s | 622 ms | Tsinghua 67% / Aachen 33% | 3 + 1 |
+
+- **They didn't add up: both servers together were only 6% faster than Tsinghua alone, which is within the phone's noise.** Neither server is capped per client. Each one got faster with more connections: one 2 MB request ran at 7–8 Mbit/s, while 4 connections reached 53–68 Mbit/s. So the limit is per connection (latency and TCP windows). The phone's 4-connection budget then caps the total, however it is split between servers. Mirrors would add up only for servers that cap each client, or if a network's budget grew with the number of servers (the version without a budget opened 8 connections and downloaded 1.6% twice on Wi-Fi).
+- **The first rebalance misjudged Aachen.** At 2.6 s it measured Aachen at 2.0 Mbit/s per connection against Tsinghua's 7.3, and moved a connection away. That window was mostly Aachen's 1.8 s wait for the first byte. Later windows showed Aachen equal (11.3 vs 11.0 at 4.6 s), then faster (50.3 vs 33.5 at 7.1 s). Rebalancing should not judge a server before it has streamed for a full window.
+- 0.5% was downloaded twice near the end (352 KiB).
+- 67 MiB is short: most of each run was still ramping up.
+
+Mobile data: ≈ 223 MB (≈ 12 MB of checks plus three runs); total ≈ 4.5 GB.
+
+## 13. Desktop app, first version (2026-12-02): Milestone 3 started
+
+`crates/dm-app`: a Tauri 2 window, with plain HTML/CSS/JS in `crates/dm-app/ui/` (no npm, no Tauri CLI). It is left out of the workspace's default members, so `cargo build` / `cargo test` don't compile Tauri. Build and run it with:
+
+```
+cargo build -p dm-app
+target\debug\dm-app.exe
+```
+
+What it does:
+- **Add a download:** a link, plus optional mirrors (one per line), SHA-256 and folder (default: Downloads). The file name comes from the URL and never clashes with an existing file or another queued download.
+- **Queue:** runs 1 download at a time by default (up to 4). Pause, resume, retry after a failure (from where it got to), remove (an unfinished download's partial files are deleted; a finished file is kept), pause all / resume all, clear finished.
+- **Networks:** one card per usable network, showing its live speed and connections across all downloads, and the data the app has used over it (kept until "Reset data counts"). A switch turns a network off or on for downloads. Running downloads restart at once on the new set and resume from their journal. With every network off, downloads wait and say why. Interfaces dm can't use are listed with the reason.
+- **Each download:** a progress bar split into one colour per network by bytes, then speed, time left, and a per-network line (speed, connections, bytes, and notes such as rate-limited or dropped). A finished download shows its time, average speed and how much was resumed. "Show in folder" opens Explorer.
+- **Restarts:** the queue, network choices and data counts are saved in `%LOCALAPPDATA%\app.dm.desktop\queue.json`. Downloads that were running or waiting come back **paused**, so nothing uses (perhaps mobile) data until you say so. Closing the window stops downloads and saves their journals.
+- **Light and dark** follow Windows.
+
+Engine change this needed: an app pauses a download by dropping it. Before, a dropped download's progress reporter kept running: it kept reporting, saving the journal and holding the part file. Now the reporter stops when the download is dropped, the journal is saved one last time, and probe requests still in flight are cancelled (new engine test `dropped_download_stops_and_resumes`; it failed before the fix). The CLI's file-naming helpers moved to `dm_core::naming` so both front ends share them.
+
+Tests: 8 queue tests against a local server. They cover download plus data counting, pause/resume from the journal, one at a time, turning a network off mid-download, remove deleting partial files, the queue surviving a restart paused, shutdown from the main thread, and bad input. The real window was checked over Wi-Fi, driven through WebView2's DevTools port:
+- the 67 MiB Alpine ISO downloaded with its SHA-256 matching;
+- pause held at 40 MiB, and resume continued from there;
+- Wi-Fi off made the download wait with the reason shown, and Wi-Fi on continued it;
+- the app restored a closed-mid-download item paused at the right place;
+- closing the window stopped downloading.
+
+The first close in testing left the process running without a window, still downloading. It didn't happen again in three tries, so the cause is unknown. The app now also stops downloads and exits when the main window is destroyed, not only on the exit event.
+
+Not done yet (rest of Milestone 3): tray icon and closing to the tray, data caps per network, scheduler, an installer (`bundle.active` is off), drag-and-drop or clipboard links, remembered speeds (`--remember-speeds`), and opening a browser's download links in the app (Milestone 6).
+
+## 14. Next step
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
-2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Still to test: two servers of similar speed that are each slower than the network (e.g. two ~30 Mbit/s mirrors on the phone), where mirrors should add up. That is the case mirrors are for.
+2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Two similar mirrors on the phone didn't add up, because the per-network connection budget is the limit (section 12). Next:
+   - don't rebalance on a window in which a server was still waiting for its first byte;
+   - consider letting the budget grow with the number of servers when they, not the network, are the limit;
+   - re-measure with a larger file.
 3. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
 4. Know which networks are metered (Windows reports it per connection; Android too), and never send endgame duplicates or optional work over them.
-5. Then Milestone 3 (desktop app) or Milestone 4 (BitTorrent).
+5. Desktop app (section 13): try it on Wi-Fi + phone together; then the tray, per-network data caps (a cap on the phone tether is the obvious first use), and an installer. Then Milestone 4 (BitTorrent).

@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/dm-core", "crates/dm-cli"]
+members = ["crates/dm-core", "crates/dm-cli", "crates/dm-app"]
+# Plain `cargo build` / `cargo test` skip the desktop app (it pulls in Tauri);
+# build it with `cargo build -p dm-app`.
+default-members = ["crates/dm-core", "crates/dm-cli"]
 
 [profile.release]
 lto = "thin"

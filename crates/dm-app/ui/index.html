@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dm</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 256 256" aria-hidden="true">
+        <defs>
+          <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#0e7490"/><stop offset="1" stop-color="#2563eb"/>
+          </linearGradient>
+        </defs>
+        <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#lg)"/>
+        <g fill="none" stroke="#fff" stroke-width="18" stroke-linecap="round">
+          <path d="M70 58C70 110 128 110 128 150M186 58C186 110 128 110 128 150M128 58V172"/>
+        </g>
+        <path d="M88 160h80l-40 46z" fill="#fff"/>
+      </svg>
+      <div>
+        <h1>dm</h1>
+        <p class="tagline">Downloads over every network at once</p>
+      </div>
+    </div>
+    <div class="total" aria-live="polite">
+      <span id="total-speed" class="total-num">0 kbit/s</span>
+      <span class="total-label">downloading now</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="card add">
+      <form id="add-form" autocomplete="off">
+        <div class="add-row">
+          <input id="url" type="text" inputmode="url" spellcheck="false"
+                 placeholder="Paste a download link (http:// or https://)" aria-label="Download link">
+          <button type="submit" class="primary" id="add-btn">Download</button>
+        </div>
+        <button type="button" class="link" id="more-toggle" aria-expanded="false">More options</button>
+        <div id="more" class="more" hidden>
+          <label class="field">
+            <span>Mirrors <em>other servers with the same file, one per line</em></span>
+            <textarea id="mirrors" rows="2" spellcheck="false"></textarea>
+          </label>
+          <div class="two">
+            <label class="field">
+              <span>SHA-256 <em>optional, checked when the download finishes</em></span>
+              <input id="sha" type="text" spellcheck="false">
+            </label>
+            <label class="field">
+              <span>Save to</span>
+              <input id="folder" type="text" spellcheck="false">
+            </label>
+          </div>
+        </div>
+        <p id="add-error" class="error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <section class="block">
+      <div class="block-head">
+        <h2>Networks</h2>
+        <button type="button" class="link" id="reset-usage">Reset data counts</button>
+      </div>
+      <div id="nets" class="nets"></div>
+      <details id="other-nets" class="other-nets" hidden>
+        <summary></summary>
+        <ul></ul>
+      </details>
+    </section>
+
+    <section class="block">
+      <div class="block-head">
+        <h2>Downloads</h2>
+        <div class="tools">
+          <label class="inline">Run
+            <select id="max-active" aria-label="Downloads at a time">
+              <option>1</option><option>2</option><option>3</option><option>4</option>
+            </select>
+            at a time</label>
+          <button type="button" id="pause-all">Pause all</button>
+          <button type="button" id="resume-all">Resume all</button>
+          <button type="button" id="clear-done">Clear finished</button>
+        </div>
+      </div>
+      <div id="jobs" class="jobs"></div>
+      <div id="empty" class="empty">
+        <p class="empty-title">Nothing downloading yet</p>
+        <p>Paste a link above. dm splits the file across every network that's turned on, and moves work to whichever is fastest.</p>
+      </div>
+    </section>
+  </main>
+
+  <p id="preview-note" class="preview-note" hidden>Preview with sample data: open this page in the dm app to download.</p>
+  <script src="app.js"></script>
+</body>
+</html>

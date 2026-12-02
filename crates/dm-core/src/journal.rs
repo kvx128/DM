@@ -14,7 +14,7 @@ pub struct Journal {
     pub total: u64,
     pub chunk_size: u64,
     /// The URL's version (strong ETag or Last-Modified). Kept for journals written
-    /// before mirrors; alidators is what is used.
+    /// before mirrors; `validators` is what is used.
     pub validator: Option<String>,
     /// Each server's version of the file, by URL (servers rarely agree on these).
     /// Resume is only allowed from a server listed here.

@@ -326,6 +326,58 @@ async fn resumes_after_failure_without_refetching() {
     );
 }
 
+/// An app pauses a download by dropping it. Nothing may keep running afterwards (no
+/// progress, no requests, no journal writes racing the next run), and the next run
+/// resumes from what was saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_download_stops_and_resumes() {
+    let body = data(8 * 1024 * 1024, 40);
+    let srv = Arc::new(Srv { delay_all: Some(Duration::from_millis(5)), ..Srv::new(body.clone(), true) });
+    let url = start(srv.clone()).await;
+    let out = out_path("dropped");
+    let journal = out.with_extension("bin.dm.json");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicU64::new(0));
+    let (c, d) = (calls.clone(), done.clone());
+    let o = Options {
+        progress: Some(Arc::new(move |p: &dm_core::Progress| {
+            c.fetch_add(1, SeqCst);
+            d.store(p.done_bytes, SeqCst);
+        })),
+        ..opts()
+    };
+
+    // Drop it once at least 1 MiB of whole chunks is on disk.
+    let links = two_links();
+    let mut dl = Box::pin(dm_core::download(&url, &out, &links, o));
+    while done.load(SeqCst) < 1 << 20 {
+        tokio::select! {
+            r = &mut dl => panic!("finished before it could be dropped: {r:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+        }
+    }
+    drop(dl);
+    // Aborted tasks stop at their next await; give them a moment.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (calls_then, served_then) = (calls.load(SeqCst), srv.served.load(SeqCst));
+    let saved = std::fs::read(&journal).expect("the journal should be saved when dropped");
+    assert!(served_then > 0 && served_then < body.len() as u64, "served {served_then}");
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(calls.load(SeqCst), calls_then, "progress reported after the download was dropped");
+    assert_eq!(srv.served.load(SeqCst), served_then, "requests kept running after the download was dropped");
+    assert_eq!(std::fs::read(&journal).unwrap(), saved, "journal written after the download was dropped");
+
+    let s = dm_core::download(&url, &out, &two_links(), opts()).await.unwrap();
+    assert!(std::fs::read(&out).unwrap() == body);
+    assert!(
+        s.resumed_bytes >= 1 << 20,
+        "should resume what the first run saved (resumed {}): {}",
+        s.resumed_bytes,
+        String::from_utf8_lossy(&saved)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn file_changing_mid_download_restarts_cleanly() {
     let v1 = data(3 * 1024 * 1024, 5);

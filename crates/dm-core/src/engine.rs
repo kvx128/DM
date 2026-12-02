@@ -1456,9 +1456,41 @@ impl Ramp {
     }
 }
 
+/// The progress reporter of a running download. It stops when the download ends, and
+/// also when the download's future is dropped (an app pausing it): a dropped download
+/// must not keep reporting, saving its journal, or holding its part file open.
+struct Reporter(Option<tokio::task::JoinHandle<()>>);
+
+impl Reporter {
+    async fn stop(mut self) {
+        if let Some(h) = self.0.take() {
+            h.abort();
+            let _ = h.await;
+        }
+    }
+}
+
+impl Drop for Reporter {
+    fn drop(&mut self) {
+        if let Some(h) = &self.0 {
+            h.abort();
+        }
+    }
+}
+
+/// Saves the journal one last time when the download stops, whether it finished,
+/// failed or was dropped, so a resume re-fetches as little as possible.
+struct SaveJournal(Arc<Shared>, PathBuf);
+
+impl Drop for SaveJournal {
+    fn drop(&mut self) {
+        let _ = self.0.journal().save(&self.1);
+    }
+}
+
 /// Periodically reports progress (with smoothed per-link speed) and saves the journal.
-fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> Reporter {
+    Reporter(Some(tokio::spawn(async move {
         let n = sh.links.len();
         let mut last = vec![0u64; n];
         // Hinted links start from their remembered speed; measurements blend in.
@@ -1567,7 +1599,7 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> tokio::task::Joi
                 let _ = sh.journal().save(p);
             }
         }
-    })
+    })))
 }
 
 // ---------------------------------------------------------------------------
@@ -1632,7 +1664,10 @@ async fn probe_race(
     probes: &[Probe],
     prefer_ranges: bool,
 ) -> Result<(usize, Response, Vec<(usize, InFlight)>), Error> {
-    let mut pending: Vec<(usize, InFlight)> = probes
+    // Cancelled if the download is dropped mid-race; the probes still open when it
+    // ends are handed to the caller.
+    let mut pending = Cancel(Vec::new());
+    pending.0 = probes
         .iter()
         .enumerate()
         .map(|(p, pr)| {
@@ -1662,7 +1697,7 @@ async fn probe_race(
     let mut held: Vec<(usize, Response)> = Vec::new();
     let mut deadline: Option<Instant> = None;
     loop {
-        let primary_waiting = pending.iter().any(|(p, _)| from_primary(*p));
+        let primary_waiting = pending.0.iter().any(|(p, _)| from_primary(*p));
         if !held.is_empty() && (!primary_waiting || deadline.is_some_and(|d| Instant::now() >= d)) {
             // The URL asked for answered with the whole file (no ranges) and a different
             // size from the mirror's: its file is the one wanted, so stream it alone.
@@ -1670,18 +1705,18 @@ async fn probe_race(
                 let mirror_total = parse_content_range(&held[0].1).and_then(|(_, _, t)| t);
                 from_primary(*wp) && wresp.content_length().is_some_and(|n| Some(n) != mirror_total)
             }) {
-                return Ok((wp, wresp, pending));
+                return Ok((wp, wresp, std::mem::take(&mut pending.0)));
             }
             let (p, resp) = held.remove(0);
             // The other held answers become their sources' first work, like requests
             // still on their way.
-            pending.extend(held.into_iter().map(|(q, r)| (q, tokio::spawn(async move { Ok(r) }))));
-            return Ok((p, resp, pending));
+            pending.0.extend(held.into_iter().map(|(q, r)| (q, tokio::spawn(async move { Ok(r) }))));
+            return Ok((p, resp, std::mem::take(&mut pending.0)));
         }
-        if pending.is_empty() {
+        if pending.0.is_empty() {
             break;
         }
-        let next = select_all(pending.iter_mut().map(|(_, h)| h));
+        let next = select_all(pending.0.iter_mut().map(|(_, h)| h));
         let (r, idx, _) = match deadline {
             Some(d) => match tokio::time::timeout_at(d.into(), next).await {
                 Ok(x) => x,
@@ -1689,7 +1724,7 @@ async fn probe_race(
             },
             None => next.await,
         };
-        let (p, _) = pending.remove(idx);
+        let (p, _) = pending.0.remove(idx);
         match r {
             Ok(Ok(resp)) if prefer_ranges && resp.status() == StatusCode::PARTIAL_CONTENT && !from_primary(p) => {
                 deadline.get_or_insert(Instant::now() + PRIMARY_GRACE);
@@ -1698,7 +1733,7 @@ async fn probe_race(
             Ok(Ok(resp)) if prefer_ranges && resp.status() == StatusCode::OK => {
                 whole.get_or_insert((p, resp));
             }
-            Ok(Ok(resp)) if resp.status().is_success() => return Ok((p, resp, pending)),
+            Ok(Ok(resp)) if resp.status().is_success() => return Ok((p, resp, std::mem::take(&mut pending.0))),
             // Nothing at that offset: an empty file, one that shrank since the journal
             // was written, or (for a later chunk) a small file. An answer, but wait for
             // one with data; the caller falls back to a plain GET if none comes.
@@ -1969,6 +2004,9 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
     if journaled {
         let _ = sh.journal().save(&jpath);
     }
+    // Declared before the reporter and the workers, so it drops after them: the last
+    // save sees every chunk they finished.
+    let save_journal = journaled.then(|| SaveJournal(sh.clone(), jpath.clone()));
 
     let reporter = spawn_reporter(sh.clone(), journaled.then(|| jpath.clone()));
     let mut workers = JoinSet::new();
@@ -1994,12 +2032,8 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
     sh.stop.store(true, Release);
     workers.abort_all();
     while workers.join_next().await.is_some() {}
-    reporter.abort();
-    let _ = reporter.await;
-
-    if journaled {
-        let _ = sh.journal().save(&jpath);
-    }
+    reporter.stop().await;
+    drop(save_journal);
     let elapsed = started.elapsed();
     let link_summary = final_links(&sh, elapsed);
     if let Some(cb) = &opts.progress {
@@ -2093,8 +2127,7 @@ async fn single_stream(
         }
     }
     .await;
-    reporter.abort();
-    let _ = reporter.await;
+    reporter.stop().await;
     let elapsed = started.elapsed();
     let link_summary = final_links(&sh, elapsed);
     if let Some(cb) = &opts.progress {
