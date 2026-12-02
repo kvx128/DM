@@ -1,0 +1,7 @@
+{
+  "name": "app.dm.host",
+  "description": "dm: hands the browser's downloads to the dm app",
+  "path": "dm-host.exe",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://dfljgkilolbmoblibhhgdjkmdflkjokf/"]
+}

@@ -1,13 +1,197 @@
 // No console window behind the app in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use dm_app::manager::{Manager, NewDownload, View};
+use dm_app::manager::{CaughtView, Manager, NewDownload, View};
 use dm_core::mirrors::MirrorGroup;
+use dm_host::{Reply, Request};
+use serde::Serialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
-use tauri::{Manager as _, RunEvent, State, WindowEvent};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager as _, RunEvent, State, WindowEvent};
 
 type Queue = Arc<Manager>;
+
+/// Set once the user really quits (tray menu): the close button then closes.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// Something for the window to open: a link caught in the browser, a torrent, a
+/// magnet. Kept until the page takes it, so nothing is lost while it is still loading
+/// (the browser may have just started the app).
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Intent {
+    Caught(CaughtView),
+    /// Caught and started at once (the "ask" setting is off).
+    Added { name: String },
+    Torrent { bytes: Vec<u8>, name: Option<String> },
+    TorrentPath { path: String },
+    Magnet { uri: String },
+}
+
+#[derive(Default)]
+struct Intents(Mutex<VecDeque<Intent>>);
+
+fn push(app: &AppHandle, i: Intent) {
+    let q = app.state::<Intents>();
+    let mut g = q.0.lock().unwrap_or_else(|e| e.into_inner());
+    g.push_back(i);
+    // Unread ones beyond this are old news.
+    while g.len() > 20 {
+        g.pop_front();
+    }
+    drop(g);
+    let _ = app.emit("dm://intent", ());
+}
+
+#[tauri::command]
+fn take_intents(i: State<'_, Intents>) -> Vec<Intent> {
+    i.0.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
+}
+
+/// Bring the window up, in front (Windows otherwise only flashes it in the taskbar
+/// when another program has the focus).
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_focus();
+        let _ = w.set_always_on_top(false);
+    }
+}
+
+fn quit(app: &AppHandle) {
+    QUITTING.store(true, Ordering::SeqCst);
+    app.state::<Queue>().shutdown();
+    app.exit(0);
+}
+
+/// A message from the browser extension (through dm-host) or from a second launch.
+fn on_message(app: &AppHandle, req: Request) -> Reply {
+    let q = app.state::<Queue>().inner().clone();
+    match req {
+        Request::Ping => Reply::ok(),
+        Request::Show => {
+            show_main(app);
+            Reply::ok()
+        }
+        Request::Download(c) => match q.catch(&c) {
+            Err(e) => Reply::err(e),
+            Ok(v) if q.browser_ask() => {
+                push(app, Intent::Caught(v));
+                show_main(app);
+                Reply::ok()
+            }
+            Ok(v) => {
+                let name = v.file_name.clone().or_else(|| dm_core::naming::file_name_from_url(&v.url)).unwrap_or_default();
+                let d = NewDownload { url: v.url, browser: Some(v.token), file_name: v.file_name, ..Default::default() };
+                match q.add(d) {
+                    Ok(_) => {
+                        push(app, Intent::Added { name });
+                        Reply::ok()
+                    }
+                    Err(e) => Reply::err(e),
+                }
+            }
+        },
+        Request::Torrent { data, name } => {
+            use base64::Engine as _;
+            match base64::engine::general_purpose::STANDARD.decode(data.trim()) {
+                Ok(bytes) if !bytes.is_empty() => {
+                    push(app, Intent::Torrent { bytes, name });
+                    show_main(app);
+                    Reply::ok()
+                }
+                _ => Reply::err("That .torrent file came through empty or damaged"),
+            }
+        }
+        Request::Magnet { uri } if uri.trim().to_ascii_lowercase().starts_with("magnet:?") => {
+            push(app, Intent::Magnet { uri: uri.trim().to_string() });
+            show_main(app);
+            Reply::ok()
+        }
+        Request::Magnet { .. } => Reply::err("That isn't a magnet link"),
+        Request::Open { args } => {
+            open_args(app, &args);
+            show_main(app);
+            Reply::ok()
+        }
+    }
+}
+
+/// A command line's .torrent files and magnet links (Windows passes them when one is
+/// opened with dm).
+fn open_args(app: &AppHandle, args: &[String]) {
+    for a in args {
+        let a = a.trim();
+        if a.to_ascii_lowercase().starts_with("magnet:?") {
+            push(app, Intent::Magnet { uri: a.to_string() });
+        } else if a.to_ascii_lowercase().ends_with(".torrent") && std::path::Path::new(a).is_file() {
+            push(app, Intent::TorrentPath { path: a.to_string() });
+        }
+    }
+}
+
+#[tauri::command]
+fn set_browser_ask(q: State<'_, Queue>, on: bool) {
+    q.set_browser_ask(on)
+}
+
+#[tauri::command]
+fn set_close_to_tray(q: State<'_, Queue>, on: bool) {
+    q.set_close_to_tray(on)
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    quit(&app)
+}
+
+fn tray(app: &tauri::App) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show dm", true, None::<&str>)?;
+    let pause = MenuItem::with_id(app, "pause_all", "Pause all", true, None::<&str>)?;
+    let resume = MenuItem::with_id(app, "resume_all", "Resume all", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit dm", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &PredefinedMenuItem::separator(app)?, &pause, &resume, &PredefinedMenuItem::separator(app)?, &quit_item],
+    )?;
+    let mut b = TrayIconBuilder::with_id("main")
+        .tooltip("dm")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id.as_ref() {
+            "show" => show_main(app),
+            "pause_all" => app.state::<Queue>().pause_all(),
+            "resume_all" => app.state::<Queue>().resume_all(),
+            "quit" => quit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        b = b.icon(icon.clone());
+    }
+    b.build(app)?;
+    Ok(())
+}
+
+/// "2 downloading · 41.5 Mbit/s" (or just "dm"), for the tray's tooltip.
+fn tooltip(running: usize, bps: f64) -> String {
+    if running == 0 {
+        return "dm".into();
+    }
+    let speed = if bps >= 1e6 { format!("{:.1} Mbit/s", bps / 1e6) } else { format!("{:.0} kbit/s", bps / 1e3) };
+    format!("dm · {running} downloading · {speed}")
+}
 
 #[tauri::command]
 fn state(q: State<'_, Queue>) -> View {
@@ -91,17 +275,22 @@ fn set_lookup_network(q: State<'_, Queue>, name: Option<String>) {
 
 /// Look for mirrors and a published SHA-256 of a link (over the lookup network).
 #[tauri::command]
-async fn find_mirrors(q: State<'_, Queue>, url: String) -> Result<Value, String> {
+async fn find_mirrors(q: State<'_, Queue>, url: String, browser: Option<u64>) -> Result<Value, String> {
     let q = q.inner().clone();
-    let (network, found) = q.find_mirrors(&url).await?;
+    let (network, found) = q.find_mirrors(&url, browser).await?;
     Ok(json!({ "network": network, "found": found }))
 }
 
 /// Try servers: same file? how fast? (256 KiB each, over the lookup network).
 #[tauri::command]
-async fn test_mirrors(q: State<'_, Queue>, urls: Vec<String>, size: Option<u64>) -> Result<Value, String> {
+async fn test_mirrors(
+    q: State<'_, Queue>,
+    urls: Vec<String>,
+    size: Option<u64>,
+    browser: Option<u64>,
+) -> Result<Value, String> {
     let q = q.inner().clone();
-    let (network, results) = q.test_mirrors(&urls, size).await?;
+    let (network, results) = q.test_mirrors(&urls, size, browser).await?;
     Ok(json!({ "network": network, "results": results }))
 }
 
@@ -169,13 +358,69 @@ fn main() {
             .expect("tokio runtime"),
     ));
 
+    // One dm per user: if another already has the pipe, hand it this launch's command
+    // line (a .torrent or magnet link Windows opened with dm) and leave.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let pipe = dm_host::pipe_name();
+    let server = {
+        let _rt = rt.enter();
+        dm_app::bridge::claim(&pipe)
+    };
+    let server = match server {
+        Ok(s) => s,
+        Err(e) => {
+            let open = Request::Open { args: args.clone() };
+            for _ in 0..20 {
+                if dm_host::send(&open, Duration::from_secs(5)).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            eprintln!("dm is already running but didn't answer ({e})");
+            return;
+        }
+    };
+
     let app = tauri::Builder::default()
         .setup(move |app| {
             let folder = app.path().download_dir().unwrap_or_else(|_| std::env::temp_dir());
             let store = app.path().app_local_data_dir().ok().map(|d| d.join("queue.json"));
             let q = Manager::new(rt.handle().clone(), Arc::new(dm_core::discover), store, folder, Default::default());
-            app.manage(q);
+            app.manage(q.clone());
+            app.manage(Intents::default());
+            open_args(app.handle(), &args);
+
+            let handle = app.handle().clone();
+            rt.spawn(dm_app::bridge::serve(pipe, server, Arc::new(move |req| on_message(&handle, req))));
+
+            tray(app)?;
+            let handle = app.handle().clone();
+            rt.spawn(async move {
+                let mut last = String::new();
+                loop {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let (n, bps) = q.activity();
+                    let tip = tooltip(n, bps);
+                    if tip != last
+                        && let Some(t) = handle.tray_by_id("main")
+                    {
+                        let _ = t.set_tooltip(Some(&tip));
+                        last = tip;
+                    }
+                }
+            });
             Ok(())
+        })
+        .on_window_event(|w, e| {
+            // The close button hides the window; dm keeps downloading in the tray.
+            if let WindowEvent::CloseRequested { api, .. } = e
+                && w.label() == "main"
+                && !QUITTING.load(Ordering::SeqCst)
+                && w.app_handle().state::<Queue>().close_to_tray()
+            {
+                api.prevent_close();
+                let _ = w.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             state,
@@ -199,15 +444,20 @@ fn main() {
             find_mirrors,
             test_mirrors,
             torrent_info,
-            add_torrent
+            add_torrent,
+            take_intents,
+            set_browser_ask,
+            set_close_to_tray,
+            quit_app
         ])
         .build(tauri::generate_context!())
         .expect("failed to start the app");
 
     app.run(|app, event| match event {
-        // Closing the window ends the app. Downloads stop here, with their journals
-        // saved, rather than only on the exit event: once a test left the process
-        // running windowless, still downloading, after the window had closed.
+        // The window really closing (quitting, or close-to-tray off) ends the app.
+        // Downloads stop here, with their journals saved, rather than only on the exit
+        // event: once a test left the process running windowless, still downloading,
+        // after the window had closed.
         RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == "main" => {
             app.state::<Queue>().shutdown();
             app.exit(0);

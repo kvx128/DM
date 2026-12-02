@@ -1,0 +1,17 @@
+[package]
+name = "dm-host"
+version = "0.1.0"
+edition = "2024"
+description = "dm's browser bridge: the native-messaging host browsers start, and the messages it passes to the app"
+
+[lib]
+name = "dm_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dm-host"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

@@ -13,7 +13,7 @@
 //! and measures how quickly it answers and how fast it sends; the engine also drops a
 //! server whose file differs. A SHA-256, when found, makes the result certain.
 
-use crate::engine::build_client;
+use crate::engine::build_client_with;
 use crate::links::Link;
 use reqwest::{Client, StatusCode, header};
 use serde::{Deserialize, Serialize};
@@ -118,9 +118,15 @@ const MAX_SMALL_BODY: usize = 1 << 20;
 
 /// Look for mirrors and a checksum of `url`, over `link` only.
 pub async fn find(url: &str, link: &Link, groups: &[MirrorGroup]) -> Found {
+    find_with(url, link, groups, &[]).await
+}
+
+/// [`find`], sending `headers` (a browser's cookies, say) with every request. They
+/// only go to `url`'s own server: the lookups are files next to it.
+pub async fn find_with(url: &str, link: &Link, groups: &[MirrorGroup], headers: &[(String, String)]) -> Found {
     crate::engine::install_crypto();
     let mut found = Found::default();
-    let client = match build_client(link, 4) {
+    let client = match build_client_with(link, 4, headers) {
         Ok(c) => c,
         Err(e) => {
             found.notes.push(format!("couldn't set up {}: {e}", link.name));
@@ -436,9 +442,14 @@ pub const TEST_BYTES: u64 = 256 * 1024;
 /// Fetch the first [`TEST_BYTES`] of `url` over `link`: does it have the file (same size
 /// as `expected_size`, when given), serve ranges, and how fast is it?
 pub async fn test(url: &str, link: &Link, expected_size: Option<u64>) -> Tested {
+    test_with(url, link, expected_size, &[]).await
+}
+
+/// [`test`], sending `headers` with the request.
+pub async fn test_with(url: &str, link: &Link, expected_size: Option<u64>, headers: &[(String, String)]) -> Tested {
     crate::engine::install_crypto();
     let mut t = Tested { url: url.to_string(), ok: false, problem: None, size: None, ttfb_ms: None, bps: None };
-    let client = match build_client(link, 1) {
+    let client = match build_client_with(link, 1, headers) {
         Ok(c) => c,
         Err(e) => {
             t.problem = Some(e.to_string());

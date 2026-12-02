@@ -18,9 +18,16 @@ struct Srv {
     data: Bytes,
     /// Pause before each 16 KiB piece (a slow server), in milliseconds.
     delay_ms: AtomicU64,
+    /// Answer only requests with this Cookie header (403 otherwise), like a site
+    /// behind a login.
+    need_cookie: std::sync::Mutex<Option<String>>,
 }
 
 async fn serve(AxState(s): AxState<Arc<Srv>>, headers: HeaderMap) -> Response {
+    let need = s.need_cookie.lock().unwrap().clone();
+    if need.is_some_and(|c| headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) != Some(c.as_str())) {
+        return Response::builder().status(StatusCode::FORBIDDEN).body(Body::empty()).unwrap();
+    }
     let len = s.data.len() as u64;
     let range = headers
         .get(header::RANGE)
@@ -57,7 +64,7 @@ async fn serve(AxState(s): AxState<Arc<Srv>>, headers: HeaderMap) -> Response {
 
 async fn server(len: usize, delay_ms: u64) -> (String, Arc<Srv>) {
     let data: Bytes = (0..len).map(|i| (i * 31 % 251) as u8).collect::<Vec<u8>>().into();
-    let srv = Arc::new(Srv { data, delay_ms: AtomicU64::new(delay_ms) });
+    let srv = Arc::new(Srv { data, delay_ms: AtomicU64::new(delay_ms), need_cookie: Default::default() });
     let app = Router::new().route("/{name}", get(serve)).with_state(srv.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -377,7 +384,7 @@ async fn finds_and_tests_mirrors() {
     let d = dir("find");
     let m = manager(&d);
 
-    let (network, found) = m.find_mirrors(&url).await.unwrap();
+    let (network, found) = m.find_mirrors(&url, None).await.unwrap();
     assert_eq!(network, "net-a");
     assert_eq!(found.mirrors.len(), 1, "{found:?}");
     assert_eq!(found.mirrors[0].url, mirror);
@@ -386,10 +393,10 @@ async fn finds_and_tests_mirrors() {
     assert_eq!(found.size, Some(msrv.data.len() as u64));
 
     let gone = mirror.replace("file.bin", "missing/file.bin");
-    let (_, tested) = m.test_mirrors(&[mirror.clone(), gone], Some(msrv.data.len() as u64)).await.unwrap();
+    let (_, tested) = m.test_mirrors(&[mirror.clone(), gone], Some(msrv.data.len() as u64), None).await.unwrap();
     assert!(tested[0].ok && tested[0].size == Some(msrv.data.len() as u64) && tested[0].bps.is_some(), "{:?}", tested[0]);
     assert!(!tested[1].ok && tested[1].problem.is_some(), "{:?}", tested[1]);
-    let (_, wrong_size) = m.test_mirrors(&[mirror], Some(5)).await.unwrap();
+    let (_, wrong_size) = m.test_mirrors(&[mirror], Some(5), None).await.unwrap();
     assert!(!wrong_size[0].ok && wrong_size[0].problem.as_deref().unwrap().contains("different"), "{:?}", wrong_size[0]);
 }
 
@@ -708,4 +715,75 @@ async fn bound_session_starts_on_a_real_network() {
     let addr = s.listen_addr().expect("listens");
     assert_eq!(addr.ip(), std::net::IpAddr::V4(net.ip), "listens on {} only", net.name);
     s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn caught_link_sends_the_browsers_cookie_and_keeps_it_sealed() {
+    let (url, srv) = server(700 * 1024, 0).await;
+    *srv.need_cookie.lock().unwrap() = Some("session=abc123".into());
+    let d = dir("caught");
+    let m = manager(&d);
+
+    // Without the cookie the site refuses it.
+    let plain = m.add(NewDownload { url: url.clone(), file_name: Some("plain.bin".into()), ..Default::default() }).unwrap();
+    wait_for("plain download fails", || job(&m, plain).state == State::Failed).await;
+
+    let caught = dm_host::Caught {
+        url: url.clone(),
+        file_name: Some(r"C:\Users\x\Downloads\Report: 2026.bin".into()),
+        referrer: Some("https://example.test/page".into()),
+        cookies: Some("session=abc123".into()),
+        user_agent: Some("TestBrowser/1.0".into()),
+        size: Some(700 * 1024),
+        mime: Some("application/octet-stream".into()),
+    };
+    let v = m.catch(&caught).unwrap();
+    assert!(v.cookies);
+    assert_eq!(v.file_name.as_deref(), Some("Report_ 2026.bin"));
+
+    // Its headers belong to that link only: typed into the dialog instead, another link
+    // doesn't get them (and the token is used up).
+    let other = m.catch(&caught).unwrap();
+    let wrong = m
+        .add(NewDownload { url: format!("{url}?other"), browser: Some(other.token), paused: true, ..Default::default() })
+        .unwrap();
+    assert!(job(&m, wrong).sends.is_empty());
+
+    let id = m
+        .add(NewDownload { url: url.clone(), browser: Some(v.token), file_name: v.file_name.clone(), ..Default::default() })
+        .unwrap();
+    let j = job(&m, id);
+    assert!(j.out.ends_with("Report_ 2026.bin"), "{}", j.out);
+    assert_eq!(j.sends, ["Cookie", "Referer", "User-Agent"]);
+    wait_for("caught download finishes", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(&j.out).unwrap(), srv.data);
+    // A token works once.
+    let again = m.add(NewDownload { url: url.clone(), browser: Some(v.token), paused: true, ..Default::default() }).unwrap();
+    assert!(job(&m, again).sends.is_empty());
+
+    // The cookie is sealed on disk; the referer isn't secret.
+    m.shutdown();
+    let saved = std::fs::read_to_string(d.join("state.json")).unwrap();
+    assert!(!saved.contains("abc123"), "the cookie must not be saved in the clear");
+    assert!(saved.contains("https://example.test/page"));
+    assert!(saved.contains("\"sealed\""));
+    drop(m);
+
+    // After a restart it still has it (to resume, say).
+    let m = manager(&d);
+    assert_eq!(job(&m, id).sends, ["Referer", "User-Agent", "Cookie"]);
+    m.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn browser_and_tray_settings_are_kept() {
+    let d = dir("bsettings");
+    let m = manager(&d);
+    assert!(m.browser_ask() && m.close_to_tray(), "ask, and close to the tray, by default");
+    m.set_browser_ask(false);
+    m.set_close_to_tray(false);
+    drop(m);
+    let m = manager(&d);
+    assert!(!m.browser_ask() && !m.close_to_tray());
+    assert!(m.catch(&dm_host::Caught { url: "blob:https://x/1".into(), ..Default::default() }).is_err());
 }

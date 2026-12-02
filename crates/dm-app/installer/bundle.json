@@ -1,0 +1,33 @@
+{
+  "mainBinaryName": "dm-app",
+  "build": {
+    "beforeBuildCommand": "cargo build --release -p dm-host"
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "dm",
+    "shortDescription": "Download manager that uses every network at once",
+    "resources": {
+      "../../target/release/dm-host.exe": "dm-host.exe",
+      "installer/app.dm.host.json": "app.dm.host.json",
+      "installer/app.dm.host.firefox.json": "app.dm.host.firefox.json",
+      "../../extension/": "extension/"
+    },
+    "fileAssociations": [
+      {
+        "ext": ["torrent"],
+        "name": "dm.torrent",
+        "description": "BitTorrent file",
+        "mimeType": "application/x-bittorrent",
+        "role": "Viewer"
+      }
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "installer/hooks.nsh"
+      }
+    }
+  }
+}

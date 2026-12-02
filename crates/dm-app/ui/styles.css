@@ -350,3 +350,5 @@ input.tiny { width: 64px; padding: 2px 6px; display: inline-block; }
 }
 
 #t-net.warn { color: var(--warn, #b45309); }
+.from-browser { margin: 0 0 8px; padding: 6px 10px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); }
+#dlg-settings .check { display: block; margin: 4px 0; }

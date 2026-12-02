@@ -147,6 +147,7 @@
             <div class="muted small" id="a-size"></div>
           </div>
         </div>
+        <p class="from-browser small" id="a-browser" hidden></p>
         <div class="grid2">
           <label class="field">
             <span>Save to</span>
@@ -246,6 +247,12 @@
         <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
       </header>
       <div class="dlg-body">
+        <div class="field">
+          <span>Browser and window</span>
+          <label class="check"><input type="checkbox" id="s-browser-ask"> Show this dialog for links caught in the browser (off: they start at once)</label>
+          <label class="check"><input type="checkbox" id="s-tray"> The close button keeps dm running in the tray (quit from the tray icon's menu)</label>
+          <span class="muted small">The dm extension for Chrome, Edge and Firefox hands downloads, .torrent files and magnet links to dm. It's in the <code>extension</code> folder where dm is installed.</span>
+        </div>
         <label class="field">
           <span>Mirror lookups and tests go over</span>
           <select id="s-lookup"></select>

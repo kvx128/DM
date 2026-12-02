@@ -16,6 +16,25 @@ pub fn file_name_from_url(url: &str) -> Option<String> {
     Some(if name.is_empty() { "download".into() } else { name })
 }
 
+/// A file name someone else suggested (a browser, from the server's
+/// Content-Disposition), made safe to save as: only its last path component, no
+/// characters Windows forbids, no trailing dots or spaces, no device names (CON, NUL…).
+/// `None` if nothing usable is left.
+pub fn safe_file_name(name: &str) -> Option<String> {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = last.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
+    let clean = clean.trim().trim_end_matches(['.', ' ']).to_string();
+    if clean.is_empty() || clean.chars().all(|c| c == '.') {
+        return None;
+    }
+    let stem = clean.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    Some(if device { format!("_{clean}") } else { clean })
+}
+
 /// `path`, or "name (1).ext", "name (2).ext"… if a file of that name already exists.
 /// An interrupted download (only its `.dmpart` exists) keeps its name, so it resumes.
 pub fn free_path(path: &Path) -> PathBuf {
@@ -49,6 +68,22 @@ mod tests {
         assert_eq!(n("HTTP://x.org/a:b*c").as_deref(), Some("a_b_c"));
         assert_eq!(n("ftp://x.org/f"), None);
         assert_eq!(n("not a url"), None);
+    }
+
+    #[test]
+    fn suggested_names_are_made_safe() {
+        let n = |s: &str| safe_file_name(s);
+        assert_eq!(n("report 2026.pdf").as_deref(), Some("report 2026.pdf"));
+        assert_eq!(n(r"C:\Users\x\Downloads\setup.exe").as_deref(), Some("setup.exe"));
+        assert_eq!(n("../../etc/passwd").as_deref(), Some("passwd"));
+        assert_eq!(n("a:b?.zip").as_deref(), Some("a_b_.zip"));
+        assert_eq!(n("name.txt. . ").as_deref(), Some("name.txt"));
+        assert_eq!(n("CON.txt").as_deref(), Some("_CON.txt"));
+        assert_eq!(n("com1").as_deref(), Some("_com1"));
+        assert_eq!(n("console.log").as_deref(), Some("console.log"));
+        assert_eq!(n(".."), None);
+        assert_eq!(n("dir/"), None);
+        assert_eq!(n(""), None);
     }
 
     #[test]

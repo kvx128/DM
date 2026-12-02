@@ -160,6 +160,11 @@ pub struct Options {
     /// file has a different size, isn't found, or ignores ranges is dropped. Only the
     /// size is compared across servers: set `expected_sha256` to be sure of the bytes.
     pub mirrors: Vec<String>,
+    /// Extra request headers for the URL asked for only, never for mirrors: what a
+    /// browser would send for this download (Cookie, Referer, User-Agent). A
+    /// User-Agent here replaces dm's own. When a redirect leaves the host, reqwest
+    /// drops Cookie and Authorization, as a browser would.
+    pub headers: Vec<(String, String)>,
     /// Called with each [`Event`], for logging.
     pub events: Option<EventFn>,
 }
@@ -180,6 +185,7 @@ impl Default for Options {
             ramp_mode: RampMode::Quick,
             link_hints: Vec::new(),
             mirrors: Vec::new(),
+            headers: Vec::new(),
             events: None,
         }
     }
@@ -341,8 +347,24 @@ impl reqwest::dns::Resolve for FamilyResolver {
     }
 }
 
-pub(crate) fn build_client(link: &Link, conns: usize) -> Result<Client, Error> {
+/// Turn (name, value) pairs into headers; a pair that isn't a valid header is an error.
+pub(crate) fn header_map(headers: &[(String, String)]) -> Result<header::HeaderMap, Error> {
+    let mut map = header::HeaderMap::new();
+    for (k, v) in headers {
+        let name = header::HeaderName::from_bytes(k.trim().as_bytes())
+            .map_err(|_| Error::Client(format!("bad header name {k:?}")))?;
+        let value = header::HeaderValue::from_str(v.trim()).map_err(|_| Error::Client(format!("bad value for header {k}")))?;
+        map.insert(name, value);
+    }
+    Ok(map)
+}
+
+/// A link's client, sending `headers` with every request (see [`Options::headers`]).
+pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, String)]) -> Result<Client, Error> {
+    let extra = header_map(headers)?;
+    let ua = extra.get(header::USER_AGENT).cloned().unwrap_or(header::HeaderValue::from_static(USER_AGENT));
     Client::builder()
+        .default_headers(extra)
         .local_address(link.local_ip)
         .dns_resolver(Arc::new(FamilyResolver { v4: link.local_ip.is_ipv4() }))
         // Separate TCP connections (not HTTP/2 streams on one connection), because
@@ -355,7 +377,7 @@ pub(crate) fn build_client(link: &Link, conns: usize) -> Result<Client, Error> {
         .pool_max_idle_per_host(conns * 2)
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
-        .user_agent(USER_AGENT)
+        .user_agent(ua)
         .build()
         .map_err(|e| Error::Client(err_chain(&e)))
 }
@@ -430,14 +452,24 @@ impl Drop for Streaming<'_> {
 }
 
 impl LinkState {
+    #[cfg(test)]
     fn new(link: &Link, max_conns: usize, hint: Option<&LinkHint>) -> Result<Self, Error> {
+        Self::with_headers(link, max_conns, hint, &[])
+    }
+
+    fn with_headers(
+        link: &Link,
+        max_conns: usize,
+        hint: Option<&LinkHint>,
+        headers: &[(String, String)],
+    ) -> Result<Self, Error> {
         let cap = hint.map_or(1, |h| h.connections.clamp(1, max_conns));
         let bps = hint.map_or(0.0, |h| h.bps.max(0.0));
         Ok(Self {
             link: link.clone(),
             src: 0,
             net: 0,
-            client: build_client(link, max_conns)?,
+            client: build_client_with(link, max_conns, headers)?,
             bytes: AtomicU64::new(0),
             failures: AtomicU32::new(0),
             disabled: Mutex::new(None),
@@ -1848,7 +1880,9 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
             ..h.clone()
         });
         for src in 0..n_src {
-            let mut s = LinkState::new(l, conns, hint.as_ref())?;
+            // The browser's headers (cookies above all) go to the URL asked for only.
+            let headers: &[(String, String)] = if src == 0 { &opts.headers } else { &[] };
+            let mut s = LinkState::with_headers(l, conns, hint.as_ref(), headers)?;
             s.src = src;
             s.net = net;
             states.push(s);

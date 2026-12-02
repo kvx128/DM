@@ -1057,8 +1057,10 @@ name = "dm-app"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "dm-core",
+ "dm-host",
  "futures-util",
  "hex 0.4.3",
  "librqbit",
@@ -1071,6 +1073,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1089,6 +1092,14 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "dm-host"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

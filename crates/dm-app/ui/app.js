@@ -713,6 +713,7 @@ function kvPairs(j) {
     ["Ratio", `${(j.ratio ?? 0).toFixed(2)}${j.seed_ratio ? ` (shares until ${j.seed_ratio})` : " (doesn't share once finished)"}`],
     ["Network", j.network || view.torrent_network || "none (waiting)"]);
   else pairs.push(["Servers", String(1 + (j.mirrors || []).length)]);
+  if ((j.sends || []).length) pairs.push(["From the browser", `sends its ${j.sends.join(", ")} to ${hostOf(j.url)}`, "wrap full"]);
   pairs.push(["SHA-256", j.sha256 || (j.kind === "torrent" ? "checked piece by piece" : "not given"), "wrap full"]);
   pairs.push(["Added", fmtWhen(j.added)]);
   return pairs;
@@ -890,12 +891,23 @@ for (const d of document.querySelectorAll("dialog")) {
   d.addEventListener("click", (e) => { if (e.target.closest("[data-close]")) d.close(); });
 }
 
-function openAdd(url) {
+// `caught`: a link the browser extension caught (its cookies stay in the app; the page
+// only has the token that names them).
+function openAdd(url, caught) {
   add.servers.clear();
-  add.found = null;
+  add.found = caught?.size ? { size: caught.size, mirrors: [], notes: [] } : null;
   add.lookupFor = "";
   add.token++;
+  add.caught = caught || null;
+  add.primaryTest = null;
   $("a-url").value = url || "";
+  const b = $("a-browser");
+  b.hidden = !caught;
+  if (caught) {
+    const sends = [caught.cookies && "its cookies", caught.referrer && "the page's address"].filter(Boolean);
+    setText(b, `Caught in your browser${caught.referrer ? ` on ${hostOf(caught.referrer)}` : ""}.` +
+      (sends.length ? ` dm sends ${sends.join(" and ")} to ${hostOf(caught.url)} only, as the browser would.` : ""));
+  }
   $("a-sha").value = "";
   setText($("a-sha-from"), "");
   $("a-folder").value = view.folder || "";
@@ -911,9 +923,14 @@ function openAdd(url) {
   if (url) lookup();
 }
 
+// The browser's headers and file name go with the link it caught, not another one.
+function caughtFor(url) {
+  return add.caught && add.caught.url === url ? add.caught : null;
+}
+
 function updateAddFile() {
   const url = $("a-url").value.trim();
-  const name = fileNameOf(url);
+  const name = fileNameOf(url) && (caughtFor(url)?.file_name || fileNameOf(url));
   setText($("a-name"), name || "Paste or type a link");
   const cat = name ? categoryOf(name) : "Other";
   setText($("a-cat-icon"), name ? catIcon(cat) : "🔗");
@@ -956,9 +973,9 @@ async function lookup(force) {
   $("a-lookup-status").append(el("span", "spin"), " looking for mirrors and a checksum…");
   $("a-find").disabled = true;
   try {
-    const r = await call("find_mirrors", { url });
+    const r = await call("find_mirrors", { url, browser: caughtFor(url)?.token ?? null });
     if (token !== add.token) return;
-    add.found = r.found;
+    add.found = { ...r.found, size: r.found.size ?? caughtFor(url)?.size ?? null };
     for (const m of r.found.mirrors) {
       if (!add.servers.has(m.url)) add.servers.set(m.url, { url: m.url, origin: m.origin, location: m.location, checked: m.origin !== "group", test: null });
     }
@@ -995,7 +1012,7 @@ async function testServers(only) {
     // The link itself first: its size is what the mirrors must match.
     let size = add.found?.size ?? null;
     if (urls.includes(url)) {
-      const r = await call("test_mirrors", { urls: [url], size: null });
+      const r = await call("test_mirrors", { urls: [url], size: null, browser: caughtFor(url)?.token ?? null });
       if (token !== add.token) return;
       add.primaryTest = r.results[0];
       size = r.results[0].size ?? size;
@@ -1075,6 +1092,8 @@ $("add-form").addEventListener("submit", async (e) => {
     mirrors: [...add.servers.values()].filter((s) => s.checked).map((s) => s.url),
     sha256: $("a-sha").value.trim() || null,
     folder: $("a-folder").value.trim() || null,
+    browser: caughtFor(url)?.token ?? null,
+    file_name: caughtFor(url)?.file_name ?? null,
   };
   $("a-start").disabled = true;
   try {
@@ -1234,6 +1253,8 @@ async function openSettings() {
   sel.replaceChildren(el("option", null, "Automatic"), ...nets.map((n) => el("option", null, n.name)));
   sel.options[0].value = "";
   sel.value = view.lookup_choice || "";
+  $("s-browser-ask").checked = view.browser_ask ?? true;
+  $("s-tray").checked = view.close_to_tray ?? true;
   try { $("s-groups").value = groupsToText(await call("mirror_groups")); } catch (e) { $("s-groups").value = ""; }
   $("dlg-settings").showModal();
 }
@@ -1248,6 +1269,8 @@ $("settings-form").addEventListener("submit", async (e) => {
   try {
     await call("set_mirror_groups", { groups: textToGroups($("s-groups").value) });
     await call("set_lookup_network", { name: $("s-lookup").value || null });
+    await call("set_browser_ask", { on: $("s-browser-ask").checked });
+    await call("set_close_to_tray", { on: $("s-tray").checked });
     $("dlg-settings").close();
     refresh();
   } catch (err) {
@@ -1270,7 +1293,8 @@ function render() {
 
 let refreshing = false;
 async function refresh() {
-  if (refreshing) return;
+  // In the tray (window hidden) there is nothing to draw.
+  if (refreshing || document.hidden) return;
   refreshing = true;
   try {
     view = await call("state");
@@ -1285,6 +1309,45 @@ async function refresh() {
 buildHead();
 refresh();
 setInterval(refresh, 500);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+
+// ---------------------------------------------------------------------------
+// What the browser extension (or Windows, opening a .torrent or magnet link with dm)
+// sends: the app keeps it until the page takes it, so nothing is lost while loading.
+// ---------------------------------------------------------------------------
+
+const pendingIntents = [];
+
+async function takeIntents() {
+  if (!tauri) return;
+  try { pendingIntents.push(...await call("take_intents")); } catch (e) { console.error(e); }
+  nextIntent();
+}
+
+// One at a time: a dialog that is open (being filled in) isn't replaced; the next
+// opens when it closes.
+function nextIntent() {
+  while (pendingIntents.length) {
+    const i = pendingIntents[0];
+    if (i.kind === "added") {
+      pendingIntents.shift();
+      toast(`Downloading ${i.name} (from your browser)`);
+      refresh();
+      continue;
+    }
+    if ($("dlg-add").open || $("dlg-torrent").open) return;
+    pendingIntents.shift();
+    if (i.kind === "caught") openAdd(i.url, i);
+    else if (i.kind === "magnet") openTorrent(i.uri);
+    else if (i.kind === "torrent") { openTorrent(); inspect({ bytes: i.bytes, name: i.name ?? null }); }
+    else if (i.kind === "torrent_path") { openTorrent(); inspect({ path: i.path }); }
+    return;
+  }
+}
+
+for (const d of [$("dlg-add"), $("dlg-torrent")]) d.addEventListener("close", () => setTimeout(nextIntent, 0));
+if (tauri?.event) tauri.event.listen("dm://intent", takeIntents);
+takeIntents();
 
 // ---------------------------------------------------------------------------
 // Preview backend: sample data for looking at the page in a plain browser.

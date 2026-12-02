@@ -48,6 +48,46 @@ pub struct NewDownload {
     /// Add it paused (it doesn't start, so it uses no data).
     #[serde(default)]
     pub paused: bool,
+    /// Caught in the browser: the token [`Manager::catch`] gave, whose headers (cookies,
+    /// referer, user agent) the download then sends to its URL.
+    #[serde(default)]
+    pub browser: Option<u64>,
+    /// The name to save as (else it comes from the URL).
+    #[serde(default)]
+    pub file_name: Option<String>,
+}
+
+/// A link the browser extension caught, as the add dialog shows it. Its headers stay
+/// here, in the app; the page only gets the token.
+#[derive(Clone, Debug, Serialize)]
+pub struct CaughtView {
+    pub token: u64,
+    pub url: String,
+    pub file_name: Option<String>,
+    pub referrer: Option<String>,
+    pub size: Option<u64>,
+    pub mime: Option<String>,
+    /// The browser sent cookies for it.
+    pub cookies: bool,
+}
+
+/// Headers that are secrets: sealed before they're saved (see [`crate::secret`]).
+fn secret_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("authorization")
+}
+
+/// The headers a browser would send for a caught link.
+fn browser_headers(c: &dm_host::Caught) -> Vec<(String, String)> {
+    let mut h = Vec::new();
+    let mut add = |k: &str, v: &Option<String>| {
+        if let Some(v) = v.as_deref().map(str::trim).filter(|v| !v.is_empty() && !v.contains(['\r', '\n'])) {
+            h.push((k.to_string(), v.to_string()));
+        }
+    };
+    add("Cookie", &c.cookies);
+    add("Referer", &c.referrer.clone().filter(|r| r.starts_with("http://") || r.starts_with("https://")));
+    add("User-Agent", &c.user_agent);
+    h
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,6 +150,8 @@ pub struct JobView {
     pub added: u64,
     pub completed: Option<u64>,
     pub sources: Vec<SourceView>,
+    /// Names of the browser's headers it sends (Cookie, Referer…), for a caught link.
+    pub sends: Vec<String>,
     pub state: State,
     pub error: Option<String>,
     pub total: Option<u64>,
@@ -203,6 +245,8 @@ pub struct View {
     pub lookup_mobile: bool,
     /// The user's choice of lookup network (None = automatic).
     pub lookup_choice: Option<String>,
+    pub browser_ask: bool,
+    pub close_to_tray: bool,
 }
 
 /// What survives a restart.
@@ -220,10 +264,20 @@ struct Saved {
     groups: Option<Vec<MirrorGroup>>,
     #[serde(default)]
     lookup_network: Option<String>,
+    #[serde(default)]
+    browser_ask: Option<bool>,
+    #[serde(default)]
+    close_to_tray: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct SavedJob {
+    /// Browser headers that aren't secret (Referer, User-Agent).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    headers: Vec<(String, String)>,
+    /// The secret ones (Cookie), sealed for this Windows user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed: Option<String>,
     id: u64,
     url: String,
     mirrors: Vec<String>,
@@ -305,6 +359,8 @@ struct Job {
     links: Vec<LinkProgress>,
     /// A torrent (else a web download).
     t: Option<Tor>,
+    /// Sent to `url` only (not to mirrors): the browser's, for a link caught there.
+    headers: Vec<(String, String)>,
 }
 
 struct Tor {
@@ -413,6 +469,7 @@ impl Job {
             run_urls: Vec::new(),
             links: Vec::new(),
             t: None,
+            headers: Vec::new(),
         }
     }
 
@@ -582,7 +639,18 @@ struct Inner {
     lookup_network: Option<String>,
     /// The network torrents run on now.
     tnet: Option<Net>,
+    /// Links caught in the browser, by token, waiting for the user to add them: the
+    /// URL and the browser's headers for it. Only the newest few are kept.
+    caught: BTreeMap<u64, (String, Vec<(String, String)>)>,
+    next_caught: u64,
+    /// Show the add dialog for links caught in the browser (else they start at once).
+    browser_ask: bool,
+    /// The window's close button hides it (dm keeps running in the tray).
+    close_to_tray: bool,
 }
+
+/// Caught links waiting for the user beyond this many are forgotten, oldest first.
+const MAX_CAUGHT: usize = 32;
 
 /// What happens once a stopped run has really ended.
 enum AfterStop {
@@ -680,6 +748,17 @@ impl Manager {
                         0.0,
                     )
                 }),
+                headers: {
+                    // Sealed cookies that no longer open (another user or machine) are
+                    // dropped: the download goes on without them.
+                    let mut h = s.headers;
+                    if let Some(plain) = s.sealed.as_deref().and_then(crate::secret::unseal)
+                        && let Ok(secret) = serde_json::from_slice::<Vec<(String, String)>>(&plain)
+                    {
+                        h.extend(secret);
+                    }
+                    h
+                },
                 ..Job::new(s.id, s.url, s.mirrors, s.sha256, s.out)
             })
             .collect();
@@ -696,6 +775,10 @@ impl Manager {
                 groups: saved.groups,
                 lookup_network: saved.lookup_network,
                 tnet: None,
+                caught: BTreeMap::new(),
+                next_caught: 1,
+                browser_ask: saved.browser_ask.unwrap_or(true),
+                close_to_tray: saved.close_to_tray.unwrap_or(true),
             }),
             rt,
             discover,
@@ -716,6 +799,7 @@ impl Manager {
     pub fn add(&self, d: NewDownload) -> Result<u64, String> {
         let url = d.url.trim().to_string();
         let name = dm_core::naming::file_name_from_url(&url).ok_or("The address must start with http:// or https://")?;
+        let name = d.file_name.as_deref().and_then(dm_core::naming::safe_file_name).unwrap_or(name);
         let mut mirrors = Vec::new();
         for m in d.mirrors.iter().map(|m| m.trim()).filter(|m| !m.is_empty()) {
             dm_core::naming::file_name_from_url(m).ok_or(format!("Mirror {m:?} must start with http:// or https://"))?;
@@ -739,7 +823,11 @@ impl Manager {
             dm_core::naming::free_path_avoiding(&folder.join(name), |p| g.jobs.iter().any(|j| j.out == p));
         let id = g.next_id;
         g.next_id += 1;
+        // The browser's headers belong to the link it caught: not to another one typed
+        // into the same dialog.
+        let headers = d.browser.and_then(|t| g.caught.remove(&t)).filter(|(u, _)| *u == url).map(|(_, h)| h);
         let mut j = Job::new(id, url, mirrors, sha256, out);
+        j.headers = headers.unwrap_or_default();
         if d.paused {
             j.state = State::Paused;
         }
@@ -907,27 +995,96 @@ impl Manager {
     }
 
     /// Look for mirrors and a published checksum of `url`.
-    pub async fn find_mirrors(&self, url: &str) -> Result<(String, Found), String> {
+    pub async fn find_mirrors(&self, url: &str, browser: Option<u64>) -> Result<(String, Found), String> {
         let url = url.trim();
         dm_core::naming::file_name_from_url(url).ok_or("The address must start with http:// or https://")?;
-        let (link, groups) = {
+        let (link, groups, headers) = {
             let mut g = self.lock();
             let link = self.lookup_link(&mut g).ok_or("No network is turned on and connected")?;
-            (link, g.groups.clone().unwrap_or_else(dm_core::mirrors::default_groups))
+            (link, g.groups.clone().unwrap_or_else(dm_core::mirrors::default_groups), self.caught_headers(&g, browser, url))
         };
-        let found = dm_core::mirrors::find(url, &link, &groups).await;
+        let found = dm_core::mirrors::find_with(url, &link, &groups, &headers).await;
         Ok((link.name, found))
     }
 
     /// Try each server: does it have the file (at `size` bytes, if given), how fast?
-    /// Each test fetches up to 256 KiB.
-    pub async fn test_mirrors(&self, urls: &[String], size: Option<u64>) -> Result<(String, Vec<Tested>), String> {
-        let link = {
+    /// Each test fetches up to 256 KiB. A caught link's browser headers go to that
+    /// link only.
+    pub async fn test_mirrors(
+        &self,
+        urls: &[String],
+        size: Option<u64>,
+        browser: Option<u64>,
+    ) -> Result<(String, Vec<Tested>), String> {
+        let (link, with) = {
             let mut g = self.lock();
-            self.lookup_link(&mut g).ok_or("No network is turned on and connected")?
+            let link = self.lookup_link(&mut g).ok_or("No network is turned on and connected")?;
+            let with: Vec<Vec<(String, String)>> = urls.iter().map(|u| self.caught_headers(&g, browser, u)).collect();
+            (link, with)
         };
-        let tests = urls.iter().map(|u| dm_core::mirrors::test(u, &link, size));
+        let tests = urls.iter().zip(&with).map(|(u, h)| dm_core::mirrors::test_with(u, &link, size, h));
         Ok((link.name.clone(), futures_util::future::join_all(tests).await))
+    }
+
+    /// The browser's headers for `url`, if it is the link caught under `token`.
+    fn caught_headers(&self, g: &Inner, token: Option<u64>, url: &str) -> Vec<(String, String)> {
+        token
+            .and_then(|t| g.caught.get(&t))
+            .filter(|(u, _)| u == url.trim())
+            .map(|(_, h)| h.clone())
+            .unwrap_or_default()
+    }
+
+    /// Keep a link the browser caught, with its headers, until the user adds it.
+    /// Returns what the add dialog shows (with a token, not the headers).
+    pub fn catch(&self, c: &dm_host::Caught) -> Result<CaughtView, String> {
+        let url = c.url.trim().to_string();
+        dm_core::naming::file_name_from_url(&url).ok_or("Only http:// and https:// links can be downloaded")?;
+        let headers = browser_headers(c);
+        let mut g = self.lock();
+        let token = g.next_caught;
+        g.next_caught += 1;
+        let cookies = headers.iter().any(|(k, _)| secret_header(k));
+        g.caught.insert(token, (url.clone(), headers));
+        while g.caught.len() > MAX_CAUGHT {
+            g.caught.pop_first();
+        }
+        Ok(CaughtView {
+            token,
+            url,
+            file_name: c.file_name.as_deref().and_then(dm_core::naming::safe_file_name),
+            referrer: c.referrer.clone(),
+            size: c.size.filter(|&s| s > 0),
+            mime: c.mime.clone(),
+            cookies,
+        })
+    }
+
+    pub fn browser_ask(&self) -> bool {
+        self.lock().browser_ask
+    }
+
+    pub fn close_to_tray(&self) -> bool {
+        self.lock().close_to_tray
+    }
+
+    pub fn set_browser_ask(&self, on: bool) {
+        let mut g = self.lock();
+        g.browser_ask = on;
+        self.save(&mut g);
+    }
+
+    pub fn set_close_to_tray(&self, on: bool) {
+        let mut g = self.lock();
+        g.close_to_tray = on;
+        self.save(&mut g);
+    }
+
+    /// (downloads running, total download speed in bits/s), for the tray's tooltip.
+    pub fn activity(&self) -> (usize, f64) {
+        let g = self.lock();
+        let running: Vec<&Job> = g.jobs.iter().filter(|j| j.state == State::Running).collect();
+        (running.len(), running.iter().flat_map(|j| j.nets.iter()).map(|n| n.bps).sum())
     }
 
     /// Clear finished downloads from the list (their files stay).
@@ -1082,6 +1239,7 @@ impl Manager {
                     added: j.added,
                     completed: j.completed,
                     sources: if j.t.is_some() { Vec::new() } else { j.sources() },
+                    sends: j.headers.iter().map(|(k, _)| k.clone()).collect(),
                     state: j.state,
                     error: j.error.clone(),
                     total: j.total,
@@ -1108,6 +1266,8 @@ impl Manager {
             lookup_network,
             lookup_mobile,
             lookup_choice: g.lookup_network.clone(),
+            browser_ask: g.browser_ask,
+            close_to_tray: g.close_to_tray,
         }
     }
 
@@ -1164,6 +1324,7 @@ impl Manager {
         let me = self.me.clone();
         let opts = Options {
             mirrors: j.mirrors.clone(),
+            headers: j.headers.clone(),
             expected_sha256: j.sha256.clone(),
             progress: Some(Arc::new(move |p: &Progress| {
                 if let Some(m) = me.upgrade() {
@@ -1626,6 +1787,15 @@ impl Manager {
                 .jobs
                 .iter()
                 .map(|j| SavedJob {
+                    headers: j.headers.iter().filter(|(k, _)| !secret_header(k)).cloned().collect(),
+                    sealed: {
+                        let secret: Vec<&(String, String)> = j.headers.iter().filter(|(k, _)| secret_header(k)).collect();
+                        if secret.is_empty() {
+                            None
+                        } else {
+                            serde_json::to_vec(&secret).ok().and_then(|b| crate::secret::seal(&b))
+                        }
+                    },
                     id: j.id,
                     url: j.url.clone(),
                     mirrors: j.mirrors.clone(),
@@ -1680,6 +1850,8 @@ impl Manager {
             used: g.used.clone(),
             groups: g.groups.clone(),
             lookup_network: g.lookup_network.clone(),
+            browser_ask: Some(g.browser_ask),
+            close_to_tray: Some(g.close_to_tray),
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {

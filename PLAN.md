@@ -640,7 +640,7 @@ The first close in testing left the process running without a window, still down
 - **Bug:** after a restart (network switch, pause/resume), a download's per-network split, time and average speed cover only the last run. The second download showed "67.0 MiB in 4 s (45.0 MiB resumed), Ethernet 2 95%, Wi-Fi 5%" when the networks had really split it about evenly. Keep per-download totals across runs.
 - **The close problem again:** the first `CloseMainWindow` after the runs was ignored. The window was minimized (`IsIconic` true), the page was alive and the process didn't exit; a second close a few seconds later exited cleanly. Seven quick launch-and-close tries afterwards (minimized or not, with and without DevTools attached) all exited on the first close, though they didn't confirm the minimize took effect. Seen twice now, both after real downloads; cause still unknown.
 
-Not done yet (rest of Milestone 3): tray icon and closing to the tray, data caps per network, scheduler, an installer (`bundle.active` is off), drag-and-drop or clipboard links, remembered speeds (`--remember-speeds`), and opening a browser's download links in the app (Milestone 6).
+Not done yet (rest of Milestone 3): data caps per network, scheduler, drag-and-drop links, and remembered speeds (`--remember-speeds`). The tray, the installer and links from the browser came in section 16.
 
 ## 14. Desktop app, second version: download-manager layout, mirror finding (2026-12-02, in progress)
 
@@ -694,9 +694,64 @@ Checked with `cargo run -p dm-app --example bindcheck -- 4 11`: bound to Wi-Fi (
 - Found there: a finished torrent stayed in librqbit's session (paused), which held its files open (the poster couldn't be read by another program), and the session's DHT kept running. Now a torrent that stops (finished, paused, removed) is taken out of the session, and with no torrent running or sharing the session itself stops. Rerun: the files could be moved, and the app had no sockets left.
 - The movie that wasn't chosen still appears at its full size (123 MiB): librqbit creates every file and writes the pieces the chosen files share with it. On disk it is sparse (the folder took ~0.9 MB). Other clients do the same.
 
-Not yet done: a run with tethering on (watched against the phone's counters), .torrent / magnet file associations (writes to the registry: ask first), a per-torrent network choice, and speed limits.
+Not yet done: a run with tethering on (watched against the phone's counters), a per-torrent network choice, and speed limits. The installer registers .torrent files and magnet links (section 16).
 
-## 16. Next step
+## 16. Browser extension, tray and installer (2026-12-02): Milestone 6, Windows
+
+Decisions: a caught link opens dm's add dialog, like IDM (a setting switches to starting it at once); the installer registers .torrent files and magnet links; registry changes made in testing were removed afterwards.
+
+**How the pieces talk:**
+- `extension/` (Manifest V3, one folder for Chrome, Edge, Brave and Firefox 128+). It sends each message to a native messaging host named `app.dm.host`. The `key` in the manifest fixes the Chromium extension ID at `dfljgkilolbmoblibhhgdjkmdflkjokf`; its private key is in `keys/`, which is gitignored and must never be committed (losing it changes the ID). Firefox's ID is `extension@dm.app`.
+- `crates/dm-host` (`dm-host.exe`): the browser starts it per message (4-byte length plus JSON on stdio). It accepts only the two extension IDs above. It passes the message to the running app over a named pipe, `\\.\pipe\dm-app-<domain>-<user>` (local clients only). If dm isn't running and the message needs it, the host starts dm detached from the browser's job and waits up to 25 s for it to answer. A status ping never starts dm.
+- The app owns that pipe, so it is also single-instance: a second launch hands its command line (a magnet link or a .torrent path) to the running dm and exits.
+
+**What the extension does:**
+- Downloads of 1 MiB or more (setting) are paused, sent to dm, then cancelled and erased in the browser. If dm doesn't take one, it resumes in the browser and the popup shows why ("fail open"). Skipped: the extension's own on/off switch, a skip list of sites or file types, private windows (unless allowed), and a 60-second "let the browser have the next download".
+- It sends the link, the browser's file name, Referer, User-Agent, and the site's cookies for that URL. Clicking a magnet link sends it to dm. A .torrent link is fetched with the site's cookies (up to 10 MiB) and dm gets the file itself. There is also a "Download with dm" context menu item.
+- The popup shows whether dm is running, the settings, "Open dm" and the last error.
+
+**Cookies and headers in dm:**
+- A caught link waits in the app behind a one-use token; the page only sees the token and the header names. The headers go only with that exact URL.
+- They are sent only to the URL asked for, never to a mirror. reqwest drops the Cookie when a redirect leaves the host. Both are tested in `crates/dm-core/tests/browser_headers.rs`.
+- In `queue.json`, Cookie and Authorization are sealed with Windows DPAPI (only this Windows user can read them); Referer and User-Agent are kept as they are. The browser's file name is made safe for Windows (`naming::safe_file_name`).
+
+**Tray:** the window's close button hides dm to the tray (setting), and downloads keep going. The tray menu has Show dm, Pause all, Resume all and Quit dm; its tooltip shows the active downloads and speed.
+
+**Installer:** NSIS, per user (no admin), 4.85 MiB. Build it from `crates/dm-app` (the Tauri CLI comes through npx, and NSIS is fetched on the first build):
+
+```
+npx @tauri-apps/cli@2 build --config installer/bundle.json
+```
+
+- The installer config is a separate file because `tauri-build` checks bundle resources even on a plain `cargo build`.
+- It installs `dm-app.exe`, `dm-host.exe`, the host manifests and the extension folder into `%LOCALAPPDATA%\dm`.
+- `installer/hooks.nsh` registers the host for Chrome, Edge, Chromium, Brave and Firefox. It makes magnet links open in dm and keeps the previous owner (here BitTorrent) to put back on uninstall.
+- Tauri's own .torrent association backs up the previous owner on every install, so a reinstall overwrote the backup with dm itself. The hooks now keep the original.
+- Uninstall puts both back. Tauri keeps one key, `HKCU\Software\dm\dm` (the install folder), unless "delete app data" is ticked.
+
+**Tested for real** (Wi-Fi only):
+- Chrome 158 and Edge 158, throwaway profiles. Branded Chrome no longer loads `--load-extension`, so the test loads the extension through DevTools (`Extensions.loadUnpacked`).
+- A cookie-gated file on a local test site. dm started from the browser, and its dialog showed the server's file name and size and noted that the site's cookie would be sent. Chrome's download list stayed empty.
+- The Alpine minirootfs from the internet. dm found 4 mirrors and the SHA-256 on its own, downloaded it, and the SHA-256 matched. It sent Referer and User-Agent; the site set no cookies.
+- A magnet link click opened the torrent dialog. A .torrent link came with the cookie and showed its file.
+- With dm broken (exe renamed), Chrome kept the download and the popup showed the error.
+- The tray: close hid the window and dm kept running; a second launch reused the running dm; a .torrent path and `start magnet:` opened in it; quit exited cleanly.
+- Install and uninstall: afterwards the magnet and .torrent keys matched an export taken before installing, byte for byte.
+
+**Problems found:**
+- The silent uninstall gave up when McAfee held the exe after dm had run. Restart Manager can't close McAfee ("permission denied"). The hooks used to undo dm's registrations before that check, which left a half-registered dm. The undo now runs after the check. An uninstall right after installing (exe never run) went through cleanly.
+- Opening a .torrent from Explorer brought up Windows 11's "choose an app" prompt. An installer can't make itself the default silently; the user picks dm once.
+- When Tauri hides the window, `document.hidden` stays false, so the UI keeps polling every 500 ms while dm sits in the tray. Small, but worth fixing.
+
+**Not done:**
+- Firefox untested (not installed here; release Firefox needs the extension signed through AMO).
+- The context-menu item untested.
+- Store listings for Chrome and Edge (they need the user's developer accounts); until then, "Load unpacked" from the installed `extension` folder.
+- Video and media sniffing on pages.
+- Code-signing the installer (SmartScreen will warn).
+- Safari, macOS and Linux hosts.
+
+## 17. Next step
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
 2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Two similar mirrors on the phone didn't add up, because the per-network connection budget is the limit (section 12). Next:
@@ -704,5 +759,5 @@ Not yet done: a run with tethering on (watched against the phone's counters), .t
    - re-measure on the phone with a larger file.
 3. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
 4. Know which networks are metered (Windows reports it per connection; Android too), and never send endgame duplicates or optional work over them.
-5. Desktop app (sections 13–14): the tray, per-network data caps (a cap on the phone tether is the obvious first use), and an installer.
-6. BitTorrent (section 15): a run with tethering on, watched against the phone's counters; file associations (with the user's OK); later, peers spread over several networks with uploads kept off mobile ones.
+5. Desktop app (sections 13–14, 16): per-network data caps (a cap on the phone tether is the obvious first use), the tray-polling fix, a signed installer, and the extension on the Chrome, Edge and Firefox stores.
+6. BitTorrent (section 15): a run with tethering on, watched against the phone's counters; later, peers spread over several networks with uploads kept off mobile ones.
