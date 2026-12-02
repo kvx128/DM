@@ -551,10 +551,47 @@ Data: ≈ 140 MB over Wi-Fi; no mobile data.
 
 Data: ≈ 140 MB over Wi-Fi; no mobile data. Total over Wi-Fi for mirrors so far ≈ 650 MB.
 
+### A slow mirror on the phone (2026-12-02)
+
+The case mirrors and rebalancing are for: a network fast enough that servers set the speed. Phone only (`-i "Ethernet 2"`), `alpine-standard-3.24.4-x86_64.iso` (353 MiB), dl-cdn plus `alpinelinux.c3sl.ufpr.br` (Brazil). A 2 MB check over the phone picked it: 2.9 Mbit/s on one connection and a 2.8 s first byte, against dl-cdn's 31 Mbit/s (Tsinghua 7.1, Aachen 4.4). Both copies matched the SHA-256.
+
+| Run | Time | Average | First byte | Split | Connections at the end |
+|---|---|---|---|---|---|
+| dl-cdn alone | 16.6 s | 178.1 Mbit/s | 119 ms | — | 4 |
+| dl-cdn + slow mirror (`-v`) | 18.9 s | 156.3 Mbit/s | 126 ms | dl-cdn 98% / Brazil 2% | 3 + 1 |
+
+- **Rebalancing did the right thing at once:** at 2.1 s the log showed dl-cdn 70 Mbit/s per connection against Brazil's 0.13, and a connection moved to dl-cdn. After that it stayed 3 + 1: Brazil was down to the one connection every server keeps.
+- **No duplicates, and the slow mirror didn't hold up the end** (no extra bytes; the step-aside rule kept it off the last chunks).
+- **But the slow mirror still cost speed.** Its one connection came out of the network's budget of 4, so dl-cdn ran on 3 (~154 Mbit/s) instead of 4 (~178), and Brazil added 2.7 Mbit/s back. The phone swings a lot, so one pair doesn't measure the size of the loss, but the cause is in the log. "Every server keeps one connection" is wrong when a server is this much slower: it should be parked (no connections, kept in reserve in case the others fail), or its last connection shouldn't count against the budget.
+
+Mobile data: ≈ 750 MB (two runs plus ~8 MB of mirror checks); total ≈ 3.55 GB.
+
+### Parking a far slower server
+
+A server down to its last connection on a network now gives that one up too (it is *parked*) when the fastest server there moves at least 8× (`PARK_RATIO`) as much per connection, judged on the same ~2 s window averages as moves. Its request in progress finishes; it takes no new work, and its connection goes to the fast server. 8× sits between what the network-limited Wi-Fi runs showed (servers at most ~5× apart per connection) and the slow mirror on the phone (15–500×).
+
+A parked server stays in reserve: if every other server on its network is dropped (fails, wrong file), it comes back at once with one connection and ramps up from there. `dm get -v` logs both (`Parked`, `Unparked`), and the summary marks a parked server.
+
+Tests: a mirror 20× slower per connection is parked on both networks and the primary ends with the whole budget; with the fast server failing after the mirror was parked, the mirror comes back and finishes the download. The rebalancing test also checks every logged parking against the speeds logged before it.
+
+**On the phone (2026-12-02),** the same pair as above (353 MiB, phone only, SHA-256 matched both times):
+
+| Run | Time | Average | First byte | Split | Connections at the end |
+|---|---|---|---|---|---|
+| dl-cdn alone | 14.0 s | 212.1 Mbit/s | 140 ms | — | 4 |
+| dl-cdn + slow mirror (`-v`) | 13.9 s | 213.5 Mbit/s | 97 ms | dl-cdn 352 MiB / Brazil 1 MiB | 4 + 0 (parked) |
+
+- 2.1 s: dl-cdn 72.3 Mbit/s per connection vs Brazil 0.1 → a connection moved (2 + 2 → 3 + 1).
+- 4.1 s: dl-cdn 69.5 vs Brazil 3.7 (19×) → Brazil parked; dl-cdn had all 4 connections from 6.6 s to the end.
+- Brazil delivered one 1 MiB chunk, and it wasn't needed again.
+- The slow mirror now costs nothing. Before parking, the same pair took 18.9 s against 16.6 s alone. The phone itself was faster today (14.0 s vs 16.6 s alone), so compare within a pair.
+
+Mobile data: ≈ 740 MB (two runs); total ≈ 4.3 GB.
+
 ## 13. Next step
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
-2. Mirrors: test where a server rather than the network is the limit (a slow or far-away mirror plus a fast one, on the phone's faster link; costs mobile data, so ask first), the case mirrors and rebalancing are for. `dm get -v` shows each decision. Then test where a server is the limit (a slow or rate-limited mirror plus a fast one), the case mirrors are for.
+2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Still to test: two servers of similar speed that are each slower than the network (e.g. two ~30 Mbit/s mirrors on the phone), where mirrors should add up. That is the case mirrors are for.
 3. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
 4. Know which networks are metered (Windows reports it per connection; Android too), and never send endgame duplicates or optional work over them.
 5. Then Milestone 3 (desktop app) or Milestone 4 (BitTorrent).

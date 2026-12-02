@@ -70,6 +70,16 @@ const PRIMARY_GRACE: Duration = Duration::from_secs(1);
 /// With mirrors and a network's connections all in use, one moves from its slowest
 /// server to its fastest when the fastest moves this much more per connection.
 const REBALANCE_RATIO: f64 = 1.3;
+/// ...and a server down to its last connection is parked (gets none) when the fastest
+/// moves this much more per connection. On Wi-Fi, where the network is the limit,
+/// servers measured at most ~5× apart; the slow mirror on the phone, 15–500×.
+const PARK_RATIO: f64 = 8.0;
+
+/// What `Shared::rebalance` did (source indices).
+enum Rebalanced {
+    Moved { from: usize, to: usize },
+    Parked { server: usize, to: usize },
+}
 const USER_AGENT: &str = concat!("dm/", env!("CARGO_PKG_VERSION"));
 
 pub type ProgressFn = Arc<dyn Fn(&Progress) + Send + Sync>;
@@ -83,6 +93,11 @@ pub enum Event {
     Speeds { network: String, servers: Vec<ServerSpeed> },
     /// With mirrors, a network's connection moved from a slower server to a faster one.
     ConnectionMoved { network: String, from: String, to: String },
+    /// With mirrors, a server far slower than the fastest on its network gave its last
+    /// connection to it; it's used again only if the network has no other server left.
+    Parked { network: String, server: String, to: String },
+    /// A parked server is back in use: its network had no other server left.
+    Unparked { network: String, server: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -198,6 +213,9 @@ pub struct LinkProgress {
     pub throttled: bool,
     /// Why the link was dropped from this download, if it was.
     pub disabled: Option<String>,
+    /// With mirrors: this server was far slower than another on the same network and
+    /// gave up its connections (it stays in reserve).
+    pub parked: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -356,6 +374,8 @@ struct LinkState {
     max_conns: usize,
     /// Stop adding connections for good (the last one added no speed).
     ramp_done: AtomicBool,
+    /// Gave up its connections to a much faster server on the same network (`cap` 0).
+    parked: AtomicBool,
     /// Don't add connections before this (set when the server pushed back).
     ramp_hold: Mutex<Option<Instant>>,
     /// Consecutive 429/503 replies; reset by any finished chunk.
@@ -402,6 +422,7 @@ impl LinkState {
             cap: AtomicUsize::new(cap),
             max_conns,
             ramp_done: AtomicBool::new(max_conns <= cap),
+            parked: AtomicBool::new(false),
             ramp_hold: Mutex::new(None),
             throttles: AtomicU32::new(0),
             was_throttled: AtomicBool::new(false),
@@ -631,14 +652,19 @@ impl Shared {
 
     /// With network `net`'s connections all in use, move one from its slowest server
     /// (per connection) to its fastest, if the fastest moves at least
-    /// `REBALANCE_RATIO` times as much per connection. Every server keeps at least one.
-    /// Returns the sources a connection moved from and to. Without this the budget went to whichever
-    /// server ramped first: on real Wi-Fi a slow mirror held half of it.
+    /// `REBALANCE_RATIO` times as much per connection. Without this the budget went to
+    /// whichever server ramped first: on real Wi-Fi a slow mirror held half of it.
+    ///
+    /// A server down to its last connection is parked instead (no connections at all)
+    /// if the fastest moves at least `PARK_RATIO` times as much per connection: on the
+    /// phone, a mirror ~15× slower kept one of four connections and cost the fast
+    /// server more than the mirror added. A parked server is used again only if its
+    /// network has no other server left (see `unpark`).
     ///
     /// `conn_rates[li]` is source `li`'s average speed per connection over the last
     /// window (0 = it moved nothing), not the smoothed speed: that swings several-fold
     /// within a second and made connections bounce between servers.
-    fn rebalance(&self, net: usize, conn_rates: &[f64]) -> Option<(usize, usize)> {
+    fn rebalance(&self, net: usize, conn_rates: &[f64]) -> Option<Rebalanced> {
         if self.net_has_room(net) {
             return None;
         }
@@ -651,19 +677,41 @@ impl Shared {
             .filter(|&li| self.links[li].net == net && !self.is_disabled(li) && conn_rates[li] > 0.0)
             .collect();
         let rate = |li: &usize| conn_rates[*li];
-        let fast = busy.iter().filter(|&&li| self.links[li].cap.load(Acquire) < self.links[li].max_conns);
-        let slow = busy.iter().filter(|&&li| self.links[li].cap.load(Acquire) > 1);
-        let (Some(&f), Some(&s)) = (fast.max_by(|a, b| rate(a).total_cmp(&rate(b))), slow.min_by(|a, b| rate(a).total_cmp(&rate(b))))
-        else {
-            return None;
+        let cap = |li: usize| self.links[li].cap.load(Acquire);
+        let slowest = |min_cap: usize, max_cap: usize| {
+            busy.iter().copied().filter(|&li| (min_cap..=max_cap).contains(&cap(li))).min_by(|a, b| rate(a).total_cmp(&rate(b)))
         };
-        if f == s || rate(&f) < rate(&s) * REBALANCE_RATIO {
-            return None;
+        let f = busy
+            .iter()
+            .copied()
+            .filter(|&li| cap(li) < self.links[li].max_conns)
+            .max_by(|a, b| rate(a).total_cmp(&rate(b)))?;
+        if let Some(s) = slowest(2, usize::MAX).filter(|&s| s != f && rate(&f) >= rate(&s) * REBALANCE_RATIO) {
+            // The slow server's extra worker finishes its current request, then stops.
+            self.links[s].cap.fetch_sub(1, AcqRel);
+            self.links[f].cap.fetch_add(1, AcqRel);
+            return Some(Rebalanced::Moved { from: s, to: f });
         }
-        // The slow server's extra worker finishes its current request, then stops.
-        self.links[s].cap.fetch_sub(1, AcqRel);
+        let s = slowest(1, 1).filter(|&s| s != f && rate(&f) >= rate(&s) * PARK_RATIO)?;
+        self.links[s].parked.store(true, Release);
+        self.links[s].cap.store(0, Release);
         self.links[f].cap.fetch_add(1, AcqRel);
-        Some((s, f))
+        Some(Rebalanced::Parked { server: s, to: f })
+    }
+
+    /// A network whose servers are all dropped or parked takes its parked servers back
+    /// (e.g. the fast server failed). Returns the sources unparked.
+    fn unpark(&self, net: usize) -> Vec<usize> {
+        let on_net: Vec<usize> =
+            (0..self.links.len()).filter(|&li| self.links[li].net == net && !self.is_disabled(li)).collect();
+        if on_net.iter().any(|&li| !self.links[li].parked.load(Acquire)) {
+            return Vec::new();
+        }
+        for &li in &on_net {
+            self.links[li].parked.store(false, Release);
+            self.links[li].cap.store(1, Release);
+        }
+        on_net
     }
 
     fn emit(&self, e: Event) {
@@ -1254,6 +1302,7 @@ impl Shared {
                     connections: l.cap.load(Relaxed),
                     throttled: l.was_throttled.load(Relaxed),
                     disabled: l.disabled.lock().unwrap().clone(),
+                    parked: l.parked.load(Relaxed),
                 })
                 .collect(),
         }
@@ -1360,7 +1409,7 @@ impl Ramp {
     /// servers share `connections_per_link`).
     fn step(&mut self, l: &LinkState, bytes: u64, smoothed: f64, now: Instant, opts: &Options, room: bool) {
         let cap = l.cap.load(Acquire);
-        if l.ramp_done.load(Relaxed) || cap >= l.max_conns || smoothed <= 0.0 {
+        if l.ramp_done.load(Relaxed) || l.parked.load(Acquire) || cap >= l.max_conns || smoothed <= 0.0 {
             return;
         }
         if !room {
@@ -1448,6 +1497,17 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> tokio::task::Joi
                 ramp[i].step(l, b, bps[i], t, &sh.opts, sh.net_has_room(l.net));
             }
             if sh.mirrored() {
+                // A network left with only parked servers (the fast one failed) takes them
+                // back at once, not at the next window.
+                let nets = sh.links.iter().map(|l| l.net).max().map_or(0, |m| m + 1);
+                for net in 0..nets {
+                    for li in sh.unpark(net) {
+                        sh.emit(Event::Unparked {
+                            network: sh.links[li].link.name.clone(),
+                            server: server_name(&sh.urls[sh.links[li].src]),
+                        });
+                    }
+                }
                 // Connections in use this tick: right after a move, the server that gave
                 // one up still has it finishing a request.
                 for (i, l) in sh.links.iter().enumerate() {
@@ -1479,9 +1539,15 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> tokio::task::Joi
                                 .collect();
                             sh.emit(Event::Speeds { network: network.clone(), servers });
                         }
-                        if let Some((from, to)) = sh.rebalance(net, &conn_rates) {
-                            let name = |li: usize| server_name(&sh.urls[sh.links[li].src]);
-                            sh.emit(Event::ConnectionMoved { network, from: name(from), to: name(to) });
+                        let name = |li: usize| server_name(&sh.urls[sh.links[li].src]);
+                        match sh.rebalance(net, &conn_rates) {
+                            Some(Rebalanced::Moved { from, to }) => {
+                                sh.emit(Event::ConnectionMoved { network, from: name(from), to: name(to) })
+                            }
+                            Some(Rebalanced::Parked { server, to }) => {
+                                sh.emit(Event::Parked { network, server: name(server), to: name(to) })
+                            }
+                            None => {}
                         }
                     }
                     // A fresh window, measured with the new split.
@@ -2060,6 +2126,7 @@ fn final_links(sh: &Shared, elapsed: Duration) -> Vec<LinkProgress> {
                 connections: l.cap.load(Relaxed),
                 throttled: l.was_throttled.load(Relaxed),
                 disabled: l.disabled.lock().unwrap().clone(),
+                parked: l.parked.load(Relaxed),
             }
         })
         .collect()

@@ -207,13 +207,14 @@ async fn get(a: GetArgs) -> Result<()> {
     let width = s.links.iter().map(|l| label(l).chars().count()).max().unwrap_or(0).max(24);
     for l in &s.links {
         println!(
-            "  {:<width$} {:>10}  {:>4.0}%  {:>12}  {} conn{}{}",
+            "  {:<width$} {:>10}  {:>4.0}%  {:>12}  {} conn{}{}{}",
             label(l),
             fmt_bytes(l.bytes),
             l.bytes as f64 * 100.0 / received as f64,
             fmt_bps(l.bps),
             l.connections,
             if l.throttled { "  (server rate-limited this network)" } else { "" },
+            if l.parked { "  (parked: far slower than another server on this network)" } else { "" },
             l.disabled.as_ref().map_or(String::new(), |r| format!("  (dropped: {r})"))
         );
     }
@@ -379,6 +380,10 @@ fn print_event(at: std::time::Duration, e: &Event) {
             format!("{network}: {}", each.join(", "))
         }
         Event::ConnectionMoved { network, from, to } => format!("{network}: moved a connection {from} → {to}"),
+        Event::Parked { network, server, to } => {
+            format!("{network}: parked {server} (far slower), its connection goes to {to}")
+        }
+        Event::Unparked { network, server } => format!("{network}: {server} back in use (no other server left)"),
     };
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "\r{:<110}", format!("[{:6.1}s] {what}", at.as_secs_f64()));
@@ -484,6 +489,7 @@ mod tests {
             connections: conns,
             throttled: false,
             disabled: dropped.then(|| "gone".to_string()),
+            parked: false,
         };
         let links = vec![
             entry("Wi-Fi", "a.example", 10e6, 2, 5, false),

@@ -856,6 +856,12 @@ async fn connections_move_to_the_faster_server() {
                     moves_away += 1;
                 }
             }
+            dm_core::Event::Parked { network, server, to } => {
+                let speeds = &last_speeds[network];
+                let of = |s: &str| speeds.iter().find(|x| x.server == s).unwrap().conn_bps;
+                assert!(of(to) >= of(server) * 8.0, "parking {server} not backed by {speeds:?}");
+            }
+            dm_core::Event::Unparked { .. } => {}
         }
     }
     assert!(!last_speeds.is_empty(), "each network's server speeds should be logged");
@@ -872,6 +878,66 @@ async fn connections_move_to_the_faster_server() {
         "the faster server should hold most connections: ahead in {ahead} of {} reports: {splits:?}",
         later.len()
     );
+}
+
+/// Collects the engine's events.
+fn event_log() -> (Arc<Mutex<Vec<dm_core::Event>>>, dm_core::EventFn) {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let l2 = log.clone();
+    (log, Arc::new(move |e: &dm_core::Event| l2.lock().unwrap().push(e.clone())))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn far_slower_mirror_is_parked() {
+    let body = data(8 * 1024 * 1024, 54);
+    let mut a = Srv::new(body.clone(), true);
+    let mut b = mirror(body.clone(), true);
+    // Per connection, the mirror moves a twentieth of what the primary does.
+    a.delay_all = Some(Duration::from_millis(4));
+    b.delay_all = Some(Duration::from_millis(80));
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (ua, ub) = (start(a).await, start(b.clone()).await);
+    let out = out_path("mirror-park");
+    let (log, events) = event_log();
+    let o = Options { connections_per_link: 3, events: Some(events), ..with_mirrors(&[&ub]) };
+
+    let s = dm_core::download(&ua, &out, &two_links(), o).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    let log = log.lock().unwrap().clone();
+    let parked: Vec<&String> =
+        log.iter().filter_map(|e| if let dm_core::Event::Parked { network, .. } = e { Some(network) } else { None }).collect();
+    assert_eq!(parked.len(), 2, "the slow mirror should be parked on both networks: {log:?}");
+    assert!(!log.iter().any(|e| matches!(e, dm_core::Event::Unparked { .. })), "{log:?}");
+    let slow = entries(&s, &ub);
+    assert!(slow.iter().all(|l| l.parked && l.connections == 0 && l.disabled.is_none()), "{slow:?}");
+    // The primary got the whole budget.
+    assert!(entries(&s, &ua).iter().all(|l| l.connections == 3), "{:?}", s.links);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parked_mirror_takes_over_when_the_fast_server_fails() {
+    let body = data(8 * 1024 * 1024, 55);
+    let mut a = Srv::new(body.clone(), true);
+    let mut b = mirror(body.clone(), true);
+    a.delay_all = Some(Duration::from_millis(4));
+    b.delay_all = Some(Duration::from_millis(80));
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    // The fast server dies once it has sent most of the file.
+    a.byte_budget.store(7 * 1024 * 1024, SeqCst);
+    let (ua, ub) = (start(a).await, start(b).await);
+    let out = out_path("mirror-unpark");
+    let (log, events) = event_log();
+    let o = Options { connections_per_link: 3, events: Some(events), ..with_mirrors(&[&ub]) };
+
+    let s = dm_core::download(&ua, &out, &two_links(), o).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    let log = log.lock().unwrap().clone();
+    let count = |f: fn(&dm_core::Event) -> bool| log.iter().filter(|e| f(e)).count();
+    assert!(count(|e| matches!(e, dm_core::Event::Parked { .. })) >= 1, "{log:?}");
+    assert!(count(|e| matches!(e, dm_core::Event::Unparked { .. })) >= 1, "the parked mirror must come back: {log:?}");
+    assert!(entries(&s, &ua).iter().all(|l| l.disabled.is_some()), "{:?}", s.links);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
