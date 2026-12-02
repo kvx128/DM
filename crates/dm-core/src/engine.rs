@@ -4,20 +4,27 @@
 //! 1. **Probe race:** every link requests the first needed chunk at once; the first
 //!    response wins and its body *is* that chunk, so the fastest link starts writing
 //!    immediately (low time-to-first-byte) and no probe round trip is wasted.
-//! 2. **Work stealing:** each link runs `connections_per_link` workers. A worker takes
-//!    the next pending chunk when it finishes one, so faster links do more work.
-//! 3. **Endgame:** when nothing is pending, an idle worker duplicates a chunk another
-//!    link is still slowly fetching; whichever copy finishes first wins.
-//! 4. **Safe stitching:** every later range request carries `If-Range`; a `200` reply
+//! 2. **Speed-sized requests:** each link runs up to `connections_per_link` workers. A
+//!    worker asks for a run of chunks worth about `SPAN_TIME` at its own measured speed
+//!    (less near the end, so every link finishes together), and sends its next request
+//!    just before the current one ends, so there is no idle round trip. Because no
+//!    request is much longer than that, work rarely has to be taken from a running
+//!    request, which would mean cutting its connection and wasting the bytes in flight.
+//! 3. **Slow links step aside:** near the end, a link that would finish a chunk later
+//!    than the faster links can clear all remaining work leaves it to them.
+//! 4. **Endgame:** an idle worker duplicates a chunk another link is fetching only if
+//!    it would clearly finish first (e.g. that link stalled), and asks only for the
+//!    part not yet received.
+//! 5. **Safe stitching:** every later range request carries `If-Range`; a `200` reply
 //!    means the file changed on the server, so the download restarts instead of mixing
 //!    versions.
-//! 5. **Resume:** finished chunks are recorded in a journal next to the part file.
+//! 6. **Resume:** finished chunks are recorded in a journal next to the part file.
 
 use crate::fileio::write_all_at;
 use crate::journal::{journal_path, part_path, Journal};
 use crate::links::Link;
 use bytes::{Bytes, BytesMut};
-use futures_util::future::{select_ok, BoxFuture, FutureExt};
+use futures_util::future::select_all;
 use reqwest::{header, Client, Response, StatusCode};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
@@ -32,8 +39,23 @@ use tokio::task::JoinSet;
 const WRITE_BUF: usize = 256 * 1024;
 /// Endgame only duplicates a chunk that has been in flight at least this long...
 const ENDGAME_MIN_AGE: Duration = Duration::from_millis(500);
-/// ...and whose current copy is estimated to need at least this much longer.
+/// ...whose current copy is estimated to need at least this much longer...
 const ENDGAME_MIN_ETA: Duration = Duration::from_secs(1);
+/// ...and only if the duplicate is expected to take at most this fraction of that.
+const ENDGAME_MAX_RATIO: f64 = 0.5;
+/// A chunk with no byte for this long counts as stalled; any link may duplicate it.
+const STALL: Duration = Duration::from_secs(2);
+/// Target length of one request, in time at the worker's own speed. Shorter means
+/// more requests; longer means more to undo if a network slows down.
+const SPAN_TIME: f64 = 2.0;
+/// On a network the server has rate-limited, use fewer, longer requests.
+const SPAN_TIME_THROTTLED: f64 = 8.0;
+/// Taking over part of another worker's request cuts its connection, so only do it
+/// when that request is this far behind (a network that slowed down or stalled).
+const STEAL_MIN_ETA: f64 = 3.0;
+/// A link steps aside near the end only if the others are at least this much faster
+/// per connection.
+const DECLINE_SPEED_RATIO: f64 = 2.0;
 /// Another connection is only added if the last one raised the link's speed this much.
 const RAMP_MIN_GAIN: f64 = 1.10;
 /// Consecutive "slow down" replies (429/503) before a link is given up on (≈ 3 min of
@@ -42,15 +64,45 @@ const MAX_THROTTLES: u32 = 10;
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// After the server pushes back, wait this long before trying another connection again.
 const RAMP_HOLD: Duration = Duration::from_secs(10);
+/// With mirrors, how long a mirror's first answer waits for the URL asked for to
+/// answer (that URL defines the file) before the mirror starts the download alone.
+const PRIMARY_GRACE: Duration = Duration::from_secs(1);
+/// With mirrors and a network's connections all in use, one moves from its slowest
+/// server to its fastest when the fastest moves this much more per connection.
+const REBALANCE_RATIO: f64 = 1.3;
 const USER_AGENT: &str = concat!("dm/", env!("CARGO_PKG_VERSION"));
 
 pub type ProgressFn = Arc<dyn Fn(&Progress) + Send + Sync>;
+pub type EventFn = Arc<dyn Fn(&Event) + Send + Sync>;
+
+/// Decisions the engine makes along the way, for logging (see [`Options::events`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// With mirrors, every rebalancing window (~2 s): each of a network's servers that
+    /// is still in use, with its average speed per connection over that window.
+    Speeds { network: String, servers: Vec<ServerSpeed> },
+    /// With mirrors, a network's connection moved from a slower server to a faster one.
+    ConnectionMoved { network: String, from: String, to: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerSpeed {
+    pub server: String,
+    /// Average speed per connection over the last window, bits/s (0 = moved nothing).
+    pub conn_bps: f64,
+    /// Connections it may use now.
+    pub connections: usize,
+}
 
 #[derive(Clone)]
 pub struct Options {
-    /// Size of each byte range requested from the server.
+    /// Unit of work: the file is tracked, shared out and resumed in chunks of this size.
+    /// A request covers as many chunks as its connection moves in ~2 s. Whoever holds
+    /// the last chunk decides when the download ends, so it should take even a slow
+    /// connection well under a second (1 MiB ≈ 0.85 s at 10 Mbit/s).
     pub chunk_size: u64,
-    /// Parallel connections opened on each link.
+    /// Parallel connections opened on each link. With mirrors, a link's servers share
+    /// them (each still gets at least one).
     pub connections_per_link: usize,
     /// Consecutive transient failures before a link is dropped for this download.
     pub max_retries: u32,
@@ -67,12 +119,28 @@ pub struct Options {
     /// (up to `connections_per_link`) while it still raises the link's speed and the
     /// server hasn't asked us to slow down.
     pub ramp_interval: Duration,
+    /// How the decision to add a connection is made (see [`RampMode`]).
+    pub ramp_mode: RampMode,
+    /// Speeds remembered from earlier downloads, matched to links by name. A hinted
+    /// link starts with its remembered connection count and speed, so work is split
+    /// sensibly from the first request instead of after the first measurements.
+    /// Measurements replace the hint within a second or two. Empty = off.
+    pub link_hints: Vec<LinkHint>,
+    /// Other URLs serving the same file. Every network then downloads from every
+    /// server at once, each (network, server) pair scheduled like a network of its own,
+    /// which helps when a server rather than the network is the limit. Each server keeps
+    /// its own version tag (ETag), since servers rarely agree on them; a server whose
+    /// file has a different size, isn't found, or ignores ranges is dropped. Only the
+    /// size is compared across servers: set `expected_sha256` to be sure of the bytes.
+    pub mirrors: Vec<String>,
+    /// Called with each [`Event`], for logging.
+    pub events: Option<EventFn>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
-            chunk_size: 4 * 1024 * 1024,
+            chunk_size: 1024 * 1024,
             connections_per_link: 4,
             max_retries: 5,
             retry_delay: Duration::from_millis(500),
@@ -81,13 +149,45 @@ impl Default for Options {
             progress: None,
             progress_interval: Duration::from_millis(500),
             ramp_interval: Duration::from_secs(1),
+            ramp_mode: RampMode::Quick,
+            link_hints: Vec::new(),
+            mirrors: Vec::new(),
+            events: None,
         }
     }
+}
+
+/// When to stop adding connections to a link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RampMode {
+    /// Every `ramp_interval`, compare the smoothed speed with the speed at the last
+    /// added connection; stop at the first step that gained less than 10%. Fast, but
+    /// on a network whose speed jumps around it can stop too early by chance.
+    #[default]
+    Quick,
+    /// Compare average speeds over windows of 2 × `ramp_interval`, and stop only after
+    /// two windows in a row without a 10% gain. Slower to settle, steadier on
+    /// fluctuating networks such as mobile data.
+    Steady,
+}
+
+/// A link's speed remembered from an earlier download.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkHint {
+    /// Link name, as in [`Link::name`].
+    pub name: String,
+    /// Link speed in bits per second.
+    pub bps: f64,
+    /// Connections the link settled on.
+    pub connections: usize,
 }
 
 #[derive(Debug, Clone)]
 pub struct LinkProgress {
     pub name: String,
+    /// The server this entry downloads from (host, plus port if one was given), when
+    /// mirrors are used: then each network has one entry per server.
+    pub server: Option<String>,
     /// Bytes received on this link (includes endgame duplicates).
     pub bytes: u64,
     /// Smoothed current speed, bits per second.
@@ -214,7 +314,9 @@ fn build_client(link: &Link, conns: usize) -> Result<Client, Error> {
         .http1_only()
         .no_proxy()
         .tcp_nodelay(true)
-        .pool_max_idle_per_host(conns)
+        // Each worker briefly has two requests open (the next is sent before the
+        // current one ends), so keep both connections alive for reuse.
+        .pool_max_idle_per_host(conns * 2)
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
         .user_agent(USER_AGENT)
@@ -237,8 +339,14 @@ fn err_chain(e: &dyn std::error::Error) -> String {
 // Shared download state
 // ---------------------------------------------------------------------------
 
+/// One source of data: a network, downloading from one server (`src` indexes
+/// `Shared::urls`). Without mirrors there is one per network.
 struct LinkState {
     link: Link,
+    src: usize,
+    /// Index of the network (into the `links` given to `download`): its sources share
+    /// `connections_per_link`.
+    net: usize,
     client: Client,
     bytes: AtomicU64,
     failures: AtomicU32,
@@ -255,29 +363,71 @@ struct LinkState {
     was_throttled: AtomicBool,
     /// Smoothed link speed in bits/s (f64 bits), updated by the reporter.
     rate_bits: AtomicU64,
+    /// Smoothed time from sending a request to its response headers, in µs (0 = not
+    /// measured yet). Decides how early the next request is sent.
+    hdr_us: AtomicU64,
+    /// Responses currently streaming on this link. While none is, the measured speed is
+    /// kept rather than decayed: an idle link isn't a slow one.
+    streaming: AtomicUsize,
+}
+
+/// Counts a streaming response on its link for as long as it lives.
+struct Streaming<'a>(&'a LinkState);
+
+impl<'a> Streaming<'a> {
+    fn new(l: &'a LinkState) -> Self {
+        l.streaming.fetch_add(1, Relaxed);
+        Self(l)
+    }
+}
+
+impl Drop for Streaming<'_> {
+    fn drop(&mut self) {
+        self.0.streaming.fetch_sub(1, Relaxed);
+    }
 }
 
 impl LinkState {
-    fn new(link: &Link, max_conns: usize) -> Result<Self, Error> {
+    fn new(link: &Link, max_conns: usize, hint: Option<&LinkHint>) -> Result<Self, Error> {
+        let cap = hint.map_or(1, |h| h.connections.clamp(1, max_conns));
+        let bps = hint.map_or(0.0, |h| h.bps.max(0.0));
         Ok(Self {
             link: link.clone(),
+            src: 0,
+            net: 0,
             client: build_client(link, max_conns)?,
             bytes: AtomicU64::new(0),
             failures: AtomicU32::new(0),
             disabled: Mutex::new(None),
-            cap: AtomicUsize::new(1),
+            cap: AtomicUsize::new(cap),
             max_conns,
-            ramp_done: AtomicBool::new(max_conns <= 1),
+            ramp_done: AtomicBool::new(max_conns <= cap),
             ramp_hold: Mutex::new(None),
             throttles: AtomicU32::new(0),
             was_throttled: AtomicBool::new(false),
-            rate_bits: AtomicU64::new(0f64.to_bits()),
+            rate_bits: AtomicU64::new(bps.to_bits()),
+            hdr_us: AtomicU64::new(0),
+            streaming: AtomicUsize::new(0),
         })
+    }
+
+    /// Smoothed link speed (bits/s); 0 until something was measured or hinted.
+    fn rate(&self) -> f64 {
+        f64::from_bits(self.rate_bits.load(Relaxed))
     }
 
     /// Measured speed per connection (bits/s); 0 until something was measured.
     fn conn_rate(&self) -> f64 {
-        f64::from_bits(self.rate_bits.load(Relaxed)) / self.cap.load(Relaxed).max(1) as f64
+        self.rate() / self.cap.load(Relaxed).max(1) as f64
+    }
+
+    fn header_latency(&self) -> Duration {
+        Duration::from_micros(self.hdr_us.load(Relaxed))
+    }
+
+    fn record_header_latency(&self, d: Duration) {
+        let s = d.as_micros().min(u64::MAX as u128) as u64;
+        let _ = self.hdr_us.try_update(Relaxed, Relaxed, |old| Some(if old == 0 { s } else { (old * 3 + s) / 4 }));
     }
 
     /// Drop one connection (never below one) and pause growing for `RAMP_HOLD`. A
@@ -307,10 +457,74 @@ enum Slot {
     Pending,
     /// Being fetched by `copies` workers; `owner` is the link of the first copy.
     Active { copies: u8, owner: usize, since: Instant },
-    /// Covered by worker `wid`'s in-flight range request, not reached yet. Another
-    /// worker may steal it; `wid` then stops its request when it gets there.
+    /// Covered by worker `wid`'s range request (sent, or about to be), not reached yet.
+    /// Another worker may steal it; `wid` then stops its request when it gets there.
     Reserved { wid: usize },
     Done,
+}
+
+/// One range request: chunks `first..=last`, starting at byte `from` (the start of
+/// `first`, except for an endgame duplicate, which asks only for the missing tail).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Job {
+    first: usize,
+    last: usize,
+    from: u64,
+    /// Endgame duplicate: `first` is already Active (its copy count includes this one).
+    dup: bool,
+    /// Sent without `If-Range` (a first request, before the file's version was known):
+    /// check its validator against the download's.
+    verify: bool,
+}
+
+impl Job {
+    fn new(first: usize, last: usize, from: u64) -> Self {
+        Self { first, last, from, dup: false, verify: false }
+    }
+}
+
+/// The next request of a worker, sent while the current one is still streaming (or
+/// the link's first request, still on its way when the download started).
+struct Ahead {
+    next: Option<(Job, InFlight)>,
+    /// `next` was sent while this worker's previous request was still open.
+    overlapped: bool,
+    /// Don't ask for more work before this (the last attempt found none).
+    next_try: Instant,
+}
+
+/// Requests that are cancelled unless taken out before this drops.
+struct Cancel(Vec<(usize, InFlight)>);
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        for (_, h) in &self.0 {
+            h.abort();
+        }
+    }
+}
+
+impl Ahead {
+    fn new(first: Option<(Job, InFlight)>) -> Self {
+        Self { next: first, overlapped: false, next_try: Instant::now() }
+    }
+
+    /// Cancel a request sent ahead and hand its chunks back.
+    fn cancel(&mut self, sh: &Shared, wid: usize) {
+        if let Some((job, h)) = self.next.take() {
+            h.abort();
+            sh.unreserve_range(wid, job.first, job.last);
+        }
+    }
+}
+
+impl Drop for Ahead {
+    /// A worker aborted at the end of the download mustn't leave its request running.
+    fn drop(&mut self) {
+        if let Some((_, h)) = &self.next {
+            h.abort();
+        }
+    }
 }
 
 enum ChunkErr {
@@ -322,14 +536,21 @@ enum ChunkErr {
     Transient(String),
     /// Server asked us to slow down (429/503) — use fewer connections and back off.
     Throttled(u16, Option<Duration>),
+    /// With mirrors: this server doesn't have the file being downloaded (different
+    /// size or version, not found, no ranges) — drop the server on every network.
+    Differs(String),
     Io(std::io::Error),
 }
 
 struct Shared {
-    url: String,
+    /// The servers: the URL asked for, then its mirrors.
+    urls: Vec<String>,
     total: Option<u64>,
     chunk_size: u64,
-    validator: Option<String>,
+    /// Per server: its version tag (strong ETag or Last-Modified), learned from its
+    /// first answer (or the journal). Servers rarely agree on these, so each request
+    /// carries its own server's in `If-Range`.
+    validators: Vec<Mutex<Option<String>>>,
     ranged: bool,
     file: Arc<File>,
     links: Vec<LinkState>,
@@ -337,6 +558,9 @@ struct Shared {
     done_flags: Vec<AtomicBool>,
     /// Bytes received so far for the furthest-along copy of each chunk.
     chunk_progress: Vec<AtomicU64>,
+    /// Bytes received so far (written or still buffered) for the furthest-along copy of
+    /// each chunk: the owner's pace, for endgame and end-of-download estimates.
+    chunk_recv: Vec<AtomicU64>,
     remaining: AtomicUsize,
     done_bytes: AtomicU64,
     dirty: AtomicBool,
@@ -345,6 +569,15 @@ struct Shared {
     opts: Options,
     /// Workers per link; worker `wid` belongs to link `wid / conns`.
     conns: usize,
+    /// Only one worker can ever run (one link, one connection): no one to share work
+    /// with, so requests needn't be kept short.
+    single: bool,
+    /// Signalled when the last chunk is done or the download failed, so the download
+    /// can end without waiting for workers stuck on a stalled connection.
+    finished: tokio::sync::Notify,
+    /// Per worker: the request it is waiting on response headers for (sent at, first
+    /// and last chunk). A request silent for too long has its chunks taken over.
+    asked: Mutex<Vec<Option<(Instant, usize, usize)>>>,
 }
 
 /// Runs of consecutive chunks reserved by one worker other than `me`: (first, last, wid).
@@ -386,86 +619,281 @@ impl Shared {
         self.links[li].disabled.lock().unwrap().is_some()
     }
 
-    /// Next span of chunks `(first, last)` for worker `wid` on link `li`, fetched with a
-    /// single range request so there is no idle round trip between chunks:
-    /// 1. a run of pending chunks, a fair share of what is left;
-    /// 2. otherwise a speed-proportional share of the run that will finish last;
-    /// 3. otherwise (endgame) a duplicate of a chunk another link is fetching too slowly.
-    fn take(&self, li: usize, wid: usize) -> Option<(usize, usize)> {
+    /// Whether network `net` may open another connection: its sources still in use
+    /// (one per server) share `connections_per_link` between them.
+    fn net_has_room(&self, net: usize) -> bool {
+        let used: usize = (0..self.links.len())
+            .filter(|&li| self.links[li].net == net && !self.is_disabled(li))
+            .map(|li| self.links[li].cap.load(Acquire))
+            .sum();
+        used < self.opts.connections_per_link.max(1)
+    }
+
+    /// With network `net`'s connections all in use, move one from its slowest server
+    /// (per connection) to its fastest, if the fastest moves at least
+    /// `REBALANCE_RATIO` times as much per connection. Every server keeps at least one.
+    /// Returns the sources a connection moved from and to. Without this the budget went to whichever
+    /// server ramped first: on real Wi-Fi a slow mirror held half of it.
+    ///
+    /// `conn_rates[li]` is source `li`'s average speed per connection over the last
+    /// window (0 = it moved nothing), not the smoothed speed: that swings several-fold
+    /// within a second and made connections bounce between servers.
+    fn rebalance(&self, net: usize, conn_rates: &[f64]) -> Option<(usize, usize)> {
+        if self.net_has_room(net) {
+            return None;
+        }
+        // Only while work is still waiting to be handed out: near the end a server that
+        // ran out of work looks slow, and a move then achieves nothing.
+        if !self.slots.lock().unwrap().contains(&Slot::Pending) {
+            return None;
+        }
+        let busy: Vec<usize> = (0..self.links.len())
+            .filter(|&li| self.links[li].net == net && !self.is_disabled(li) && conn_rates[li] > 0.0)
+            .collect();
+        let rate = |li: &usize| conn_rates[*li];
+        let fast = busy.iter().filter(|&&li| self.links[li].cap.load(Acquire) < self.links[li].max_conns);
+        let slow = busy.iter().filter(|&&li| self.links[li].cap.load(Acquire) > 1);
+        let (Some(&f), Some(&s)) = (fast.max_by(|a, b| rate(a).total_cmp(&rate(b))), slow.min_by(|a, b| rate(a).total_cmp(&rate(b))))
+        else {
+            return None;
+        };
+        if f == s || rate(&f) < rate(&s) * REBALANCE_RATIO {
+            return None;
+        }
+        // The slow server's extra worker finishes its current request, then stops.
+        self.links[s].cap.fetch_sub(1, AcqRel);
+        self.links[f].cap.fetch_add(1, AcqRel);
+        Some((s, f))
+    }
+
+    fn emit(&self, e: Event) {
+        if let Some(cb) = &self.opts.events {
+            cb(&e);
+        }
+    }
+
+    fn mirrored(&self) -> bool {
+        self.urls.len() > 1
+    }
+
+    fn validator(&self, src: usize) -> Option<String> {
+        self.validators[src].lock().unwrap().clone()
+    }
+
+    /// Server `src` doesn't serve the file this download is made of. Without mirrors
+    /// (or for the URL asked for, once its version is known) the file changed: restart.
+    /// A mirror is just dropped.
+    fn differs(&self, src: usize, why: String) -> ChunkErr {
+        if !self.mirrored() || (src == 0 && self.validator(0).is_some()) {
+            ChunkErr::Changed
+        } else {
+            ChunkErr::Differs(why)
+        }
+    }
+
+    /// Stop using server `src` on every network.
+    fn drop_source(&self, src: usize, why: &str) {
+        for li in (0..self.links.len()).filter(|&li| self.links[li].src == src) {
+            self.disable(li, format!("{}: {why}", server_name(&self.urls[src])));
+        }
+    }
+
+    /// The server name shown next to a network's name, when mirrors are used.
+    fn server_label(&self, li: usize) -> Option<String> {
+        self.mirrored().then(|| server_name(&self.urls[self.links[li].src]))
+    }
+
+    /// Next request for worker `wid` on link `li`, whose connection currently moves
+    /// `my` bits/s (0 = not measured yet):
+    /// 1. a run of pending chunks sized to the worker's speed (see `span_chunks`),
+    ///    unless faster links will clear all remaining work first (`steps_aside`);
+    /// 2. only when `idle`: a speed-proportional share of a request that has fallen
+    ///    far behind (this cuts that request's connection, so it's a last resort);
+    /// 3. only when `idle`: an endgame duplicate of a chunk whose copy would clearly
+    ///    finish later than ours.
+    fn take(&self, li: usize, wid: usize, my: f64, idle: bool) -> Option<Job> {
         let mut slots = self.slots.lock().unwrap();
         let now = Instant::now();
-        let claim = |slots: &mut Vec<Slot>, first: usize, last: usize| {
-            slots[first] = Slot::Active { copies: 1, owner: li, since: now };
-            for s in &mut slots[first + 1..=last] {
-                *s = Slot::Reserved { wid };
-            }
-            Some((first, last))
-        };
+        let cs = self.chunk_size;
 
         let pending = slots.iter().filter(|s| **s == Slot::Pending).count();
         if pending > 0 {
-            let workers: usize = self.links.iter().map(|l| l.cap.load(Relaxed)).sum::<usize>().max(1);
-            let share = pending.div_ceil(workers).max(1);
+            if self.steps_aside(li, my, &slots, pending) {
+                return None;
+            }
+            let n = self.span_chunks(li, my, pending);
             let first = slots.iter().position(|s| *s == Slot::Pending)?;
             let mut last = first;
-            while last + 1 < slots.len() && last + 1 - first < share && slots[last + 1] == Slot::Pending {
+            while last + 1 < slots.len() && last + 1 - first < n && slots[last + 1] == Slot::Pending {
                 last += 1;
             }
-            return claim(&mut slots, first, last);
+            for s in &mut slots[first..=last] {
+                *s = Slot::Reserved { wid };
+            }
+            return Some(Job::new(first, last, first as u64 * cs));
         }
-        // Take over the end of the run that will finish last, sized so both sides finish
-        // together: a share t/(t+v) of it, where t and v are the per-connection speeds of
-        // this link and the run's owner. A slow network therefore takes only a little from
-        // a fast one (taking half used to leave the fast one idle while the slow one
-        // crawled). With no speed measured yet for this link, take a single chunk.
-        let me = self.links[li].conn_rate();
-        let mut best: Option<(usize, usize, f64, f64)> = None; // (first, last, owner rate, eta)
-        for (s, e, owner) in foreign_runs(&slots, wid) {
-            let v = self.links[owner / self.conns].conn_rate();
-            let bytes = (e - s + 1) as f64 * self.chunk_size as f64;
-            let eta = if v > 0.0 { bytes * 8.0 / v } else { f64::INFINITY };
-            if best.is_none_or(|b| eta > b.3) {
-                best = Some((s, e, v, eta));
+        if !idle {
+            return None;
+        }
+
+        // Take over the chunks of a request that got no response at all for a while (a
+        // network that accepted it, then went silent). Its chunks are only Reserved,
+        // so the endgame below would never duplicate them.
+        {
+            let asked = self.asked.lock().unwrap();
+            for (owner, a) in asked.iter().enumerate() {
+                let Some((sent, f, l)) = *a else { continue };
+                let patience = STALL.max(self.links[owner / self.conns].header_latency() * 3);
+                if owner == wid || now.duration_since(sent) < patience {
+                    continue;
+                }
+                let Some(first) = (f..=l.min(slots.len() - 1)).find(|&i| slots[i] == Slot::Reserved { wid: owner })
+                else {
+                    continue;
+                };
+                let mut last = first;
+                while last < l && slots.get(last + 1) == Some(&Slot::Reserved { wid: owner }) {
+                    last += 1;
+                }
+                for s in &mut slots[first..=last] {
+                    *s = Slot::Reserved { wid };
+                }
+                return Some(Job::new(first, last, first as u64 * cs));
             }
         }
-        if let Some((s, e, v, _)) = best {
-            let len = e - s + 1;
-            let n = match (me > 0.0, v > 0.0) {
-                (true, true) => (len as f64 * me / (me + v)).floor() as usize,
-                (true, false) => len.div_ceil(2),
-                (false, _) => 1,
-            };
-            if n >= 1 {
-                return claim(&mut slots, e + 1 - n.min(len), e);
+
+        // Take over the end of a request that has fallen far behind, sized so both
+        // finish together: a share t/(t+v) of it (t, v = per-connection speeds of this
+        // worker and the owner).
+        if my > 0.0 {
+            let mut best: Option<(usize, usize, f64, f64)> = None; // (first, last, owner rate, eta)
+            for (s, e, owner) in foreign_runs(&slots, wid) {
+                let v = self.links[owner / self.conns].conn_rate();
+                if v <= 0.0 {
+                    continue;
+                }
+                let eta = (e - s + 1) as f64 * cs as f64 * 8.0 / v;
+                if eta >= STEAL_MIN_ETA && best.is_none_or(|b| eta > b.3) {
+                    best = Some((s, e, v, eta));
+                }
+            }
+            if let Some((s, e, v, _)) = best {
+                let len = e - s + 1;
+                let n = ((len as f64 * my / (my + v)).floor() as usize).min(len);
+                if n >= 1 {
+                    let first = e + 1 - n;
+                    for s in &mut slots[first..=e] {
+                        *s = Slot::Reserved { wid };
+                    }
+                    return Some(Job::new(first, e, first as u64 * cs));
+                }
             }
         }
+
         if self.links.len() < 2 {
             return None;
         }
-        // Duplicate the chunk whose current copy is expected to finish last, but only
-        // if that is far enough away to be worth the duplicate bytes.
-        let mut best: Option<(usize, f64)> = None;
+        // Duplicate the chunk whose copy is expected to finish last, but only if this
+        // worker would get its missing part in at most half that time; and ask only for
+        // the part not received yet. Duplicates used to be whole chunks fetched even by
+        // networks slower than the one they were helping.
+        let rtt = self.links[li].header_latency().as_secs_f64();
+        let mut best: Option<(usize, f64, u64)> = None; // (chunk, owner eta, bytes got)
         for (i, slot) in slots.iter().enumerate() {
-            if let Slot::Active { copies: 1, owner, since } = *slot
-                && owner != li
-            {
-                let age = now.duration_since(since).as_secs_f64();
-                if age < ENDGAME_MIN_AGE.as_secs_f64() {
-                    continue;
-                }
-                let got = self.chunk_progress[i].load(Relaxed) as f64;
-                let left = self.chunk_len(i) as f64 - got;
-                let eta = if got == 0.0 { f64::INFINITY } else { left / (got / age) };
-                if eta >= ENDGAME_MIN_ETA.as_secs_f64() && best.is_none_or(|(_, b)| eta > b) {
-                    best = Some((i, eta));
-                }
+            let Slot::Active { copies: 1, owner, since } = *slot else { continue };
+            if owner == li {
+                continue;
+            }
+            let age = now.duration_since(since).as_secs_f64();
+            if age < ENDGAME_MIN_AGE.as_secs_f64() {
+                continue;
+            }
+            // The owner's pace from what it has received; the duplicate starts after what
+            // is already written to disk.
+            let recv = self.chunk_recv[i].load(Relaxed);
+            let eta = if recv == 0 {
+                f64::INFINITY
+            } else {
+                self.chunk_len(i).saturating_sub(recv) as f64 / (recv as f64 / age)
+            };
+            if eta < ENDGAME_MIN_ETA.as_secs_f64() {
+                continue;
+            }
+            let written = self.chunk_progress[i].load(Relaxed);
+            let left = (self.chunk_len(i) - written) as f64;
+            let worth = if my > 0.0 {
+                rtt + left * 8.0 / my <= eta * ENDGAME_MAX_RATIO
+            } else {
+                // Our speed is unknown: only rescue a chunk that has stalled outright.
+                recv == 0 && age >= STALL.as_secs_f64()
+            };
+            if worth && best.is_none_or(|(_, b, _)| eta > b) {
+                best = Some((i, eta, written));
             }
         }
-        let (i, _) = best?;
+        let (i, _, written) = best?;
         if let Slot::Active { owner, since, .. } = slots[i] {
             slots[i] = Slot::Active { copies: 2, owner, since };
         }
-        Some((i, i))
+        Some(Job { dup: true, ..Job::new(i, i, self.chunk_range(i).0 + written) })
+    }
+
+    /// How many chunks one request should cover: about `SPAN_TIME` at this worker's
+    /// speed, but no more than its speed-proportional share of what is pending, so all
+    /// links run out of work at about the same time. Links whose speed isn't known yet
+    /// get no share reserved: they may never deliver, and `SPAN_TIME` already leaves
+    /// work for them to take. With no speed measured yet, one chunk.
+    fn span_chunks(&self, li: usize, my: f64, pending: usize) -> usize {
+        if self.single {
+            return pending;
+        }
+        if my <= 0.0 {
+            return 1;
+        }
+        let throttled = self.links[li].was_throttled.load(Relaxed);
+        let t = if throttled { SPAN_TIME_THROTTLED } else { SPAN_TIME };
+        let by_time = my * t / 8.0 / self.chunk_size as f64;
+        let all: f64 = (0..self.links.len())
+            .filter(|&i| !self.is_disabled(i))
+            .map(|i| {
+                let l = &self.links[i];
+                l.cap.load(Relaxed) as f64 * l.conn_rate()
+            })
+            .sum();
+        let fair = pending as f64 * my / all.max(my);
+        (by_time.min(fair).floor() as usize).clamp(1, pending)
+    }
+
+    /// Near the end, a connection much slower than other links' connections leaves the
+    /// pending chunks to them when they will finish *all* remaining work before this
+    /// one could finish a single chunk. Only links at least `DECLINE_SPEED_RATIO`
+    /// times slower per connection step aside, so the fastest link never does and
+    /// equal links never wait for each other.
+    fn steps_aside(&self, li: usize, my: f64, slots: &[Slot], pending: usize) -> bool {
+        if my <= 0.0 || self.single {
+            return false;
+        }
+        let faster: f64 = (0..self.links.len())
+            .filter(|&i| i != li && !self.is_disabled(i))
+            .map(|i| &self.links[i])
+            .filter(|l| l.conn_rate() >= my * DECLINE_SPEED_RATIO)
+            .map(|l| l.rate())
+            .sum();
+        if faster <= 0.0 {
+            return false;
+        }
+        let in_flight: u64 = slots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| match s {
+                Slot::Active { .. } => self.chunk_len(i).saturating_sub(self.chunk_recv[i].load(Relaxed)),
+                Slot::Reserved { .. } => self.chunk_len(i),
+                _ => 0,
+            })
+            .sum();
+        let left = pending as u64 * self.chunk_size + in_flight;
+        let mine = self.chunk_size as f64 * 8.0 / my;
+        left as f64 * 8.0 / faster < mine
     }
 
     /// Move worker `wid` on to chunk `next` of its span, if it still owns it.
@@ -479,9 +907,11 @@ impl Shared {
         }
     }
 
-    /// Return chunks `wid` reserved but never reached to the pending pool.
-    fn unreserve(&self, wid: usize) {
-        for s in self.slots.lock().unwrap().iter_mut() {
+    /// Return chunks `first..=last` that `wid` reserved but never reached to the
+    /// pending pool.
+    fn unreserve_range(&self, wid: usize, first: usize, last: usize) {
+        let mut slots = self.slots.lock().unwrap();
+        for s in slots.iter_mut().take(last + 1).skip(first) {
             if *s == (Slot::Reserved { wid }) {
                 *s = Slot::Pending;
             }
@@ -494,7 +924,9 @@ impl Shared {
             Slot::Active { .. } if success => {
                 slots[idx] = Slot::Done;
                 self.done_flags[idx].store(true, Release);
-                self.remaining.fetch_sub(1, AcqRel);
+                if self.remaining.fetch_sub(1, AcqRel) == 1 {
+                    self.finished.notify_one();
+                }
                 self.done_bytes.fetch_add(self.chunk_len(idx), Relaxed);
                 self.dirty.store(true, Relaxed);
             }
@@ -504,6 +936,7 @@ impl Shared {
             Slot::Active { .. } => {
                 slots[idx] = Slot::Pending;
                 self.chunk_progress[idx].store(0, Relaxed);
+                self.chunk_recv[idx].store(0, Relaxed);
             }
             Slot::Pending | Slot::Reserved { .. } | Slot::Done => {}
         }
@@ -515,6 +948,7 @@ impl Shared {
             *f = Some(e);
         }
         self.stop.store(true, Release);
+        self.finished.notify_one();
     }
 
     fn disable(&self, li: usize, reason: String) {
@@ -544,6 +978,7 @@ impl Shared {
             ChunkErr::Rejected(code) => {
                 self.disable(li, format!("server refused this network (HTTP {code})"));
             }
+            ChunkErr::Differs(why) => self.drop_source(self.links[li].src, &why),
             ChunkErr::Transient(msg) => {
                 let link = &self.links[li];
                 // Fewer connections first; give the link up only if failures continue.
@@ -587,37 +1022,94 @@ impl Shared {
             .map_err(ChunkErr::Io)
     }
 
-    async fn fetch(&self, li: usize, wid: usize, span: (usize, usize), cur: &mut usize) -> Result<(), ChunkErr> {
-        let (start, end) = (self.chunk_range(span.0).0, self.chunk_range(span.1).1);
-        let mut req = self.links[li]
-            .client
-            .get(&self.url)
-            .header(header::RANGE, format!("bytes={start}-{end}"))
-            .header(header::ACCEPT_ENCODING, "identity");
-        if let Some(v) = &self.validator {
-            req = req.header(header::IF_RANGE, v);
+    /// Note that worker `wid` is waiting for headers for `job` (None = not waiting).
+    fn set_asked(&self, wid: usize, job: Option<Job>) {
+        if let Some(a) = self.asked.lock().unwrap().get_mut(wid) {
+            *a = job.map(|j| (Instant::now(), j.first, j.last));
         }
-        let resp = req.send().await.map_err(|e| ChunkErr::Transient(err_chain(&e)))?;
-        self.consume(li, wid, span, resp, cur).await
     }
 
-    /// Stream a range response covering chunks `span.0..=span.1` into the file, marking
-    /// each chunk done as its last byte lands. Returns early (Ok) when the next chunk was
-    /// stolen or the current one was finished by an endgame duplicate. `cur` is left on
-    /// the chunk being worked on, for the caller to release if it is unfinished.
+    /// Send worker `wid`'s range request for `job` and wait for its response headers.
+    async fn send(&self, li: usize, wid: usize, job: Job) -> Result<Response, ChunkErr> {
+        self.set_asked(wid, Some(job));
+        let r = self.send_inner(li, job).await;
+        self.set_asked(wid, None);
+        r
+    }
+
+    async fn send_inner(&self, li: usize, job: Job) -> Result<Response, ChunkErr> {
+        let (start, end) = (job.from, self.chunk_range(job.last).1);
+        let link = &self.links[li];
+        let mut req = link
+            .client
+            .get(&self.urls[link.src])
+            .header(header::RANGE, format!("bytes={start}-{end}"))
+            .header(header::ACCEPT_ENCODING, "identity");
+        if let Some(v) = self.validator(link.src) {
+            req = req.header(header::IF_RANGE, v);
+        }
+        let t = Instant::now();
+        let resp = req.send().await.map_err(|e| ChunkErr::Transient(err_chain(&e)))?;
+        link.record_header_latency(t.elapsed());
+        Ok(resp)
+    }
+
+    /// While streaming, send this worker's next request once the current one is about
+    /// to run out: when the bytes left would take about as long as getting response
+    /// headers, so the next body starts arriving as this one ends.
+    fn send_ahead(self: &Arc<Self>, li: usize, wid: usize, k: usize, rate: f64, left: u64, ahead: &mut Ahead) {
+        let link = &self.links[li];
+        let now = Instant::now();
+        if ahead.next.is_some()
+            || now < ahead.next_try
+            || self.single
+            || rate <= 0.0
+            || k >= link.cap.load(Relaxed)
+            // A server that limits requests would refuse the extra one.
+            || link.was_throttled.load(Relaxed)
+        {
+            return;
+        }
+        let lead = (link.header_latency().as_secs_f64() * 1.5).max(0.05) + 0.05;
+        if left as f64 * 8.0 / rate > lead {
+            return;
+        }
+        match self.take(li, wid, rate, false) {
+            Some(job) => {
+                let sh = self.clone();
+                ahead.next = Some((job, tokio::spawn(async move { sh.send(li, wid, job).await })));
+                ahead.overlapped = true;
+            }
+            None => ahead.next_try = now + Duration::from_millis(50),
+        }
+    }
+
+    /// Stream the response to `job` into the file, marking each chunk done as its last
+    /// byte lands. Returns early (Ok) when the next chunk was stolen or the current one
+    /// was finished by an endgame duplicate. `cur` is set to the chunk this worker
+    /// holds while working on it, for the caller to release if it is unfinished.
+    #[allow(clippy::too_many_arguments)]
     async fn consume(
-        &self,
+        self: &Arc<Self>,
         li: usize,
         wid: usize,
-        span: (usize, usize),
+        k: usize,
+        job: Job,
         mut resp: Response,
-        cur: &mut usize,
+        cur: &mut Option<usize>,
+        ahead: &mut Ahead,
     ) -> Result<(), ChunkErr> {
-        let (start, end) = (self.chunk_range(span.0).0, self.chunk_range(span.1).1);
-        *cur = span.0;
+        let (start, end) = (job.from, self.chunk_range(job.last).1);
+        let src = self.links[li].src;
         match resp.status() {
             StatusCode::PARTIAL_CONTENT => {}
-            StatusCode::OK | StatusCode::RANGE_NOT_SATISFIABLE => return Err(ChunkErr::Changed),
+            StatusCode::OK | StatusCode::RANGE_NOT_SATISFIABLE => {
+                return Err(self.differs(src, "doesn't serve this file in ranges".into()));
+            }
+            // A mirror without the file is no use on any network.
+            s if matches!(s.as_u16(), 404 | 410) && self.mirrored() => {
+                return Err(ChunkErr::Differs(format!("file not found (HTTP {})", s.as_u16())));
+            }
             s if matches!(s.as_u16(), 401 | 403 | 404 | 407 | 410 | 451) => {
                 return Err(ChunkErr::Rejected(s.as_u16()));
             }
@@ -628,24 +1120,66 @@ impl Shared {
         }
         match parse_content_range(&resp) {
             Some((a, b, Some(t))) if a == start && b == end && t == self.total() => {}
-            Some((_, _, Some(t))) if t != self.total() => return Err(ChunkErr::Changed),
+            Some((_, _, Some(t))) if t != self.total() => {
+                return Err(self.differs(src, format!("its file is {t} bytes, not {}", self.total())));
+            }
             other => return Err(ChunkErr::Transient(format!("bad Content-Range {other:?}"))),
         }
+        // A request sent before this server's version was known carried no If-Range,
+        // so check it got the version the download is made of. A mirror's first answer
+        // sets its version; after that every answer is checked, since a mirror host may
+        // be several machines that don't agree.
+        {
+            let theirs = validator_of(&resp);
+            let mut known = self.validators[src].lock().unwrap();
+            match &*known {
+                None => *known = theirs,
+                Some(_) if (job.verify || src != 0) && theirs != *known => {
+                    drop(known);
+                    return Err(self.differs(src, "sent a different version of the file".into()));
+                }
+                Some(_) => {}
+            }
+        }
+
+        // Own the first chunk now that its bytes are arriving (a duplicate already does).
+        if !job.dup && !self.advance(li, wid, job.first) {
+            return Ok(()); // taken by another worker while this request was on its way
+        }
+        let mut c = job.first;
+        *cur = Some(c);
 
         let link = &self.links[li];
-        let (mut cstart, mut cend) = self.chunk_range(*cur);
+        let _streaming = Streaming::new(link);
+        let (mut cstart, mut cend) = self.chunk_range(c);
         let mut offset = start;
         let mut buf = BytesMut::with_capacity(WRITE_BUF);
+        let t0 = Instant::now();
+        let mut got = 0u64;
         loop {
-            if self.done_flags[*cur].load(Acquire) || self.stop.load(Acquire) {
+            if self.done_flags[c].load(Acquire) || self.stop.load(Acquire) {
                 return Ok(());
             }
+            self.chunk_recv[c].fetch_max(offset + buf.len() as u64 - cstart, Relaxed);
             let piece = match resp.chunk().await {
                 Ok(Some(p)) => p,
                 Ok(None) => break,
                 Err(e) => return Err(ChunkErr::Transient(err_chain(&e))),
             };
             link.bytes.fetch_add(piece.len() as u64, Relaxed);
+            got += piece.len() as u64;
+            // This connection's speed: the link's measured per-connection speed, or until
+            // there is one, this response's own pace. The latter only after 100 ms: a
+            // response sent ahead arrives with its first bytes already buffered, which
+            // would make it look many times faster than it is.
+            let secs = t0.elapsed().as_secs_f64();
+            let rate = match link.conn_rate() {
+                r if r > 0.0 => r,
+                _ if secs >= 0.1 => got as f64 * 8.0 / secs,
+                _ => 0.0,
+            };
+            let left = (end + 1).saturating_sub(start + got);
+            self.send_ahead(li, wid, k, rate, left, ahead);
             let mut piece = &piece[..];
             while !piece.is_empty() {
                 // Never let the buffer cross a chunk boundary.
@@ -659,19 +1193,25 @@ impl Shared {
                     let len = data.len() as u64;
                     self.write(offset, data).await?;
                     offset += len;
-                    self.chunk_progress[*cur].fetch_max(offset - cstart, Relaxed);
+                    self.chunk_progress[c].fetch_max(offset - cstart, Relaxed);
                 }
                 if chunk_full {
-                    self.release(*cur, true);
+                    self.release(c, true);
                     link.failures.store(0, Relaxed);
                     link.throttles.store(0, Relaxed);
-                    if *cur == span.1 || !self.advance(li, wid, *cur + 1) {
-                        // Span finished, or the rest was stolen: dropping `resp`
-                        // closes this connection.
+                    if c == job.last {
+                        // Read the end of the body so the connection goes back to the
+                        // pool for the next request instead of being closed.
+                        let _ = tokio::time::timeout(Duration::from_secs(1), resp.chunk()).await;
                         return Ok(());
                     }
-                    *cur += 1;
-                    (cstart, cend) = self.chunk_range(*cur);
+                    if !self.advance(li, wid, c + 1) {
+                        // The rest was stolen: dropping `resp` closes this connection.
+                        return Ok(());
+                    }
+                    c += 1;
+                    *cur = Some(c);
+                    (cstart, cend) = self.chunk_range(c);
                 }
             }
         }
@@ -688,7 +1228,13 @@ impl Shared {
             .filter(|(_, s)| **s == Slot::Done)
             .map(|(i, _)| i as u32)
             .collect();
-        Journal::new(&self.url, self.total(), self.chunk_size, self.validator.clone(), done)
+        let validators = self
+            .urls
+            .iter()
+            .enumerate()
+            .filter_map(|(src, u)| Some((u.clone(), self.validator(src)?)))
+            .collect();
+        Journal::new(&self.urls[0], self.total(), self.chunk_size, validators, done)
     }
 
     fn snapshot(&self, bps: &[f64]) -> Progress {
@@ -702,6 +1248,7 @@ impl Shared {
                 .enumerate()
                 .map(|(i, l)| LinkProgress {
                     name: l.link.name.clone(),
+                    server: self.server_label(i),
                     bytes: l.bytes.load(Relaxed),
                     bps: bps.get(i).copied().unwrap_or(0.0),
                     connections: l.cap.load(Relaxed),
@@ -713,25 +1260,41 @@ impl Shared {
     }
 }
 
-type Span = (usize, usize);
-
-/// Worker `k` (0-based within its link) only runs while `k < cap` for that link.
-async fn worker(sh: Arc<Shared>, li: usize, k: usize, wid: usize, mut first: Option<(Span, Response)>) {
+/// Worker `k` (0-based within its link) only starts new requests while `k < cap` for
+/// that link.
+async fn worker(
+    sh: Arc<Shared>,
+    li: usize,
+    k: usize,
+    wid: usize,
+    mut first: Option<(Job, Response)>,
+    on_its_way: Option<(Job, InFlight)>,
+) {
+    let mut ahead = Ahead::new(on_its_way);
     loop {
         if sh.stop.load(Acquire) || sh.is_disabled(li) {
+            ahead.cancel(&sh, wid);
             return;
         }
-        if first.is_none() && k >= sh.links[li].cap.load(Acquire) {
-            if sh.remaining.load(Acquire) == 0 {
-                return;
+        // The first response, else the request sent ahead (or this link's first request
+        // still on its way), else a new request.
+        let (job, resp, was_ahead) = if let Some((job, r)) = first.take() {
+            (job, Ok(r), false)
+        } else if let Some((job, h)) = ahead.next.take() {
+            let r = h.await.unwrap_or_else(|e| Err(ChunkErr::Transient(e.to_string())));
+            sh.set_asked(wid, None); // (a link's first request doesn't go through `send`)
+            (job, r, std::mem::take(&mut ahead.overlapped))
+        } else {
+            if k >= sh.links[li].cap.load(Acquire) {
+                if sh.remaining.load(Acquire) == 0 {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
-        }
-        let (span, pre) = match first.take() {
-            Some((s, r)) => (s, Some(r)),
-            None => match sh.take(li, wid) {
-                Some(s) => (s, None),
+            let my = sh.links[li].conn_rate();
+            match sh.take(li, wid, my, true) {
+                Some(job) => (job, sh.send(li, wid, job).await, false),
                 None => {
                     if sh.remaining.load(Acquire) == 0 {
                         return;
@@ -739,18 +1302,107 @@ async fn worker(sh: Arc<Shared>, li: usize, k: usize, wid: usize, mut first: Opt
                     tokio::time::sleep(Duration::from_millis(25)).await;
                     continue;
                 }
-            },
+            }
         };
-        let mut cur = span.0;
-        let res = match pre {
-            Some(r) => sh.consume(li, wid, span, r, &mut cur).await,
-            None => sh.fetch(li, wid, span, &mut cur).await,
+        let mut cur = None;
+        let res = match resp {
+            Ok(r) => sh.consume(li, wid, k, job, r, &mut cur, &mut ahead).await,
+            Err(e) => Err(e),
         };
         // Hand back whatever this request didn't finish (no-ops for finished chunks).
-        sh.release(cur, false);
-        sh.unreserve(wid);
-        if let Err(e) = res {
-            sh.handle_err(li, e).await;
+        if let Some(c) = cur {
+            sh.release(c, false);
+        }
+        sh.unreserve_range(wid, job.first, job.last);
+        match res {
+            Ok(()) => {}
+            // The server refused a request sent ahead because the current one was
+            // still open: it limits parallel requests. Stop sending ahead on this
+            // network (and adding connections), and retry right away rather than
+            // backing off — the cause was our own overlap, which is now gone.
+            Err(ChunkErr::Throttled(..)) if was_ahead => {
+                let link = &sh.links[li];
+                link.was_throttled.store(true, Relaxed);
+                link.ramp_done.store(true, Relaxed);
+            }
+            Err(e) => {
+                ahead.cancel(&sh, wid);
+                sh.handle_err(li, e).await;
+            }
+        }
+    }
+}
+
+/// Adaptive connections for one link: add one while it still pays off.
+#[derive(Clone)]
+struct Ramp {
+    /// When the current measurement window started, and the link's byte count then.
+    since: Instant,
+    bytes_at: u64,
+    /// Speed measured before the last added connection (0 = none yet).
+    baseline: f64,
+    /// Steady mode: windows in a row that showed no gain.
+    misses: u32,
+}
+
+impl Ramp {
+    fn new(now: Instant) -> Self {
+        Self { since: now, bytes_at: 0, baseline: 0.0, misses: 0 }
+    }
+
+    fn restart(&mut self, now: Instant, bytes: u64) {
+        self.since = now;
+        self.bytes_at = bytes;
+    }
+
+    /// `bytes` = the link's byte count, `smoothed` = its smoothed speed (bits/s).
+    /// `room` = its network has connections to spare (with mirrors, a network's
+    /// servers share `connections_per_link`).
+    fn step(&mut self, l: &LinkState, bytes: u64, smoothed: f64, now: Instant, opts: &Options, room: bool) {
+        let cap = l.cap.load(Acquire);
+        if l.ramp_done.load(Relaxed) || cap >= l.max_conns || smoothed <= 0.0 {
+            return;
+        }
+        if !room {
+            // Not a sign that another connection wouldn't help: wait, and judge afresh
+            // once the network has one to spare (a server dropped or gave one back).
+            self.restart(now, bytes);
+            return;
+        }
+        if l.ramp_held(now) {
+            // Retry once the hold ends, judged afresh (the old baseline is stale).
+            self.baseline = 0.0;
+            self.misses = 0;
+            self.restart(now, bytes);
+            return;
+        }
+        let window = match opts.ramp_mode {
+            RampMode::Quick => opts.ramp_interval,
+            RampMode::Steady => opts.ramp_interval * 2,
+        };
+        let elapsed = now.duration_since(self.since);
+        if elapsed < window {
+            return;
+        }
+        let speed = match opts.ramp_mode {
+            RampMode::Quick => smoothed,
+            // Average over the whole window: one good or bad half-second doesn't decide.
+            RampMode::Steady => (bytes - self.bytes_at) as f64 * 8.0 / elapsed.as_secs_f64().max(1e-3),
+        };
+        self.restart(now, bytes);
+        if self.baseline == 0.0 || speed > self.baseline * RAMP_MIN_GAIN {
+            l.cap.store(cap + 1, Release);
+            self.baseline = speed;
+            self.misses = 0;
+            return;
+        }
+        self.misses += 1;
+        let allowed = match opts.ramp_mode {
+            RampMode::Quick => 1,
+            RampMode::Steady => 2,
+        };
+        if self.misses >= allowed {
+            l.ramp_done.store(true, Relaxed);
         }
     }
 }
@@ -760,10 +1412,23 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> tokio::task::Joi
     tokio::spawn(async move {
         let n = sh.links.len();
         let mut last = vec![0u64; n];
-        let mut bps = vec![0f64; n];
-        let mut last_ramp = vec![Instant::now(); n];
-        let mut bps_at_ramp = vec![0f64; n];
+        // Hinted links start from their remembered speed; measurements blend in.
+        let mut bps: Vec<f64> = sh.links.iter().map(|l| l.rate()).collect();
+        // What the user sees: the speed right now, which falls to 0 while a link idles
+        // (`bps` keeps an idle link's last speed for scheduling).
+        let mut shown = vec![0f64; n];
+        // A hinted link already starts at the connection count it settled on before; it
+        // only adds more if they beat the remembered speed.
+        let mut ramp: Vec<Ramp> = bps.iter().map(|&b| Ramp { baseline: b, ..Ramp::new(Instant::now()) }).collect();
         let mut t = Instant::now();
+        let rebalance_every = (sh.opts.ramp_interval * 2).max(sh.opts.progress_interval * 4);
+        let mut next_rebalance = t + rebalance_every;
+        // The current rebalancing window: when it began, each source's byte count then,
+        // and the sum over its ticks of the connections each source had in use.
+        let mut win_start = t;
+        let mut win_bytes = vec![0u64; n];
+        let mut win_conns = vec![0f64; n];
+        let mut win_ticks = 0u32;
         let mut tick = tokio::time::interval(sh.opts.progress_interval);
         tick.tick().await;
         loop {
@@ -773,33 +1438,62 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> tokio::task::Joi
             for (i, l) in sh.links.iter().enumerate() {
                 let b = l.bytes.load(Relaxed);
                 let inst = (b - last[i]) as f64 * 8.0 / dt;
-                bps[i] = if bps[i] == 0.0 { inst } else { 0.6 * bps[i] + 0.4 * inst };
+                shown[i] = if shown[i] == 0.0 { inst } else { 0.6 * shown[i] + 0.4 * inst };
+                let idle = b == last[i] && l.streaming.load(Relaxed) == 0;
+                if !idle {
+                    bps[i] = if bps[i] == 0.0 { inst } else { 0.6 * bps[i] + 0.4 * inst };
+                }
                 l.rate_bits.store(bps[i].to_bits(), Relaxed);
                 last[i] = b;
-
-                // Adaptive connections: add one while it still pays off.
-                let cap = l.cap.load(Acquire);
-                if l.ramp_done.load(Relaxed) || cap >= l.max_conns || bps[i] <= 0.0 {
-                    continue;
+                ramp[i].step(l, b, bps[i], t, &sh.opts, sh.net_has_room(l.net));
+            }
+            if sh.mirrored() {
+                // Connections in use this tick: right after a move, the server that gave
+                // one up still has it finishing a request.
+                for (i, l) in sh.links.iter().enumerate() {
+                    win_conns[i] += l.cap.load(Acquire).max(l.streaming.load(Relaxed)) as f64;
                 }
-                if l.ramp_held(t) {
-                    // Retry once the hold ends, judged afresh (old baseline is stale).
-                    bps_at_ramp[i] = 0.0;
-                    continue;
-                }
-                if t.duration_since(last_ramp[i]) < sh.opts.ramp_interval {
-                    continue;
-                }
-                if cap == 1 || bps[i] > bps_at_ramp[i] * RAMP_MIN_GAIN {
-                    l.cap.store(cap + 1, Release);
-                    bps_at_ramp[i] = bps[i];
-                    last_ramp[i] = t;
-                } else {
-                    l.ramp_done.store(true, Relaxed);
+                win_ticks += 1;
+                if t >= next_rebalance {
+                    let secs = t.duration_since(win_start).as_secs_f64().max(1e-3);
+                    let conn_rates: Vec<f64> = (0..n)
+                        .map(|i| {
+                            let moved = (last[i] - win_bytes[i]) as f64 * 8.0 / secs;
+                            moved / (win_conns[i] / win_ticks.max(1) as f64).max(1.0)
+                        })
+                        .collect();
+                    let nets = sh.links.iter().map(|l| l.net).max().map_or(0, |m| m + 1);
+                    for net in 0..nets {
+                        let on_net: Vec<usize> =
+                            (0..n).filter(|&li| sh.links[li].net == net && !sh.is_disabled(li)).collect();
+                        let Some(&first) = on_net.first() else { continue };
+                        let network = sh.links[first].link.name.clone();
+                        if sh.opts.events.is_some() {
+                            let servers = on_net
+                                .iter()
+                                .map(|&li| ServerSpeed {
+                                    server: server_name(&sh.urls[sh.links[li].src]),
+                                    conn_bps: conn_rates[li],
+                                    connections: sh.links[li].cap.load(Acquire),
+                                })
+                                .collect();
+                            sh.emit(Event::Speeds { network: network.clone(), servers });
+                        }
+                        if let Some((from, to)) = sh.rebalance(net, &conn_rates) {
+                            let name = |li: usize| server_name(&sh.urls[sh.links[li].src]);
+                            sh.emit(Event::ConnectionMoved { network, from: name(from), to: name(to) });
+                        }
+                    }
+                    // A fresh window, measured with the new split.
+                    win_start = t;
+                    win_bytes.clone_from(&last);
+                    win_conns.iter_mut().for_each(|c| *c = 0.0);
+                    win_ticks = 0;
+                    next_rebalance = t + rebalance_every;
                 }
             }
             if let Some(cb) = &sh.opts.progress {
-                cb(&sh.snapshot(&bps));
+                cb(&sh.snapshot(&shown));
             }
             if let Some(p) = &journal
                 && sh.dirty.swap(false, Relaxed)
@@ -834,57 +1528,127 @@ fn validator_of(resp: &Response) -> Option<String> {
     h.get(header::LAST_MODIFIED).and_then(|v| v.to_str().ok()).map(str::to_string)
 }
 
-enum ProbeErr {
-    Status(u16),
-    Net(String),
+/// "host" or "host:port" of a URL, for messages and progress.
+fn server_name(url: &str) -> String {
+    let Ok(u) = reqwest::Url::parse(url) else { return url.to_string() };
+    match (u.host_str(), u.port()) {
+        (Some(h), Some(p)) => format!("{h}:{p}"),
+        (Some(h), None) => h.to_string(),
+        _ => url.to_string(),
+    }
 }
 
-/// Send the same request on every link; the first successful response wins and the
-/// rest are cancelled.
-async fn probe_race(
-    links: &[LinkState],
-    url: &str,
+/// A request on its way: resolves to its response (headers received) or the failure.
+type InFlight = tokio::task::JoinHandle<Result<Response, ChunkErr>>;
+
+/// A link's first request: `link` asks for bytes `start..=end` (`None` = to the end).
+struct Probe {
+    link: usize,
+    chunk: usize,
     start: u64,
     end: Option<u64>,
-    if_range: Option<&str>,
-) -> Result<(usize, Response), Error> {
-    let range = match end {
-        Some(e) => format!("bytes={start}-{e}"),
-        None => format!("bytes={start}-"),
-    };
-    let futs: Vec<BoxFuture<'static, Result<(usize, Response), ProbeErr>>> = links
+    /// The version of the file on this link's server, from the journal (resume).
+    if_range: Option<String>,
+}
+
+/// Send every link's first request at once, each for a different chunk. Returns at the
+/// first response with data: its index into `probes`, the response, and the requests
+/// still on their way (with their probe index). Those aren't cancelled: each becomes
+/// that link's first piece of work. Cancelling them used to waste the bytes already on
+/// their way and, with servers that count open connections, got the next request
+/// refused.
+///
+/// With mirrors (`prefer_ranges`), a whole-file answer (a server without ranges) is
+/// kept only as a fallback while any other server may still answer with a range.
+async fn probe_race(
+    links: &[LinkState],
+    urls: &[String],
+    probes: &[Probe],
+    prefer_ranges: bool,
+) -> Result<(usize, Response, Vec<(usize, InFlight)>), Error> {
+    let mut pending: Vec<(usize, InFlight)> = probes
         .iter()
         .enumerate()
-        .map(|(i, l)| {
-            let mut req = l
-                .client
-                .get(url)
-                // Open-ended on a fresh download: the winner streams to the end of the
-                // file in one request; other workers split work off it by stealing.
-                .header(header::RANGE, range.clone())
-                .header(header::ACCEPT_ENCODING, "identity");
-            if let Some(v) = if_range {
+        .map(|(p, pr)| {
+            let l = &links[pr.link];
+            let range = match pr.end {
+                Some(e) => format!("bytes={}-{e}", pr.start),
+                None => format!("bytes={}-", pr.start),
+            };
+            let mut req =
+                l.client.get(&urls[l.src]).header(header::RANGE, range).header(header::ACCEPT_ENCODING, "identity");
+            if let Some(v) = &pr.if_range {
                 req = req.header(header::IF_RANGE, v);
             }
             let name = l.link.name.clone();
-            async move {
-                let r = req.send().await.map_err(|e| ProbeErr::Net(format!("{name}: {}", err_chain(&e))))?;
-                // 416 is an answer too: an empty file, or one that shrank since the
-                // journal was written. The caller falls back to a plain GET.
-                if r.status().is_success() || r.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-                    Ok((i, r))
-                } else {
-                    Err(ProbeErr::Status(r.status().as_u16()))
-                }
-            }
-            .boxed()
+            let task = tokio::spawn(async move {
+                req.send().await.map_err(|e| ChunkErr::Transient(format!("{name}: {}", err_chain(&e))))
+            });
+            (p, task)
         })
         .collect();
-    match select_ok(futs).await {
-        Ok((win, _rest)) => Ok(win),
-        Err(ProbeErr::Status(s)) => Err(Error::Status(s)),
-        Err(ProbeErr::Net(m)) => Err(Error::Unreachable(m)),
+    let mut last_err = None;
+    let mut unsatisfiable = None;
+    let mut whole = None;
+    // With mirrors, the URL asked for defines the file (its size): a mirror's ranged
+    // answer waits up to `PRIMARY_GRACE` for that URL's own, then wins without it.
+    let from_primary = |p: usize| links[probes[p].link].src == 0;
+    let mut held: Vec<(usize, Response)> = Vec::new();
+    let mut deadline: Option<Instant> = None;
+    loop {
+        let primary_waiting = pending.iter().any(|(p, _)| from_primary(*p));
+        if !held.is_empty() && (!primary_waiting || deadline.is_some_and(|d| Instant::now() >= d)) {
+            // The URL asked for answered with the whole file (no ranges) and a different
+            // size from the mirror's: its file is the one wanted, so stream it alone.
+            if let Some((wp, wresp)) = whole.take_if(|(wp, wresp): &mut (usize, Response)| {
+                let mirror_total = parse_content_range(&held[0].1).and_then(|(_, _, t)| t);
+                from_primary(*wp) && wresp.content_length().is_some_and(|n| Some(n) != mirror_total)
+            }) {
+                return Ok((wp, wresp, pending));
+            }
+            let (p, resp) = held.remove(0);
+            // The other held answers become their sources' first work, like requests
+            // still on their way.
+            pending.extend(held.into_iter().map(|(q, r)| (q, tokio::spawn(async move { Ok(r) }))));
+            return Ok((p, resp, pending));
+        }
+        if pending.is_empty() {
+            break;
+        }
+        let next = select_all(pending.iter_mut().map(|(_, h)| h));
+        let (r, idx, _) = match deadline {
+            Some(d) => match tokio::time::timeout_at(d.into(), next).await {
+                Ok(x) => x,
+                Err(_) => continue,
+            },
+            None => next.await,
+        };
+        let (p, _) = pending.remove(idx);
+        match r {
+            Ok(Ok(resp)) if prefer_ranges && resp.status() == StatusCode::PARTIAL_CONTENT && !from_primary(p) => {
+                deadline.get_or_insert(Instant::now() + PRIMARY_GRACE);
+                held.push((p, resp));
+            }
+            Ok(Ok(resp)) if prefer_ranges && resp.status() == StatusCode::OK => {
+                whole.get_or_insert((p, resp));
+            }
+            Ok(Ok(resp)) if resp.status().is_success() => return Ok((p, resp, pending)),
+            // Nothing at that offset: an empty file, one that shrank since the journal
+            // was written, or (for a later chunk) a small file. An answer, but wait for
+            // one with data; the caller falls back to a plain GET if none comes.
+            Ok(Ok(resp)) if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE => {
+                unsatisfiable.get_or_insert((p, resp));
+            }
+            Ok(Ok(resp)) => last_err = Some(Error::Status(resp.status().as_u16())),
+            Ok(Err(ChunkErr::Transient(m))) => last_err = Some(Error::Unreachable(m)),
+            Ok(Err(_)) => {}
+            Err(e) => last_err = Some(Error::Unreachable(e.to_string())),
+        }
     }
+    if let Some((p, resp)) = whole.or(unsatisfiable) {
+        return Ok((p, resp, Vec::new()));
+    }
+    Err(last_err.unwrap_or(Error::NoLinks))
 }
 
 async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) -> Result<Summary, Error> {
@@ -893,36 +1657,92 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
     let jpath = journal_path(out);
     let conns = opts.connections_per_link.max(1);
 
-    let states = links.iter().map(|l| LinkState::new(l, conns)).collect::<Result<Vec<_>, Error>>()?;
-
-    // A previous run's journal is only trusted if it has a validator to check against.
-    let prev = Journal::load(&jpath).filter(|j| j.url == url && j.validator.is_some() && part.exists());
-    let cs = prev.as_ref().map_or(opts.chunk_size, |j| j.chunk_size).max(1);
-    let first_idx = prev
-        .as_ref()
-        .and_then(|j| {
-            let n = j.total.div_ceil(cs) as u32;
-            (0..n).find(|i| !j.done.contains(i))
-        })
-        .unwrap_or(0) as usize;
-    let probe_start = first_idx as u64 * cs;
-    // When resuming, ask only for the first run of missing chunks, so the probe doesn't
-    // stream parts already on disk; a fresh download asks for the rest of the file.
-    let probe_last_idx = prev.as_ref().map(|j| {
-        let n = j.total.div_ceil(cs) as u32;
-        let mut last = first_idx as u32;
-        while last + 1 < n && !j.done.contains(&(last + 1)) {
-            last += 1;
+    // The servers: the URL asked for, then each distinct mirror.
+    let mut urls = vec![url.to_string()];
+    for m in &opts.mirrors {
+        if !urls.contains(m) {
+            urls.push(m.clone());
         }
-        last as usize
-    });
-    let probe_end = prev.as_ref().zip(probe_last_idx).map(|(j, last)| ((last as u64 + 1) * cs).min(j.total) - 1);
+    }
+    let n_src = urls.len();
+    // One source per (network, server), network by network. A network's servers share
+    // its `connections_per_link` (each gets at least one), and with mirrors its
+    // remembered speed and connections are split between them.
+    let mut states = Vec::with_capacity(links.len() * n_src);
+    for (net, l) in links.iter().enumerate() {
+        let hint = opts.link_hints.iter().find(|h| h.name == l.name).map(|h| LinkHint {
+            bps: h.bps / n_src as f64,
+            connections: (h.connections / n_src).max(1),
+            ..h.clone()
+        });
+        for src in 0..n_src {
+            let mut s = LinkState::new(l, conns, hint.as_ref())?;
+            s.src = src;
+            s.net = net;
+            states.push(s);
+        }
+    }
+    let single = states.len() == 1 && conns == 1;
+
+    // A previous run's journal is only trusted if it has a version to check against.
+    let prev = Journal::load(&jpath).filter(|j| j.url == url && !j.validators.is_empty() && part.exists());
+    let cs = prev.as_ref().map_or(opts.chunk_size, |j| j.chunk_size).max(1);
+    // Resuming, only sources whose server's version the journal knows race (with
+    // If-Range): whichever answers first then proves the part file is still good. The
+    // others start once the download is set up.
+    let known = |j: &Journal| -> Vec<usize> {
+        (0..states.len()).filter(|&li| j.validators.contains_key(&urls[states[li].src])).collect()
+    };
+    let prev = prev.filter(|j| !known(j).is_empty());
+    let racers: Vec<usize> = match &prev {
+        Some(j) => known(j),
+        None => (0..states.len()).collect(),
+    };
+    // Each source's first request asks for a different chunk: the first missing ones
+    // (on a fresh download, chunks 0, 1, 2, ...), so every source starts on its own
+    // work. A finished file that was never renamed (crash at the very end) probes
+    // chunk 0.
+    let missing: Vec<usize> = match &prev {
+        Some(j) => {
+            let n = j.total.div_ceil(cs) as u32;
+            (0..n).filter(|i| !j.done.contains(i)).take(racers.len()).map(|i| i as usize).collect()
+        }
+        None => (0..racers.len()).collect(),
+    };
+    let missing = if missing.is_empty() { vec![0] } else { missing };
+    let probes: Vec<Probe> = missing
+        .iter()
+        .zip(&racers)
+        .map(|(&chunk, &link)| {
+            let start = chunk as u64 * cs;
+            // A lone connection asks for the rest of the file (fresh) or the first run
+            // of missing chunks (resume), so it needs no further requests; otherwise one
+            // chunk, and the next request, sized to measured speed, follows while it
+            // streams. The server clamps the end of a range to the file's last byte.
+            let end = if single {
+                prev.as_ref().map(|j| {
+                    let n = j.total.div_ceil(cs) as u32;
+                    let mut last = chunk as u32;
+                    while last + 1 < n && !j.done.contains(&(last + 1)) {
+                        last += 1;
+                    }
+                    (last as u64 + 1) * cs - 1
+                })
+            } else {
+                Some(start + cs - 1)
+            };
+            let if_range = prev.as_ref().and_then(|j| j.validators.get(&urls[states[link].src]).cloned());
+            Probe { link, chunk, start, end, if_range }
+        })
+        .collect();
 
     // If every link is told to slow down (429/503) on the very first request, wait and
     // try again a few times rather than failing outright.
     let mut attempt = 0u32;
-    let (winner, resp) = loop {
-        let r = probe_race(&states, url, probe_start, probe_end, prev.as_ref().and_then(|j| j.validator.as_deref())).await;
+    let mut probes_sent;
+    let (win, resp, others) = loop {
+        probes_sent = Instant::now();
+        let r = probe_race(&states, &urls, &probes, n_src > 1).await;
         match r {
             Err(Error::Status(429 | 503)) if attempt < 4 => {
                 attempt += 1;
@@ -936,14 +1756,21 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
         }
     };
     let ttfb = started.elapsed();
-
+    let winner = probes[win].link;
+    // Cancelled unless handed to workers below (single stream, or an early error).
+    let mut others = Cancel(others);
+    if resp.status() != StatusCode::PARTIAL_CONTENT {
+        // One stream on one network: cancel the others' first requests now, not after
+        // the download (on a server without ranges each would be a whole-file stream).
+        others = Cancel(Vec::new());
+    }
     if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
         // Nothing at that offset (empty file, or it shrank): fetch it whole, no range.
         drop(resp);
         let _ = std::fs::remove_file(&jpath);
         let resp = states[winner]
             .client
-            .get(url)
+            .get(&urls[states[winner].src])
             .header(header::ACCEPT_ENCODING, "identity")
             .send()
             .await
@@ -951,22 +1778,44 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
         if !resp.status().is_success() {
             return Err(Error::Status(resp.status().as_u16()));
         }
-        return single_stream(url, out, states, winner, resp, opts, started, ttfb).await;
+        return single_stream(urls, out, states, winner, resp, opts, started, ttfb).await;
     }
     if resp.status() != StatusCode::PARTIAL_CONTENT {
         // No range support (or the file changed since the journal): one stream, one link.
         let _ = std::fs::remove_file(&jpath);
-        return single_stream(url, out, states, winner, resp, opts, started, ttfb).await;
+        return single_stream(urls, out, states, winner, resp, opts, started, ttfb).await;
     }
 
     let Some((a, _b, Some(total))) = parse_content_range(&resp) else {
         return Err(Error::Protocol("206 without a usable Content-Range".into()));
     };
-    if a != probe_start {
-        return Err(Error::Protocol(format!("asked for byte {probe_start}, got {a}")));
+    if a != probes[win].start {
+        return Err(Error::Protocol(format!("asked for byte {}, got {a}", probes[win].start)));
     }
     let validator = validator_of(&resp);
-    let resume = prev.filter(|j| j.total == total && j.validator == validator);
+    let win_src = states[winner].src;
+    let journaled = validator.is_some();
+    let had_journal = prev.is_some();
+    let resume = prev.filter(|j| j.total == total && j.validators.get(&urls[win_src]) == validator.as_ref());
+    if had_journal && resume.is_none() {
+        // Starting over: the other first requests carried versions from the journal,
+        // which no longer apply: cancel them, fresh ones follow.
+        others = Cancel(Vec::new());
+    }
+    // What each server's version is known to be: from the journal when resuming, and
+    // the winner's from its answer.
+    let validators: Vec<Mutex<Option<String>>> = urls
+        .iter()
+        .enumerate()
+        .map(|(src, u)| {
+            let v = if src == win_src {
+                validator.clone()
+            } else {
+                resume.as_ref().and_then(|j| j.validators.get(u).cloned())
+            };
+            Mutex::new(v)
+        })
+        .collect();
 
     let file = if resume.is_some() {
         OpenOptions::new().read(true).write(true).open(&part)?
@@ -988,32 +1837,48 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
             }
         }
     }
-    // The probe response covers first_idx..end of file. The winner's first worker owns
-    // the run of pending chunks after it (stealable); a crash after every chunk was
+    // Each answered first request covers its probe's chunk (a lone connection's: a run
+    // of chunks); that link's first worker owns them. A crash after every chunk was
     // written leaves nothing to do, so the probe is just dropped.
-    let winner_wid = winner * conns;
-    let first_idx = first_idx.min(n_chunks.saturating_sub(1));
-    let span_last = probe_last_idx.unwrap_or(n_chunks - 1).clamp(first_idx, n_chunks - 1);
-    let first = if slots[first_idx] == Slot::Done {
-        None
-    } else {
-        slots[first_idx] = Slot::Active { copies: 1, owner: winner, since: Instant::now() };
-        for s in slots[first_idx + 1..=span_last].iter_mut().take_while(|s| **s == Slot::Pending) {
-            *s = Slot::Reserved { wid: winner_wid };
+    let claim = |slots: &mut Vec<Slot>, pr: &Probe| -> Option<Job> {
+        if pr.chunk >= n_chunks {
+            return None; // past the end of a small file
         }
-        Some(((first_idx, span_last), resp))
+        let wid = pr.link * conns;
+        let end_idx = pr.end.map_or(n_chunks - 1, |e| (e / cs) as usize).min(n_chunks - 1);
+        let mut last = None;
+        for (i, s) in slots.iter_mut().enumerate().take(end_idx + 1).skip(pr.chunk) {
+            if *s != Slot::Pending {
+                break;
+            }
+            *s = Slot::Reserved { wid };
+            last = Some(i);
+        }
+        Some(Job::new(pr.chunk, last?, pr.start))
     };
+    let first = claim(&mut slots, &probes[win]).map(|job| (job, resp));
+    // The other links' first requests, still on their way, become their first work
+    // (a probe past the end of a small file is cancelled when `others` drops).
+    let mut ahead: Vec<Option<(Job, InFlight)>> = (0..states.len()).map(|_| None).collect();
+    for (p, h) in std::mem::take(&mut others.0) {
+        match claim(&mut slots, &probes[p]) {
+            Some(job) => ahead[probes[p].link] = Some((Job { verify: resume.is_none(), ..job }, h)),
+            None => others.0.push((p, h)),
+        }
+    }
+    drop(others);
     let remaining = slots.iter().filter(|s| **s != Slot::Done).count();
 
     let sh = Arc::new(Shared {
-        url: url.to_string(),
+        urls,
         total: Some(total),
         chunk_size: cs,
-        validator,
+        validators,
         ranged: true,
         file: Arc::new(file),
         done_flags: slots.iter().map(|s| AtomicBool::new(*s == Slot::Done)).collect(),
         chunk_progress: (0..n_chunks).map(|_| AtomicU64::new(0)).collect(),
+        chunk_recv: (0..n_chunks).map(|_| AtomicU64::new(0)).collect(),
         slots: Mutex::new(slots),
         links: states,
         remaining: AtomicUsize::new(remaining),
@@ -1023,26 +1888,50 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
         fatal: Mutex::new(None),
         opts: opts.clone(),
         conns,
+        single,
+        finished: tokio::sync::Notify::new(),
+        // The other links' first requests are still waiting for headers.
+        asked: Mutex::new(
+            (0..ahead.len() * conns)
+                .map(|wid| match &ahead[wid / conns] {
+                    Some((job, _)) if wid % conns == 0 => Some((probes_sent, job.first, job.last)),
+                    _ => None,
+                })
+                .collect(),
+        ),
     });
-    if sh.validator.is_some() {
+    if journaled {
         let _ = sh.journal().save(&jpath);
     }
 
-    let reporter = spawn_reporter(sh.clone(), sh.validator.is_some().then(|| jpath.clone()));
+    let reporter = spawn_reporter(sh.clone(), journaled.then(|| jpath.clone()));
     let mut workers = JoinSet::new();
     let mut first = first;
-    for li in 0..sh.links.len() {
+    for (li, link_ahead) in ahead.iter_mut().enumerate() {
         for k in 0..conns {
             let wid = li * conns + k;
-            let pre = if wid == winner_wid { first.take() } else { None };
-            workers.spawn(worker(sh.clone(), li, k, wid, pre));
+            // Each link's first worker gets that link's first request.
+            let (pre, on_its_way) = if k == 0 {
+                (if li == winner { first.take() } else { None }, link_ahead.take())
+            } else {
+                (None, None)
+            };
+            workers.spawn(worker(sh.clone(), li, k, wid, pre, on_its_way));
         }
     }
+    // Every chunk done (or a fatal error): stop the workers still waiting on a slow or
+    // stalled connection whose chunk a duplicate already finished.
+    tokio::select! {
+        _ = async { while workers.join_next().await.is_some() {} } => {}
+        _ = sh.finished.notified() => {}
+    }
+    sh.stop.store(true, Release);
+    workers.abort_all();
     while workers.join_next().await.is_some() {}
     reporter.abort();
     let _ = reporter.await;
 
-    if sh.validator.is_some() {
+    if journaled {
         let _ = sh.journal().save(&jpath);
     }
     let elapsed = started.elapsed();
@@ -1073,7 +1962,7 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
 
 #[allow(clippy::too_many_arguments)]
 async fn single_stream(
-    url: &str,
+    urls: Vec<String>,
     out: &Path,
     states: Vec<LinkState>,
     winner: usize,
@@ -1086,16 +1975,17 @@ async fn single_stream(
     let total = resp.content_length();
     let file = OpenOptions::new().write(true).create(true).truncate(true).open(&part)?;
     let sh = Arc::new(Shared {
-        url: url.to_string(),
+        validators: urls.iter().map(|_| Mutex::new(None)).collect(),
+        urls,
         total,
         chunk_size: 0,
-        validator: None,
         ranged: false,
         file: Arc::new(file),
         links: states,
         slots: Mutex::new(Vec::new()),
         done_flags: Vec::new(),
         chunk_progress: Vec::new(),
+        chunk_recv: Vec::new(),
         remaining: AtomicUsize::new(0),
         done_bytes: AtomicU64::new(0),
         dirty: AtomicBool::new(false),
@@ -1103,6 +1993,9 @@ async fn single_stream(
         fatal: Mutex::new(None),
         opts: opts.clone(),
         conns: 1,
+        single: true,
+        finished: tokio::sync::Notify::new(),
+        asked: Mutex::new(Vec::new()),
     });
     let reporter = spawn_reporter(sh.clone(), None);
     let result: Result<u64, Error> = async {
@@ -1156,10 +2049,12 @@ fn final_links(sh: &Shared, elapsed: Duration) -> Vec<LinkProgress> {
     let secs = elapsed.as_secs_f64().max(1e-3);
     sh.links
         .iter()
-        .map(|l| {
+        .enumerate()
+        .map(|(li, l)| {
             let bytes = l.bytes.load(Relaxed);
             LinkProgress {
                 name: l.link.name.clone(),
+                server: sh.server_label(li),
                 bytes,
                 bps: bytes as f64 * 8.0 / secs,
                 connections: l.cap.load(Relaxed),
@@ -1200,4 +2095,71 @@ async fn finish(part: &Path, out: &Path, opts: &Options) -> Result<(), Error> {
     }
     std::fs::rename(part, out)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn link(max_conns: usize) -> LinkState {
+        install_crypto();
+        LinkState::new(&Link::new("t", IpAddr::V4(Ipv4Addr::LOCALHOST)), max_conns, None).unwrap()
+    }
+
+    /// Feed `speeds` (bits/s, one per decision window: 1 s in quick mode, 2 s in steady
+    /// mode) to a ramp, reporting every second; returns the connection count after each
+    /// window and whether ramping stopped.
+    fn run(mode: RampMode, speeds: &[f64]) -> (Vec<usize>, bool) {
+        let opts = Options { ramp_mode: mode, ramp_interval: Duration::from_secs(1), ..Options::default() };
+        let l = link(4);
+        let t0 = Instant::now();
+        let mut r = Ramp::new(t0);
+        let (mut t, mut bytes, mut caps) = (t0, 0u64, Vec::new());
+        let secs = if mode == RampMode::Steady { 2 } else { 1 };
+        for &s in speeds {
+            for _ in 0..secs {
+                t += Duration::from_secs(1);
+                bytes += (s / 8.0) as u64;
+                r.step(&l, bytes, s, t, &opts, true);
+            }
+            caps.push(l.cap.load(Relaxed));
+        }
+        (caps, l.ramp_done.load(Relaxed))
+    }
+
+    #[test]
+    fn quick_ramp_stops_at_first_window_without_gain() {
+        // 1 conn: 50, 2 conns: 100, then a noisy dip with 3 conns that would have recovered.
+        let (caps, done) = run(RampMode::Quick, &[50e6, 100e6, 90e6, 150e6]);
+        assert!(done);
+        assert_eq!(caps, vec![2, 3, 3, 3]);
+    }
+
+    #[test]
+    fn steady_ramp_survives_one_noisy_window() {
+        let (caps, done) = run(RampMode::Steady, &[50e6, 100e6, 90e6, 150e6]);
+        assert!(!done, "one window without gain must not end ramping: {caps:?}");
+        assert_eq!(caps, vec![2, 3, 3, 4]);
+    }
+
+    #[test]
+    fn steady_ramp_stops_after_two_windows_without_gain() {
+        let (caps, done) = run(RampMode::Steady, &[50e6, 100e6, 100e6, 100e6]);
+        assert!(done);
+        assert_eq!(caps, vec![2, 3, 3, 3]);
+    }
+
+    #[test]
+    fn hint_sets_starting_connections_and_speed() {
+        install_crypto();
+        let hint = LinkHint { name: "t".into(), bps: 80e6, connections: 3 };
+        let l = LinkState::new(&Link::new("t", IpAddr::V4(Ipv4Addr::LOCALHOST)), 4, Some(&hint)).unwrap();
+        assert_eq!(l.cap.load(Relaxed), 3);
+        assert_eq!(l.rate(), 80e6);
+        let capped = LinkHint { connections: 9, ..hint };
+        let l = LinkState::new(&Link::new("t", IpAddr::V4(Ipv4Addr::LOCALHOST)), 4, Some(&capped)).unwrap();
+        assert_eq!(l.cap.load(Relaxed), 4, "never more than connections_per_link");
+        assert!(l.ramp_done.load(Relaxed));
+    }
 }

@@ -234,7 +234,7 @@ Code: `crates/dm-core` (engine library), `crates/dm-cli` (the `dm` command). Bui
 - Network discovery (`dm ifaces`): usable = up + IPv4 + own gateway; others listed with the reason.
 - One HTTP client per network, every connection bound to that network's source IP. DNS answers are filtered to the network's IP family, so an IPv4-pinned client can't escape over IPv6.
 - Probe race: all networks request `bytes=X-` (rest of the file) at once; the winner keeps streaming it, so there's no wasted round trip.
-- **One request per run of chunks, not per chunk** (fixes the idle round trip between chunks): a worker claims a fair share of the pending chunks and fetches them with a single range request. An idle worker steals the back half of the longest run another worker has reserved; that worker stops (closes its connection) when it reaches the stolen part. N connections per network (`-c`, default 4); chunk size `--chunk-size` (default 4 MiB) is now only the bookkeeping/resume unit.
+- **One request per run of chunks, not per chunk** (fixes the idle round trip between chunks): a worker claims a fair share of the pending chunks and fetches them with a single range request. An idle worker steals the back half of the longest run another worker has reserved; that worker stops (closes its connection) when it reaches the stolen part. N connections per network (`-c`, default 4); chunk size `--chunk-size` (default 4 MiB; 1 MiB since "Shorter wait at the end" in section 11) is now only the bookkeeping/resume unit.
 - Endgame duplication, limited to chunks in flight ≥ 0.5 s whose current copy needs ≥ 1 s more (an early version duplicated instantly and wasted bandwidth).
 - `If-Range` on every range request; a changed file restarts the download once, never mixes versions.
 - Resume journal (`<file>.dm.json` beside `<file>.dmpart`), saved every 0.5 s and on exit. Ctrl-C then the same command resumes.
@@ -352,16 +352,209 @@ Two alternating pairs (phone, both, both, phone), 140 MB `linux-6.6.tar.xz` from
 (Wi-Fi alone, same file, earlier today: 47.1 s, 23.8 Mbit/s.)
 
 - **Both runs were faster than every phone-only run**, including the better one (run 4). Run 1 is partly a cold start: its first byte took 1.5 s against 0.17 s in the others, and it opened at 17 Mbit/s.
-- **The size of the gain is mostly phone noise, not Wi-Fi.** Wi-Fi carried 7–13% at 13–22 Mbit/s, which is its full capacity, so it adds at most ~15% on top of the phone. The phone's own speed swung from 66 to 236 Mbit/s within runs. What this proves is the target from section 12: combining no longer slows the fast network down, and the slow one contributes what it has.
+- **The size of the gain is mostly phone noise, not Wi-Fi.** Wi-Fi carried 7–13% at 13–22 Mbit/s, which is its full capacity, so it adds at most ~15% on top of the phone. The phone's own speed swung from 66 to 236 Mbit/s within runs. What this proves is the target from section 13: combining no longer slows the fast network down, and the slow one contributes what it has.
 - **Wasted bytes ≈ 4%.** The networks together received 139.2 and 139.0 MiB for a 133.6 MiB file: endgame duplicates and cut-off stolen runs.
 - **Phone-only settled at 2 connections**, while in run 2 the same phone ramped to 3 and peaked at 236 Mbit/s. On a network whose speed jumps around, the "+10% or stop" ramp test can stop early by chance.
 - **Resuming across CDN edges is safe.** kernel.org sends no ETag, so dm validates with `Last-Modified`, and both edges serving us (Wi-Fi: `BOM`, phone: `KTU` this time) report the same `Last-Modified` and length. No download restarted.
 
 Mobile data used in total so far: roughly 2 GB (this benchmark ≈ 545 MB).
 
-## 12. Next step
+### Less waste, better hand-offs between networks
 
-1. Make ramping less sensitive to noise: for example, compare speeds averaged over 2–3 s instead of one interval, or allow one more try before stopping.
-2. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
-3. Reduce the ~4% of bytes wasted on endgame duplicates and cut-off stolen runs. This matters most on metered mobile data. For example, don't duplicate onto a metered network, or stop the request at the chunk boundary instead of cutting the connection.
-4. Then Milestone 3 (desktop app) or Milestone 4 (BitTorrent).
+The networks already share one scheduler (one chunk map, each other's speeds). What was clumsy was *how* work changed hands. Four changes:
+
+**1. No more cut connections in normal operation.**
+- **Requests sized to speed.** A request covers about 2 s of work at its connection's measured speed (8 s on a rate-limited server, to use fewer requests). Near the end it shrinks to its speed-proportional share of what's left, so all networks run out together. Before, a request covered a "fair share" of the whole file, and other networks took the end of it away, which meant cutting the connection and losing the bytes already in flight.
+- **Next request sent ahead.** When the bytes left in the current request would take about as long as getting response headers (1.5 × measured, plus 50 ms), the worker sends its next request. The next body starts arriving as the current one ends, with no idle round trip. Exception: a server that refuses the overlapping request (429) has its network marked rate-limited, and dm stops sending ahead on it.
+- **First requests are not cancelled.** Every network's first request asks for a *different* chunk (0, 1, 2, …). The first answer sets the file size, and each other answer becomes that network's first work. Before, all networks asked for the same range and the losers were cancelled. That wasted their bytes in flight, and with servers that count open connections it got the next request refused. That was the cause of the 2 s stalls in the slow-network test.
+- **Slow networks step aside at the end.** A network at least 2× slower per connection stops taking new chunks once the faster networks will finish *everything* left before it could finish one chunk.
+- **Taking over a running request** (which cuts it) is now a last resort: only when that request is ≥ 3 s behind, e.g. a network that slowed down or stalled.
+
+**2. Duplicates only when they clearly help, and only the missing part.**
+- An idle network duplicates a chunk only if it would get the missing part in at most half the time the current copy needs (`ENDGAME_MAX_RATIO`).
+- It then asks only for the bytes not yet written, not the whole chunk. A network whose own speed isn't known yet only rescues chunks that have stalled outright (no byte for 2 s).
+- Pace estimates count bytes *received*, not just written. Before, a chunk whose bytes were still buffered looked stalled and got duplicated.
+- **Stalls no longer hold up the end.** Once every chunk is done, `download()` returns at once. Before, it waited for workers stuck on a stalled connection, up to the 30 s read timeout.
+- **Silent networks are rescued.** A request that gets no response headers for 2 s (or 3× that network's usual header time) has its chunks taken over by an idle worker once nothing else is pending. Examples: a phone that lost signal, or a black-holed route. Without this, those chunks waited for the 10 s connect or 30 s read timeout.
+- On a server without range support, the other networks' first requests are cancelled before the single stream starts, rather than staying open for the whole download.
+- An idle network's measured speed is kept rather than decayed toward 0. Otherwise a fast network that had just finished its share looked slow, exactly when it should rescue or claim the tail.
+
+**3. Remembered speeds (option `Options::link_hints`, CLI `--remember-speeds`).**
+- A hinted network starts with the connection count it settled on last time, and with its speed, so work is split sensibly from the first request.
+- The CLI saves each network's average speed and connections after every download made with the flag, in `%LOCALAPPDATA%\dm\link-speeds.tsv` (or `~/.cache/dm/`), keyed by network name. Measurements replace the hint within a second or two.
+- Off by default.
+
+**4. Steady ramping (option `Options::ramp_mode = RampMode::Steady`, CLI `--steady-ramp`).**
+- Judges each added connection by the average speed over 2 × `ramp_interval`, and stops only after two windows in a row without a 10% gain.
+- Off by default (`Quick` = the old behaviour).
+
+**Tests:** 19 integration, 4 engine unit and 2 CLI tests; the integration tests passed 25/25 in repeated runs. New:
+- `healthy_networks_waste_almost_nothing`: two networks 4× apart; at most 1 response cut and ≤ 1 chunk of extra bytes.
+- `stalled_network_is_rescued_without_waiting`: a network whose body stalls for 20 s; the download finishes in < 5 s.
+- `silent_network_is_rescued_without_waiting`: a network that sends no response headers for 20 s; the download finishes in ~2 s (it took the full 20 s before the fix).
+- `speed_hints_set_starting_connections` and `steady_ramp_downloads`.
+- Ramp unit tests: one noisy window stops Quick but not Steady.
+
+**Wi-Fi-only check, old engine against new**, alternating, same 140 MB kernel.org file, Wi-Fi slower today than this morning:
+
+| Run | Engine | Time | Average |
+|---|---|---|---|
+| 1 | old (66bf981) | 76.7 s | 14.6 Mbit/s |
+| 2 | new | 67.9 s | 16.5 Mbit/s |
+| 3 | new | 64.5 s | 17.4 Mbit/s |
+| 4 | old | 82.9 s | 13.5 Mbit/s |
+
+The new engine was faster in both pairs. That's 2 runs each on one drifting network, so it's no precise figure. All four hashes matched, and the new engine received 0 extra bytes.
+
+**Phone + Wi-Fi with the new engine**, same alternating order (phone, both, both, phone) and file as the earlier kernel.org benchmark. All four hashes matched (`D926A06C63DD…`); no 429s or errors.
+
+| Run | Networks | Time | Average | Split | Connections | Extra bytes |
+|---|---|---|---|---|---|---|
+| 1 | Phone only | 50.7 s | 22.1 Mbit/s | — | 2 | 0 |
+| 2 | Both | **8.4 s** | 133.0 Mbit/s | phone 91% / Wi-Fi 9% | 4 + 3 | 528 KiB (0.4%) |
+| 3 | Both | 12.3 s | 91.3 Mbit/s | phone 82% / Wi-Fi 18% | 4 + 2 | 0 |
+| 4 | Phone only | **10.1 s** | 111.2 Mbit/s | — | 4 | — |
+
+- **Waste is down from ~4% to 0–0.4%.** That's the clear result: 528 KiB and 0 bytes extra, against 5.4–5.6 MiB per combined run before.
+- **Speed: no clear verdict.** Pair 1 favours combining, but run 1 is abnormal: the phone took 3.6 s to the first byte and averaged 22 Mbit/s, so the phone network itself was struggling. In pair 2, combining *lost* by 2.2 s.
+- **Why run 3 lost.** Partly the phone: it averaged 75 Mbit/s against 111 Mbit/s in run 4. Partly the engine: the last ~1–1.5 s the phone sat idle while Wi-Fi finished its last 4 MiB chunk. With no duplicate requests in that run, the phone simply waited.
+- **The cause of that wait is chunk size.** A 4 MiB chunk takes a Wi-Fi connection (~10 Mbit/s) about 3.4 s, which is longer than the 2 s requests are sized for. The duplicate rule only helps while the slow copy still needs ≥ 1 s (`ENDGAME_MIN_ETA`) and the fast one would be ≥ 2× quicker, so a tail of up to ~1 s, sometimes more, is left. On a ~10 s download, where Wi-Fi adds at most ~12%, that tail can cancel the gain.
+- **Phone-only now ramps to 4 connections** (it settled at 2 in both earlier phone-only runs), and the combined runs reached 4 + 2/3.
+
+Mobile data: this benchmark ≈ 520 MB, total so far ≈ 2.5 GB. Not yet measured on real networks: `--remember-speeds` and `--steady-ramp`.
+
+### Shorter wait at the end: 1 MiB chunks
+
+**Reproduced on loopback first** (`fast_network_not_left_waiting_at_the_end`): a fast and a ~1.5× slower network, one connection each, the fast one answering requests after 200 ms like the phone. With chunks that take the slow connection ~2.8 s (the old 4 MiB over real Wi-Fi, scaled), the fast network sat idle for the last 0.8–1.8 s in 8 of 8 runs, with no duplicate requests. That's the same pattern as the real run 3.
+
+**Cause: chunk size, not who takes the chunk.** A trace of the scheduler showed the slow network taking its last chunk at a moment when leaving it to the fast one would have ended *later*: the fast one still had its own chunk to finish. Whoever holds the last chunk decides when the download ends. Estimate errors make that tail grow with the chunk's length on the slow connection; on the real networks the phone sped up from ~70 to ~140 Mbit/s near the end, after Wi-Fi had committed to a 3.4 s chunk. Duplicates can't fill the gap: they only pay off when the helper is clearly faster (≥ 2× after its round trip), and the phone is ~1.5–3.5× faster per connection with a ~200–300 ms round trip.
+
+**Changes:**
+- **Default chunk 4 MiB → 1 MiB** (engine and CLI). A chunk takes a 10 Mbit/s Wi-Fi connection ~0.85 s instead of ~3.4 s. Requests still cover ~2 s each (several chunks), so this adds no requests once speeds are measured; only the first request per network (before any speed is known) gets smaller. Resuming a download started with 4 MiB chunks keeps using 4 MiB (the journal stores the size).
+- This is not the "last request covers only part of a chunk" idea from the earlier plan: smaller chunks get the same effect without tracking half-chunks.
+- **Tried and dropped: a different step-aside rule** (step aside from 1.25× slower instead of 2×, counting only the faster networks' own requests). With 1 MiB chunks, the old and new rules both passed the new test 6/6 and the full suite 3/3, so there was no evidence for it. And measured per-connection speeds swing 3–5× within a second, so at 1.25× nearly equal networks could step aside on noise alone. The 2× rule stays.
+
+**Result on loopback** (scaled to the new 1 MiB): the same test now ends with the fast network idle 0–0.6 s, and every run finished within ~0.1 s of the others (3.5–3.6 s for 3 MiB). The remaining wait is at most about one slow chunk, and the trace showed it occurring only where leaving the chunk to the fast network would have finished no sooner.
+
+**Real networks, one pair with 1 MiB chunks** (combined first, so the cold start counts against it; same file, hashes matched, no errors):
+
+| Run | Networks | Time | Average | Split | Connections | Extra bytes |
+|---|---|---|---|---|---|---|
+| 1 | Both | 7.3 s | 152.6 Mbit/s | phone 89% / Wi-Fi 11% | 4 + 4 | 179 KiB (0.1%) |
+| 2 | Phone only | 7.3 s | 152.6 Mbit/s | — | 4 | — |
+
+- **A tie.** Wi-Fi carried 11%, which should save ~0.8 s, but the combined run lost about that much elsewhere: the phone's first byte took 285 ms against 143 ms, and the phone moved nothing in the first half-second.
+- **The end is shorter but not gone.** The last 4 MiB took ~1 s in the combined run against ~0.5 s phone-only. Wi-Fi ramped to 4 connections this time, so each ran at only ~6 Mbit/s, and a 1 MiB chunk took one of them ~1.3 s. How long a chunk takes depends on the speed *per connection*, and more connections on a slow network make each one slower.
+- **Waste stayed tiny:** 0.1%.
+- One pair can't separate this from the phone's own swings (its speed varied 70–200 Mbit/s within each run). Mobile data: ≈ 265 MB; total so far ≈ 2.8 GB.
+
+## 12. Several servers at once: mirrors (2026-12-02)
+
+`dm get URL -m MIRROR_URL [-m ...]` (engine: `Options::mirrors`). For when a server, not the network, is the limit (a server that caps each connection or each address), as aria2 and IDM do.
+
+**How it works:**
+- **Each (network, server) pair is its own source** to the scheduler: own connections, measured speed, ramp, rate-limit handling and request sizing. Two networks × two servers = four sources. Nothing else in the scheduler changed.
+- **The URL asked for defines the file** (its size). A mirror that answers the first request sooner waits up to 1 s (`PRIMARY_GRACE`) for that URL's own answer; if the URL is down or missing, the mirrors carry the download alone. If it answers without range support and its size differs from the mirror's, its file is streamed alone over one network. (If it takes longer than 1 s to answer, the first mirror's size is used and a primary of another size is dropped.)
+- **Each server keeps its own version tag.** Different servers almost never send the same ETag, so every request carries its own server's in `If-Range`. Sending the primary's to a mirror would get the whole file back and restart the download, which would then fail the same way.
+- **A mirror is dropped, on every network, when** its file has a different size, is not found (404/410), it ignores ranges (200 or 416), or it sends a different version tag from the one it started with (a mirror name can be several machines that don't agree). Only the URL asked for changing restarts the download, as before. 401/403 still drop just that network (an address-locked URL).
+- **Resume** remembers each server's version in the journal (`validators`, by URL; journals from before still load). On resume, only servers the journal knows race to answer first, with `If-Range`, so whichever wins proves the part file is still good. If that's a mirror, the download resumes from it even with the URL asked for down.
+- **`--remember-speeds`** saves each network's total over all its servers; with mirrors, each server starts with its share.
+
+**Limits:**
+- **Only the size is compared between servers.** Two different files of the same size would be mixed. Use `--sha256` (the `--mirror` help says so).
+- **Servers on one network share its bandwidth**, but connections are added per (network, server): each starts with one, and each adds more only while that raises its own speed. One server's added connection can slow the other's on the same network, so the ramp's view is muddied. Per our measurements the networks, not kernel.org's CDN, are the limit today, so mirrors aren't expected to speed up those runs. The real run below showed exactly that, so a network's servers now share one budget (see "Connection budget per network").
+
+**Tests** (loopback; the mirror sends a different ETag from the primary, which is what catches a wrong `If-Range`): both servers carry a real share; a mirror with a different size, without the file, or without range support is dropped and the download still finishes with the right bytes (the different-size mirror answers first, so the URL asked for defining the file is tested); a primary nobody listens on falls back to the mirror; a primary without ranges still wins over a mirror of another size; a primary whose file changes mid-download restarts it and the mirror still holding the old version is dropped (the result is entirely the new version); a download that failed on both resumes from the mirror alone while the primary keeps answering 500.
+
+**Real servers, Wi-Fi only** (2026-12-02; the phone wasn't connected). File: `alpine-virt-3.24.4-x86_64.iso`, 67 MiB, from `dl-cdn.alpinelinux.org` (Fastly, Mumbai edge) and `mirrors.edge.kernel.org`. All three copies matched Alpine's published SHA-256.
+
+- **The servers really do disagree on version tags.** dl-cdn sends an ETag; kernel.org's mirror sends only Last-Modified. Given dl-cdn's ETag in `If-Range`, kernel.org answers 200 (the whole file); given its own date, 206. Without a tag per server, this download would have restarted and then failed.
+
+| Run | Time | Average | First byte | Split | Connections | Extra bytes |
+|---|---|---|---|---|---|---|
+| Both servers | 25.9 s | 21.7 Mbit/s | 706 ms | dl-cdn 56% / kernel.org 44% | 4 + 4 | 1.1 MiB (1.6%) |
+| dl-cdn alone | 23.0 s | 24.4 Mbit/s | 271 ms | — | 4 | — |
+| kernel.org alone | 33.4 s | 16.8 Mbit/s | 806 ms | — | 4 | — |
+
+- **It works on real servers:** both carried a real share, nothing was dropped, and the file was correct.
+- **No speed-up here, as expected:** Wi-Fi tops out around 25–30 Mbit/s and dl-cdn alone already fills it. Both together came in ~3 s slower than dl-cdn alone (one pair, within this Wi-Fi's swings).
+- **Over-connecting, as predicted:** Wi-Fi ran 8 connections (4 per server) for the same bandwidth that 4 already filled, and 1.6% was fetched twice near the end. Fixed next (below).
+- **kernel.org alone had a ~3 s stall at the end** (its last 1 MiB at 3–4 Mbit/s). With both servers the end was shorter. That's where mirrors help even on a slow network: a slow or stalling server can be covered by the other.
+- **The first byte came later with mirrors** (706 vs 271 ms), likely from setting up connections to two servers at once.
+
+Data: ≈ 230 MB over Wi-Fi (three runs plus header checks); no mobile data.
+
+### Connection budget per network
+
+A network's servers now share its `--connections` (default 4) instead of each server getting 4. Each server still starts with one connection, so a network with more servers than its budget still uses every server, one connection each. A server adds a connection only while its network has one to spare *and* the last one raised its speed. While the budget is full, a server waits without counting that as "no gain", so it can still grow later. A dropped server gives its connections back. With one server nothing changes.
+
+Remembered speeds (`--remember-speeds`) are split the same way: each server starts with its share of the network's remembered connections, at least one.
+
+Tests: no network ever goes over its budget during a two-server download (the progress reports are checked all the way through; with the budget switched off, each network peaked at 6 connections against a budget of 3). A mirror dropped for having the wrong file frees its connection for the other server (with the dropped server still counted, the other was stuck at one).
+
+**Re-measured on real servers (same file and servers, Wi-Fi only, both copies matched the SHA-256):**
+
+| Run | Time | Average | First byte | Split | Connections | Extra bytes |
+|---|---|---|---|---|---|---|
+| Both servers, shared budget | 32.6 s | 17.2 Mbit/s | 1338 ms | dl-cdn 61% / kernel.org 39% | 2 + 2 (max 4 seen) | none |
+| dl-cdn alone | 25.4 s | 22.1 Mbit/s | 293 ms | — | 4 | — |
+
+- **The budget holds:** never more than 4 connections on Wi-Fi, and nothing was fetched twice (1.6% before).
+- **But two servers got slower, not faster** (32.6 vs 25.4 s here; 25.9 vs 23.0 s without the budget). The budget split 2 + 2, and kernel.org's connections are slower than dl-cdn's (3.4 vs 5.3 Mbit/s each here). With only 4 connections, giving 2 to the slower server leaves Wi-Fi unfilled; without the budget, 8 connections filled it. First come, first served is the wrong way to share: a connection should go to whichever server moves more per connection, and move from a slow server to a fast one when the budget is full.
+- **The first byte is consistently later with mirrors** (1338 and 706 ms vs 271–293 ms alone). Not explained yet; it needs a timeline of the first requests (client setup, DNS, TLS, and which answer won).
+- One pair each; this Wi-Fi swings ±20% between runs. The direction is the same in both pairs, though.
+
+Data: ≈ 140 MB over Wi-Fi; no mobile data.
+
+### Connections follow the faster server
+
+When a network's budget is full, every ~2 s (2 × `ramp_interval`) one connection moves from its slowest server to its fastest if the fastest moves at least 1.3× (`REBALANCE_RATIO`) as much per connection. Each server keeps at least one connection, and moves stop once no work is waiting to be handed out.
+
+Two mistakes found on loopback before it worked:
+- **Dividing by the new connection limit.** Right after a move, the server that gave up a connection still has it finishing its current request, so its speed divided by its new, lower limit looked high enough to win the connection straight back. Per-connection speed now divides by the connections actually in use.
+- **The smoothed speed is too jumpy to decide on.** It swung several-fold between half-second reports and bounced connections back and forth. Moves are now judged on each server's average over the whole 2 s window, and not at all near the end, where a server that ran out of work only looks slow.
+
+Test: a mirror that moves a quarter as much per connection. After the start, the faster server holds most of the budget in ≥ 60% of progress reports (24 of 25 runs at a 70% bar during development; with moves switched off, it passed 1 of 5 by chance of ramp order).
+
+**Real servers, Wi-Fi only** (both copies matched the SHA-256):
+
+| Run | Time | Average | First byte | Split | Connections at the end |
+|---|---|---|---|---|---|
+| Both servers | 38.3 s | 14.7 Mbit/s | 293 ms | dl-cdn 37% / kernel.org 63% | 1 + 3 |
+| dl-cdn alone | 37.8 s | 14.9 Mbit/s | 615 ms | — | 4 |
+
+- **A tie, on a slow Wi-Fi day:** dl-cdn alone managed 14.9 Mbit/s (22–24 before). Wi-Fi was the limit, so how its connections are split between servers can't change the total.
+- **The split ended favouring kernel.org (1 + 3)**, the opposite of the last run. When the network itself is the limit, per-connection speeds mostly reflect how the connections share Wi-Fi, so either split is about as good. Whether each move was the right call can't be read from the summary: it needs a log of the moves and the speeds behind them.
+- **The later first byte with mirrors was not systematic:** 293 ms with two servers this time, against 615 ms for dl-cdn alone. The earlier 706 and 1338 ms look like Wi-Fi noise.
+
+Data: ≈ 140 MB over Wi-Fi; no mobile data.
+
+### Logging the moves: `dm get -v`
+
+`Options::events` gets each decision as an `Event`; `dm get -v` prints them above the progress line. With mirrors, every window: each server's average speed per connection and its connections; and every connection moved. The rebalancing test checks that every logged move is backed by the speeds logged just before it on that network (faster ≥ 1.3× slower), and that no more moves go away from the faster server than to it.
+
+**The same pair with `-v`** (Wi-Fi only, both copies matched the SHA-256): both servers 34.4 s (16.3 Mbit/s, kernel.org 66%, ended 1 + 3), dl-cdn alone 37.2 s (15.1 Mbit/s). The log, per connection:
+
+| At | dl-cdn | kernel.org | Decision |
+|---|---|---|---|
+| 2.4 s | 4.1 Mbit/s ×2 | 1.6 Mbit/s ×2 | move to dl-cdn |
+| 4.4 s | 4.5 ×3 | 3.7 ×1 | — |
+| 6.9 s | 4.8 ×3 | 6.9 ×1 | move to kernel.org |
+| 9.4 s | 4.7 ×2 | 4.9 ×2 | — |
+| 11.4 s | 3.3 ×2 | 4.4 ×2 | move to kernel.org |
+| 13.4–32.4 s | 1.1–3.6 ×1 | 2.3–5.5 ×3 | — (dl-cdn is down to its last connection, which it always keeps) |
+
+- **Every move followed the measurements**, and connections didn't bounce: 3 moves in 34 s, none after 11.4 s.
+- **On a network that is the limit, a server's speed per connection isn't its own:** it depends on how the connections share the Wi-Fi. kernel.org measured 1.6 Mbit/s per connection at the start and 6.9 with a single connection a few seconds later. So here moves mostly follow how TCP happens to share the link, which is harmless (the total stayed ~15–17 Mbit/s throughout) but not a property of the servers.
+- **Two servers beat one for the first time (34.4 vs 37.2 s)**, but that's within this Wi-Fi's swings, and with the network as the limit there's no reason for a real gain.
+- **Where rebalancing matters is a server that is the limit**, e.g. a slow or far-away mirror next to a fast one, on a network fast enough that the servers cap it (the phone, ~70–200 Mbit/s). That's the test still missing; on the phone it costs mobile data.
+
+Data: ≈ 140 MB over Wi-Fi; no mobile data. Total over Wi-Fi for mirrors so far ≈ 650 MB.
+
+## 13. Next step
+
+1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
+2. Mirrors: test where a server rather than the network is the limit (a slow or far-away mirror plus a fast one, on the phone's faster link; costs mobile data, so ask first), the case mirrors and rebalancing are for. `dm get -v` shows each decision. Then test where a server is the limit (a slow or rate-limited mirror plus a fast one), the case mirrors are for.
+3. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
+4. Know which networks are metered (Windows reports it per connection; Android too), and never send endgame duplicates or optional work over them.
+5. Then Milestone 3 (desktop app) or Milestone 4 (BitTorrent).

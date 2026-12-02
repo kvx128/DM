@@ -9,5 +9,7 @@ mod fileio;
 mod journal;
 pub mod links;
 
-pub use engine::{download, Error, LinkProgress, Options, Progress, ProgressFn, Summary};
+pub use engine::{
+    download, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn, RampMode, ServerSpeed, Summary,
+};
 pub use links::{discover, Link, LinkInfo};

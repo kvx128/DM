@@ -11,7 +11,7 @@ use axum::{
     routing::get,
 };
 use bytes::Bytes;
-use dm_core::{Error, Link, Options};
+use dm_core::{Error, Link, LinkHint, Options, RampMode};
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -41,22 +41,36 @@ struct Srv {
     in_flight: Mutex<std::collections::HashMap<IpAddr, usize>>,
     rejected_429: AtomicUsize,
     release_delay: Option<Duration>,
+    /// Responses the client closed before the whole body was sent.
+    cut: AtomicUsize,
+    /// Clients from this address wait this long for response headers (a network that
+    /// accepts the request but then goes silent).
+    header_delay: Option<(IpAddr, Duration)>,
+    /// When each client address was last sent a body piece.
+    last_piece: Mutex<std::collections::HashMap<IpAddr, Instant>>,
 }
 
-/// Counts a request as in flight until its response body is finished or dropped. A
-/// response cut off mid-body (client closed the connection) is still counted for
-/// `release_delay`, like a real server that notices the close late; a completed one
-/// is released at once (its keep-alive connection gets reused).
+/// Lives as long as a response body. Counts responses cut off mid-body, and (with
+/// `per_ip_limit`) counts the request as in flight until its body is finished or
+/// dropped. A response cut off mid-body is still counted for `release_delay`, like a
+/// real server that notices the close late; a completed one is released at once (its
+/// keep-alive connection gets reused).
 struct InFlight(Arc<Srv>, IpAddr, AtomicBool);
 impl Drop for InFlight {
     fn drop(&mut self) {
+        let completed = self.2.load(SeqCst);
+        if !completed {
+            self.0.cut.fetch_add(1, SeqCst);
+        }
+        if self.0.per_ip_limit.is_none() {
+            return;
+        }
         let (srv, ip) = (self.0.clone(), self.1);
         let release = move || {
             if let Some(n) = srv.in_flight.lock().unwrap().get_mut(&ip) {
                 *n -= 1;
             }
         };
-        let completed = self.2.load(SeqCst);
         match (self.0.release_delay.filter(|_| !completed), tokio::runtime::Handle::try_current()) {
             (Some(d), Ok(h)) => {
                 h.spawn(async move {
@@ -84,6 +98,9 @@ impl Srv {
             in_flight: Mutex::new(Default::default()),
             rejected_429: AtomicUsize::new(0),
             release_delay: None,
+            cut: AtomicUsize::new(0),
+            header_delay: None,
+            last_piece: Mutex::new(Default::default()),
         }
     }
 }
@@ -91,6 +108,7 @@ impl Srv {
 fn stream_body(s: Arc<Srv>, data: Bytes, delay: Option<Duration>, guard: Option<InFlight>) -> Body {
     let pieces: Vec<Bytes> = (0..data.len()).step_by(PIECE).map(|i| data.slice(i..(i + PIECE).min(data.len()))).collect();
     let last = pieces.len().saturating_sub(1);
+    let ip = guard.as_ref().map(|g| g.1);
     if pieces.is_empty()
         && let Some(g) = &guard
     {
@@ -111,6 +129,9 @@ fn stream_body(s: Arc<Srv>, data: Bytes, delay: Option<Duration>, guard: Option<
                 return Err(std::io::Error::other("connection dropped (test)"));
             }
             s.served.fetch_add(p.len() as u64, SeqCst);
+            if let Some(ip) = ip {
+                s.last_piece.lock().unwrap().insert(ip, Instant::now());
+            }
             Ok::<_, std::io::Error>(p)
         }
     }))
@@ -122,19 +143,19 @@ async fn serve_file(
     headers: HeaderMap,
 ) -> Response {
     let delay = s.slow.filter(|(ip, _)| *ip == peer.ip()).map(|(_, d)| d).or(s.delay_all);
-    let guard = match s.per_ip_limit {
-        Some(limit) => {
-            let mut m = s.in_flight.lock().unwrap();
-            let n = m.entry(peer.ip()).or_insert(0);
-            if *n >= limit {
-                s.rejected_429.fetch_add(1, SeqCst);
-                return StatusCode::TOO_MANY_REQUESTS.into_response();
-            }
-            *n += 1;
-            Some(InFlight(s.clone(), peer.ip(), AtomicBool::new(false)))
+    if let Some((_, d)) = s.header_delay.filter(|(ip, _)| *ip == peer.ip()) {
+        tokio::time::sleep(d).await;
+    }
+    if let Some(limit) = s.per_ip_limit {
+        let mut m = s.in_flight.lock().unwrap();
+        let n = m.entry(peer.ip()).or_insert(0);
+        if *n >= limit {
+            s.rejected_429.fetch_add(1, SeqCst);
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
         }
-        None => None,
-    };
+        *n += 1;
+    }
+    let guard = Some(InFlight(s.clone(), peer.ip(), AtomicBool::new(false)));
     let n = s.requests.fetch_add(1, SeqCst) + 1;
     if s.served.load(SeqCst) >= s.byte_budget.load(SeqCst) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -343,7 +364,8 @@ async fn checksum_verified() {
 }
 
 /// The fix for the idle round trip between chunks: one connection fetches the whole file
-/// with a single request, and several connections need far fewer requests than chunks.
+/// with a single request, and several connections need far fewer requests than chunks
+/// (each request covers ~2 s at its connection's measured speed).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn few_requests_per_download() {
     let body = data(5 * 1024 * 1024, 9);
@@ -356,7 +378,11 @@ async fn few_requests_per_download() {
     dm_core::download(&url, &out_path("one-req"), &one, o).await.unwrap();
     assert_eq!(srv.requests.load(SeqCst), 1, "single connection should need a single request");
 
-    let srv = Arc::new(Srv::new(body.clone(), true));
+    // Slow enough (~1 MB/s per connection) for speeds to be measured: until they are,
+    // each request covers one chunk.
+    let mut srv = Srv::new(body.clone(), true);
+    srv.delay_all = Some(Duration::from_millis(1));
+    let srv = Arc::new(srv);
     let url = start(srv.clone()).await;
     let out = out_path("few-req");
     dm_core::download(&url, &out, &two_links(), opts()).await.unwrap();
@@ -459,6 +485,164 @@ async fn slow_second_network_never_slows_download() {
     assert!(slow_bytes / total <= 0.30, "slow network took {:.0}% of the file: {:?}", slow_bytes * 100.0 / total, s.links);
 }
 
+/// Fix for wasted bytes: requests are sized to each connection's speed and the next one
+/// is sent before the current one ends, so on two healthy networks of different speed
+/// no request has to be cut off (the bytes in flight used to be lost) and almost
+/// nothing is downloaded twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn healthy_networks_waste_almost_nothing() {
+    let body = data(4 * 1024 * 1024, 15);
+    let slow = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let mut srv = Srv::new(body.clone(), true);
+    // Multiples of Windows' ~15.6 ms timer tick: ~1 MB/s vs ~0.25 MB/s per connection.
+    srv.delay_all = Some(Duration::from_millis(16));
+    srv.slow = Some((slow, Duration::from_millis(64)));
+    let srv = Arc::new(srv);
+    let url = start(srv.clone()).await;
+    let links = vec![Link::new("fast", IpAddr::V4(Ipv4Addr::LOCALHOST)), Link::new("slow", slow)];
+    let out = out_path("no-waste");
+
+    let s = dm_core::download(&url, &out, &links, opts()).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    assert!(s.links.iter().all(|l| l.bytes > 0), "both networks should carry data: {:?}", s.links);
+    let received: u64 = s.links.iter().map(|l| l.bytes).sum();
+    let extra = received - body.len() as u64;
+    assert!(extra <= 256 * 1024, "received {extra} bytes more than the file: {:?}", s.links);
+    // Every network's first request becomes its first work instead of being cancelled,
+    // and splitting work cuts nothing; only an endgame duplicate may still cut one slow
+    // request at the very end.
+    let cut = srv.cut.load(SeqCst);
+    assert!(cut <= 1, "{cut} responses cut off mid-body ({} requests)", srv.requests.load(SeqCst));
+}
+
+/// Modelled on the phone + Wi-Fi run that lost to the phone alone: the phone sat idle
+/// for the last ~1–1.5 s while Wi-Fi finished its last chunk (4 MiB at ~10 Mbit/s ≈
+/// 3.4 s). Whoever holds the last chunk decides when the download ends, so a chunk
+/// must take a slow connection well under a second. This test's networks are ~4×
+/// slower than the real ones, so it uses a quarter of the default chunk size. With the
+/// old 4 MiB default (1 MiB here) the fast network sat idle 0.8–1.8 s, failing 8/8 runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fast_network_not_left_waiting_at_the_end() {
+    let body = data(3 * 1024 * 1024, 18);
+    let fast = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let slow = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let mut srv = Srv::new(body.clone(), true);
+    // Multiples of Windows' ~15.6 ms timer tick.
+    srv.delay_all = Some(Duration::from_millis(16));
+    srv.slow = Some((slow, Duration::from_millis(32)));
+    // The phone took ~200–300 ms to answer each request.
+    srv.header_delay = Some((fast, Duration::from_millis(200)));
+    let srv = Arc::new(srv);
+    let url = start(srv.clone()).await;
+    let links = vec![Link::new("fast", fast), Link::new("slow", slow)];
+    let out = out_path("tail-wait");
+    // One connection each keeps the order of events steady. ~1.5× apart per connection,
+    // so a duplicate of the slow network's last chunk wouldn't pay off.
+    let o = Options { chunk_size: Options::default().chunk_size / 4, connections_per_link: 1, ..opts() };
+
+    let t = Instant::now();
+    let s = dm_core::download(&url, &out, &links, o).await.unwrap();
+    let end = Instant::now();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    let fast_last = srv.last_piece.lock().unwrap()[&fast];
+    let idle = end.duration_since(fast_last);
+    // Up to about one slow chunk (~0.75 s here) can be unavoidable: when the fast
+    // network still has its own chunk to finish, leaving the last one to it would end
+    // no sooner. Before, the wait was 0.8–1.8 s.
+    assert!(
+        idle < Duration::from_millis(750),
+        "fast network idle for the last {idle:?} of {:?}; links {:?}",
+        end.duration_since(t),
+        s.links
+    );
+}
+
+/// A network that stops delivering mid-download: the healthy one duplicates its chunk,
+/// and the download ends as soon as the file is complete instead of waiting for the
+/// stalled connection to time out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stalled_network_is_rescued_without_waiting() {
+    let body = data(2 * 1024 * 1024, 16);
+    let stalled = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let mut srv = Srv::new(body.clone(), true);
+    srv.slow = Some((stalled, Duration::from_secs(20)));
+    let srv = Arc::new(srv);
+    let url = start(srv.clone()).await;
+    let links = vec![Link::new("ok", IpAddr::V4(Ipv4Addr::LOCALHOST)), Link::new("stalled", stalled)];
+    let out = out_path("stalled");
+
+    let t = Instant::now();
+    let s = dm_core::download(&url, &out, &links, opts()).await.unwrap();
+    let took = t.elapsed();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    assert!(took < Duration::from_secs(5), "took {took:?}; links {:?}", s.links);
+}
+
+/// A network that accepts requests but never answers them (e.g. a phone that lost
+/// signal): the chunks it asked for are taken over once it has been silent for a
+/// while, instead of waiting for the connection to time out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn silent_network_is_rescued_without_waiting() {
+    let body = data(2 * 1024 * 1024, 19);
+    let silent = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let mut srv = Srv::new(body.clone(), true);
+    srv.header_delay = Some((silent, Duration::from_secs(20)));
+    let srv = Arc::new(srv);
+    let url = start(srv).await;
+    let links = vec![Link::new("ok", IpAddr::V4(Ipv4Addr::LOCALHOST)), Link::new("silent", silent)];
+    let out = out_path("silent");
+
+    let t = Instant::now();
+    let s = dm_core::download(&url, &out, &links, opts()).await.unwrap();
+    let took = t.elapsed();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    assert!(took < Duration::from_secs(5), "took {took:?}; links {:?}", s.links);
+}
+
+/// Remembered speeds: a hinted network starts with the connections it settled on last
+/// time instead of ramping up from one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn speed_hints_set_starting_connections() {
+    let body = data(1024 * 1024, 17);
+    let mut srv = Srv::new(body.clone(), true);
+    srv.delay_all = Some(Duration::from_millis(1));
+    let srv = Arc::new(srv);
+    let url = start(srv).await;
+    let out = out_path("hints");
+    let o = Options {
+        // No ramping during the test: connection counts come from the hints alone.
+        ramp_interval: Duration::from_secs(60),
+        link_hints: vec![LinkHint { name: "net-a".into(), bps: 50e6, connections: 3 }],
+        ..opts()
+    };
+
+    let s = dm_core::download(&url, &out, &two_links(), o).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    let conns: Vec<usize> = s.links.iter().map(|l| l.connections).collect();
+    assert_eq!(conns, vec![3, 1], "{:?}", s.links);
+}
+
+/// Steady ramping is an option: the download works the same with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn steady_ramp_downloads() {
+    let body = data(3 * 1024 * 1024, 18);
+    let mut srv = Srv::new(body.clone(), true);
+    srv.delay_all = Some(Duration::from_millis(1));
+    let srv = Arc::new(srv);
+    let url = start(srv).await;
+    let out = out_path("steady");
+    let o = Options { ramp_mode: RampMode::Steady, ..opts() };
+
+    dm_core::download(&url, &out, &two_links(), o).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+}
+
 /// `bytes=0-` on an empty file is unsatisfiable (416); that must not be an error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn empty_file_downloads() {
@@ -520,4 +704,300 @@ async fn missing_file_reports_status() {
     let url = start(srv).await.replace("file.bin", "nope.bin");
     let r = dm_core::download(&url, &out_path("404"), &two_links(), opts()).await;
     assert!(matches!(r, Err(Error::Status(404))), "got {r:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Mirrors: the same file on several servers
+// ---------------------------------------------------------------------------
+
+/// A server for `body` whose version tag (ETag) differs from the primary's, as real
+/// mirrors' do: sending the primary's tag in If-Range would get the whole file back.
+fn mirror(body: Bytes, ranges: bool) -> Srv {
+    let s = Srv::new(body.clone(), ranges);
+    *s.data.lock().unwrap() = (body, "\"mirror-v1\"".into());
+    s
+}
+
+/// "host:port" of a test URL, as the summary names a server.
+fn server_of(url: &str) -> String {
+    url.trim_start_matches("http://").split('/').next().unwrap().to_string()
+}
+
+fn with_mirrors(mirrors: &[&str]) -> Options {
+    Options { mirrors: mirrors.iter().map(|m| m.to_string()).collect(), ..opts() }
+}
+
+/// The summary entries (one per network) that download from `url`'s server.
+fn entries<'a>(s: &'a dm_core::Summary, url: &str) -> Vec<&'a dm_core::LinkProgress> {
+    let name = server_of(url);
+    s.links.iter().filter(|l| l.server.as_deref() == Some(name.as_str())).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mirrors_share_the_download() {
+    let body = data(4 * 1024 * 1024, 40);
+    let mut a = Srv::new(body.clone(), true);
+    let mut b = mirror(body.clone(), true);
+    // Each server is the limit (as when mirrors help): ~16 KiB per 2 ms per connection.
+    a.delay_all = Some(Duration::from_millis(2));
+    b.delay_all = Some(Duration::from_millis(2));
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (ua, ub) = (start(a.clone()).await, start(b.clone()).await);
+    let out = out_path("mirrors");
+
+    // Track the most connections each network had open at once.
+    let peak = Arc::new(Mutex::new(std::collections::HashMap::<String, usize>::new()));
+    let p2 = peak.clone();
+    let o = Options {
+        progress: Some(Arc::new(move |p: &dm_core::Progress| {
+            let mut per_net = std::collections::HashMap::<String, usize>::new();
+            for l in p.links.iter().filter(|l| l.disabled.is_none()) {
+                *per_net.entry(l.name.clone()).or_default() += l.connections;
+            }
+            let mut peak = p2.lock().unwrap();
+            for (n, c) in per_net {
+                let e = peak.entry(n).or_default();
+                *e = (*e).max(c);
+            }
+        })),
+        ..with_mirrors(&[&ub])
+    };
+
+    let s = dm_core::download(&ua, &out, &two_links(), o.clone()).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    let peak = peak.lock().unwrap().clone();
+    assert!(
+        peak.values().all(|&c| c <= o.connections_per_link),
+        "a network's servers share its {} connections: peaks {peak:?}",
+        o.connections_per_link
+    );
+    assert!(peak.values().any(|&c| c > 2), "connections should still be added within the budget: {peak:?}");
+    assert_eq!(s.links.len(), 4, "two networks x two servers: {:?}", s.links);
+    assert!(s.links.iter().all(|l| l.disabled.is_none()), "no server dropped: {:?}", s.links);
+    let (sa, sb) = (a.served.load(SeqCst), b.served.load(SeqCst));
+    assert!(sa >= 512 * 1024 && sb >= 512 * 1024, "both servers should carry a real share: {sa} / {sb}");
+    assert_eq!(entries(&s, &ua).len(), 2);
+    assert_eq!(entries(&s, &ub).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mirror_with_different_size_is_dropped() {
+    let body = data(2 * 1024 * 1024, 41);
+    let mut a = Srv::new(body.clone(), true);
+    // The wrong mirror answers first: the URL asked for must still define the file.
+    a.header_delay = Some((IpAddr::V4(Ipv4Addr::LOCALHOST), Duration::from_millis(150)));
+    let b = mirror(data(2 * 1024 * 1024 + 5, 42), true);
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (ua, ub) = (start(a).await, start(b).await);
+    let out = out_path("mirror-size");
+
+    let s = dm_core::download(&ua, &out, &two_links(), with_mirrors(&[&ub])).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body, "must be the primary's file");
+    let dropped = entries(&s, &ub);
+    assert!(dropped.iter().all(|l| l.disabled.as_deref().is_some_and(|r| r.contains("bytes"))), "{dropped:?}");
+    assert!(entries(&s, &ua).iter().all(|l| l.disabled.is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connections_move_to_the_faster_server() {
+    let body = data(8 * 1024 * 1024, 53);
+    let mut a = Srv::new(body.clone(), true);
+    let mut b = mirror(body.clone(), true);
+    // Per connection, the mirror moves a quarter of what the primary does.
+    a.delay_all = Some(Duration::from_millis(4));
+    b.delay_all = Some(Duration::from_millis(16));
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (ua, ub) = (start(a).await, start(b).await);
+    let out = out_path("mirror-rebalance");
+    // Every progress report: each network's (primary, mirror) connections.
+    let splits = Arc::new(Mutex::new(Vec::<(usize, usize)>::new()));
+    let (sp, pa, pb) = (splits.clone(), server_of(&ua), server_of(&ub));
+    let events = Arc::new(Mutex::new(Vec::<dm_core::Event>::new()));
+    let o = Options {
+        connections_per_link: 4,
+        progress: Some(Arc::new(move |p: &dm_core::Progress| {
+            for net in ["net-a", "net-b"] {
+                let conns = |server: &str| {
+                    p.links.iter().find(|l| l.name == net && l.server.as_deref() == Some(server)).map(|l| l.connections)
+                };
+                if let (Some(a), Some(b)) = (conns(&pa), conns(&pb)) {
+                    sp.lock().unwrap().push((a, b));
+                }
+            }
+        })),
+        events: Some(Arc::new({
+            let ev = events.clone();
+            move |e: &dm_core::Event| ev.lock().unwrap().push(e.clone())
+        })),
+        ..with_mirrors(&[&ub])
+    };
+
+    dm_core::download(&ua, &out, &two_links(), o).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    // Every logged move is backed by the speeds logged just before it on that network.
+    let events = events.lock().unwrap().clone();
+    let mut last_speeds = std::collections::HashMap::new();
+    let (mut moves_to_fast, mut moves_away) = (0, 0);
+    for e in &events {
+        match e {
+            dm_core::Event::Speeds { network, servers } => {
+                last_speeds.insert(network.clone(), servers.clone());
+            }
+            dm_core::Event::ConnectionMoved { network, from, to } => {
+                let speeds = &last_speeds[network];
+                let of = |s: &str| speeds.iter().find(|x| x.server == s).unwrap().conn_bps;
+                assert!(of(to) >= of(from) * 1.3, "move {from} -> {to} not backed by {speeds:?}");
+                if *to == server_of(&ua) {
+                    moves_to_fast += 1;
+                } else {
+                    moves_away += 1;
+                }
+            }
+        }
+    }
+    assert!(!last_speeds.is_empty(), "each network's server speeds should be logged");
+    // (When ramping happened to give the faster server most connections, nothing moves.)
+    assert!(moves_to_fast >= moves_away, "{moves_away} moves away from the faster server, {moves_to_fast} to it");
+    let splits = splits.lock().unwrap().clone();
+    assert!(splits.iter().all(|(a, b)| a + b <= 4), "over budget: {splits:?}");
+    // Skip the start (both servers ramping up), then the faster one should hold most of
+    // the budget most of the time.
+    let later = &splits[splits.len() / 4..];
+    let ahead = later.iter().filter(|(a, b)| a > b).count();
+    assert!(
+        ahead * 10 >= later.len() * 6,
+        "the faster server should hold most connections: ahead in {ahead} of {} reports: {splits:?}",
+        later.len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_mirror_gives_its_connection_back() {
+    let body = data(3 * 1024 * 1024, 51);
+    let mut a = Srv::new(body.clone(), true);
+    a.delay_all = Some(Duration::from_millis(4));
+    let (a, b) = (Arc::new(a), Arc::new(mirror(data(1024 * 1024, 52), true)));
+    let (ua, ub) = (start(a).await, start(b).await);
+    let out = out_path("mirror-budget");
+    // Two connections per network: one per server to start, so the primary can only get
+    // a second one once the wrong mirror is dropped and frees its share.
+    let o = Options { connections_per_link: 2, ..with_mirrors(&[&ub]) };
+
+    let s = dm_core::download(&ua, &out, &two_links(), o).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    assert!(entries(&s, &ub).iter().all(|l| l.disabled.is_some()));
+    let primary = entries(&s, &ua);
+    assert!(primary.iter().any(|l| l.connections == 2), "the freed connection should be used: {primary:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mirror_without_the_file_is_dropped() {
+    let body = data(2 * 1024 * 1024, 43);
+    let mut a = Srv::new(body.clone(), true);
+    a.delay_all = Some(Duration::from_millis(2));
+    let a = Arc::new(a);
+    let ua = start(a).await;
+    let ub = start(Arc::new(mirror(body.clone(), true))).await.replace("file.bin", "missing.bin");
+    let out = out_path("mirror-404");
+
+    let s = dm_core::download(&ua, &out, &two_links(), with_mirrors(&[&ub])).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    let dropped = entries(&s, &ub);
+    assert!(dropped.iter().all(|l| l.disabled.as_deref().is_some_and(|r| r.contains("404"))), "{dropped:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mirror_without_ranges_is_dropped() {
+    let body = data(2 * 1024 * 1024, 44);
+    let mut a = Srv::new(body.clone(), true);
+    a.delay_all = Some(Duration::from_millis(2));
+    let (a, b) = (Arc::new(a), Arc::new(mirror(body.clone(), false)));
+    let (ua, ub) = (start(a).await, start(b).await);
+    let out = out_path("mirror-norange");
+
+    let s = dm_core::download(&ua, &out, &two_links(), with_mirrors(&[&ub])).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    assert!(s.ranged, "the primary supports ranges: still a multi-network download");
+    let dropped = entries(&s, &ub);
+    assert!(dropped.iter().all(|l| l.disabled.as_deref().is_some_and(|r| r.contains("ranges"))), "{dropped:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn primary_changing_restarts_and_drops_stale_mirror() {
+    let v1 = data(3 * 1024 * 1024, 47);
+    let v2 = data(3 * 1024 * 1024 + 77, 48);
+    let mut a = Srv::new(v1.clone(), true);
+    a.next = Some((3, v2.clone()));
+    a.delay_all = Some(Duration::from_millis(2));
+    let mut b = mirror(v1, true); // still has the old version
+    b.delay_all = Some(Duration::from_millis(2));
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (ua, ub) = (start(a.clone()).await, start(b).await);
+    let out = out_path("mirror-changed");
+
+    let s = dm_core::download(&ua, &out, &two_links(), with_mirrors(&[&ub])).await.unwrap();
+
+    assert!(a.requests.load(SeqCst) > 3, "the file should have changed mid-download");
+    assert!(std::fs::read(&out).unwrap() == v2, "must be entirely the new version, never a mix");
+    let dropped = entries(&s, &ub);
+    assert!(dropped.iter().all(|l| l.disabled.is_some()), "the stale mirror must be dropped: {dropped:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn primary_without_ranges_still_defines_the_file() {
+    let body = data(2 * 1024 * 1024, 49);
+    let a = Arc::new(Srv::new(body.clone(), false));
+    let ub = start(Arc::new(mirror(data(2 * 1024 * 1024 + 9, 50), true))).await;
+    let ua = start(a).await;
+    let out = out_path("mirror-primary-norange");
+
+    let s = dm_core::download(&ua, &out, &two_links(), with_mirrors(&[&ub])).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body, "must be the primary's file, not the mirror's");
+    assert!(!s.ranged);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unreachable_primary_falls_back_to_mirror() {
+    let body = data(2 * 1024 * 1024, 45);
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let ua = format!("http://{closed}/file.bin"); // nothing listens there any more
+    let ub = start(Arc::new(mirror(body.clone(), true))).await;
+    let out = out_path("mirror-primary-down");
+
+    let s = dm_core::download(&ua, &out, &two_links(), with_mirrors(&[&ub])).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    assert!(entries(&s, &ua).iter().all(|l| l.bytes == 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resumes_from_mirror_when_primary_is_down() {
+    let body = data(4 * 1024 * 1024, 46);
+    let (a, b) = (Arc::new(Srv::new(body.clone(), true)), Arc::new(mirror(body.clone(), true)));
+    // Together they serve 3 MiB of 4, then every request fails.
+    a.byte_budget.store(1536 * 1024, SeqCst);
+    b.byte_budget.store(1536 * 1024, SeqCst);
+    let (ua, ub) = (start(a.clone()).await, start(b.clone()).await);
+    let out = out_path("mirror-resume");
+
+    let first = dm_core::download(&ua, &out, &two_links(), with_mirrors(&[&ub])).await;
+    assert!(matches!(first, Err(Error::AllLinksFailed(_))), "got {first:?}");
+    let journal = std::fs::read_to_string(out.with_extension("bin.dm.json")).unwrap();
+    assert!(journal.contains("mirror-v1"), "the journal should know the mirror's version: {journal}");
+
+    // The primary stays down (500); only the mirror answers, with its own version.
+    b.byte_budget.store(u64::MAX, SeqCst);
+    b.served.store(0, SeqCst);
+    let s = dm_core::download(&ua, &out, &two_links(), with_mirrors(&[&ub])).await.unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    assert!(s.resumed_bytes >= 1024 * 1024, "should resume, resumed {}", s.resumed_bytes);
+    assert!(b.served.load(SeqCst) <= body.len() as u64 - s.resumed_bytes + 1024 * 1024, "re-fetched resumed data");
 }

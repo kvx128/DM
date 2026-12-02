@@ -1,6 +1,7 @@
 //! Resume journal: which chunks of a partial download are already on disk.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -12,20 +13,37 @@ pub struct Journal {
     pub url: String,
     pub total: u64,
     pub chunk_size: u64,
-    /// Strong ETag or Last-Modified; resume is only allowed when this is present.
+    /// The URL's version (strong ETag or Last-Modified). Kept for journals written
+    /// before mirrors; alidators is what is used.
     pub validator: Option<String>,
+    /// Each server's version of the file, by URL (servers rarely agree on these).
+    /// Resume is only allowed from a server listed here.
+    #[serde(default)]
+    pub validators: BTreeMap<String, String>,
     /// Indices of chunks fully written to the part file.
     pub done: Vec<u32>,
 }
 
 impl Journal {
-    pub fn new(url: &str, total: u64, chunk_size: u64, validator: Option<String>, done: Vec<u32>) -> Self {
-        Self { version: VERSION, url: url.to_string(), total, chunk_size, validator, done }
+    pub fn new(
+        url: &str,
+        total: u64,
+        chunk_size: u64,
+        validators: BTreeMap<String, String>,
+        done: Vec<u32>,
+    ) -> Self {
+        let validator = validators.get(url).cloned();
+        Self { version: VERSION, url: url.to_string(), total, chunk_size, validator, validators, done }
     }
 
     pub fn load(path: &Path) -> Option<Journal> {
         let text = std::fs::read_to_string(path).ok()?;
-        let j: Journal = serde_json::from_str(&text).ok()?;
+        let mut j: Journal = serde_json::from_str(&text).ok()?;
+        if j.validators.is_empty()
+            && let Some(v) = &j.validator
+        {
+            j.validators.insert(j.url.clone(), v.clone());
+        }
         (j.version == VERSION && j.chunk_size > 0).then_some(j)
     }
 
