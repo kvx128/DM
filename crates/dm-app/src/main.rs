@@ -19,6 +19,23 @@ type Queue = Arc<Manager>;
 /// Set once the user really quits (tray menu): the close button then closes.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
+/// Whether the main window can be seen (not hidden in the tray, not minimized).
+static SHOWN: AtomicBool = AtomicBool::new(true);
+
+/// Tell the page when the window is hidden or shown. WebView2 keeps `document.hidden`
+/// false while the window is hidden to the tray, so the page can't tell by itself and
+/// would keep asking for the queue's state twice a second with nobody looking.
+fn note_shown(app: &AppHandle, shown: bool) {
+    if SHOWN.swap(shown, Ordering::SeqCst) != shown {
+        let _ = app.emit("dm://shown", shown);
+    }
+}
+
+#[tauri::command]
+fn window_shown() -> bool {
+    SHOWN.load(Ordering::SeqCst)
+}
+
 /// Something for the window to open: a link caught in the browser, a torrent, a
 /// magnet. Kept until the page takes it, so nothing is lost while it is still loading
 /// (the browser may have just started the app).
@@ -62,6 +79,7 @@ fn show_main(app: &AppHandle) {
         let _ = w.set_always_on_top(true);
         let _ = w.set_focus();
         let _ = w.set_always_on_top(false);
+        note_shown(app, true);
     }
 }
 
@@ -412,18 +430,30 @@ fn main() {
             Ok(())
         })
         .on_window_event(|w, e| {
-            // The close button hides the window; dm keeps downloading in the tray.
-            if let WindowEvent::CloseRequested { api, .. } = e
-                && w.label() == "main"
-                && !QUITTING.load(Ordering::SeqCst)
-                && w.app_handle().state::<Queue>().close_to_tray()
-            {
-                api.prevent_close();
-                let _ = w.hide();
+            if w.label() != "main" {
+                return;
+            }
+            match e {
+                // The close button hides the window; dm keeps downloading in the tray.
+                WindowEvent::CloseRequested { api, .. }
+                    if !QUITTING.load(Ordering::SeqCst)
+                        && w.app_handle().state::<Queue>().close_to_tray() =>
+                {
+                    api.prevent_close();
+                    let _ = w.hide();
+                    note_shown(w.app_handle(), false);
+                }
+                // Minimizing and restoring arrive as resizes.
+                WindowEvent::Resized(_) | WindowEvent::Focused(true) => {
+                    let shown = w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false);
+                    note_shown(w.app_handle(), shown);
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
             state,
+            window_shown,
             add,
             pause,
             resume,

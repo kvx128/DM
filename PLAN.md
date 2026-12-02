@@ -741,7 +741,7 @@ npx @tauri-apps/cli@2 build --config installer/bundle.json
 **Problems found:**
 - The silent uninstall gave up when McAfee held the exe after dm had run. Restart Manager can't close McAfee ("permission denied"). The hooks used to undo dm's registrations before that check, which left a half-registered dm. The undo now runs after the check. An uninstall right after installing (exe never run) went through cleanly.
 - Opening a .torrent from Explorer brought up Windows 11's "choose an app" prompt. An installer can't make itself the default silently; the user picks dm once.
-- When Tauri hides the window, `document.hidden` stays false, so the UI keeps polling every 500 ms while dm sits in the tray. Small, but worth fixing.
+- When Tauri hides the window, `document.hidden` stays false (minimized too), so the page kept asking for the queue's state every 500 ms while dm sat in the tray. Fixed (2026-12-03): dm tells the page when the window is hidden, shown, minimized or restored (`dm://shown`). Measured over DevTools' network events: 11 `state` calls per 5 s while shown, none in the tray or minimized, and back to 11 as soon as the window returns.
 
 **Not done:**
 - Firefox untested (not installed here; release Firefox needs the extension signed through AMO).
@@ -759,5 +759,5 @@ npx @tauri-apps/cli@2 build --config installer/bundle.json
    - re-measure on the phone with a larger file.
 3. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
 4. Know which networks are metered (Windows reports it per connection; Android too), and never send endgame duplicates or optional work over them.
-5. Desktop app (sections 13–14, 16): per-network data caps (a cap on the phone tether is the obvious first use), the tray-polling fix, a signed installer, and the extension on the Chrome, Edge and Firefox stores.
+5. Desktop app (sections 13–14, 16): per-network data caps (a cap on the phone tether is the obvious first use), a signed installer, and the extension on the Chrome, Edge and Firefox stores.
 6. BitTorrent (section 15): a run with tethering on, watched against the phone's counters; later, peers spread over several networks with uploads kept off mobile ones.

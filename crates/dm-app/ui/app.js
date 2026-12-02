@@ -1292,9 +1292,12 @@ function render() {
 }
 
 let refreshing = false;
+// Whether anyone can see the window. dm says so (dm://shown): WebView2 keeps
+// document.hidden false while the window is hidden in the tray or minimized.
+let shown = true;
 async function refresh() {
-  // In the tray (window hidden) there is nothing to draw.
-  if (refreshing || document.hidden) return;
+  // In the tray or minimized there is nothing to draw.
+  if (refreshing || document.hidden || !shown) return;
   refreshing = true;
   try {
     view = await call("state");
@@ -1310,6 +1313,14 @@ buildHead();
 refresh();
 setInterval(refresh, 500);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+if (tauri?.event) {
+  tauri.event.listen("dm://shown", (e) => {
+    shown = e.payload === true;
+    if (shown) refresh();
+  });
+  // In case the window was hidden before the listener was there.
+  call("window_shown").then((s) => { shown = s !== false; }, () => {});
+}
 
 // ---------------------------------------------------------------------------
 // What the browser extension (or Windows, opening a .torrent or magnet link with dm)
