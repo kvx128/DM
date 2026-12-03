@@ -81,7 +81,7 @@ pub fn discover() -> Vec<LinkInfo> {
             LinkInfo {
                 name: i.friendly_name.clone().unwrap_or_else(|| i.name.clone()),
                 device: i.name.clone(),
-                description: i.description.clone(),
+                description: i.description.clone().or_else(|| driver(&i.name)),
                 index: i.index,
                 kind: format!("{:?}", i.if_type),
                 ipv4,
@@ -94,4 +94,17 @@ pub fn discover() -> Vec<LinkInfo> {
         .collect();
     out.sort_by_key(|l| (!l.usable, l.name.clone()));
     out
+}
+
+/// Linux names no adapter; its kernel driver says what it is (`rndis_host`,
+/// `ipheth`: a phone's USB tethering).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn driver(dev: &str) -> Option<String> {
+    let link = std::fs::read_link(format!("/sys/class/net/{dev}/device/driver")).ok()?;
+    Some(format!("driver {}", link.file_name()?.to_string_lossy()))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn driver(_: &str) -> Option<String> {
+    None
 }

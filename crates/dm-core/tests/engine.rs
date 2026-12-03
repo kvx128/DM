@@ -1175,3 +1175,26 @@ async fn resumes_from_mirror_when_primary_is_down() {
     assert!(s.resumed_bytes >= 1024 * 1024, "should resume, resumed {}", s.resumed_bytes);
     assert!(b.served.load(SeqCst) <= body.len() as u64 - s.resumed_bytes + 1024 * 1024, "re-fetched resumed data");
 }
+/// Linux and macOS pin connections to an interface by name (SO_BINDTODEVICE,
+/// IP_BOUND_IF). This runs as an ordinary user in CI, so it also shows the pinning
+/// needs no special permission there.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn links_pinned_to_an_interface_by_name() {
+    let lo = if cfg!(target_os = "macos") { "lo0" } else { "lo" };
+    let body = data(2 * 1024 * 1024, 9);
+    let srv = Arc::new(Srv::new(body.clone(), true));
+    let url = start(srv.clone()).await;
+    let out = out_path("pinned");
+    let links = vec![Link::new("loopback", IpAddr::V4(Ipv4Addr::LOCALHOST)).on_device(lo)];
+
+    dm_core::download(&url, &out, &links, opts()).await.unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), body);
+
+    // Pinned to an interface that can't reach the server, it must fail rather than
+    // quietly use another route.
+    let none = vec![Link::new("nowhere", IpAddr::V4(Ipv4Addr::UNSPECIFIED)).on_device("dm-no-such-if0")];
+    let o = Options { max_retries: 0, ..opts() };
+    let r = tokio::time::timeout(Duration::from_secs(60), dm_core::download(&url, &out_path("pinned-nowhere"), &none, o)).await;
+    assert!(!matches!(r, Ok(Ok(_))), "a download pinned to a missing interface must not succeed");
+}

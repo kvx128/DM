@@ -770,12 +770,17 @@ async fn caught_link_sends_the_browsers_cookie_and_keeps_it_sealed() {
     let saved = std::fs::read_to_string(d.join("state.json")).unwrap();
     assert!(!saved.contains("abc123"), "the cookie must not be saved in the clear");
     assert!(saved.contains("https://example.test/page"));
-    assert!(saved.contains("\"sealed\""));
     drop(m);
 
-    // After a restart it still has it (to resume, say).
+    // After a restart it still has it (to resume, say). Only Windows seals secrets
+    // (DPAPI) for now; elsewhere the cookie isn't saved, and lasts until dm closes.
     let m = manager(&d);
-    assert_eq!(job(&m, id).sends, ["Referer", "User-Agent", "Cookie"]);
+    if cfg!(windows) {
+        assert!(saved.contains("\"sealed\""));
+        assert_eq!(job(&m, id).sends, ["Referer", "User-Agent", "Cookie"]);
+    } else {
+        assert_eq!(job(&m, id).sends, ["Referer", "User-Agent"]);
+    }
     m.shutdown();
 }
 
@@ -1027,4 +1032,30 @@ async fn torrent_speed_limits_hold_and_lift() {
     drop(m);
     let m = manager(&d);
     assert_eq!(m.view().torrent_limits, SpeedLimits { down: None, up: Some(LIMIT as u32) }, "kept");
+}
+
+#[test]
+fn phone_tethers_are_recognised_on_every_system() {
+    let info = |name: &str, device: &str, description: Option<&str>| LinkInfo {
+        name: name.into(),
+        device: device.into(),
+        description: description.map(Into::into),
+        index: 1,
+        kind: "Ethernet".into(),
+        ipv4: Some(Ipv4Addr::LOCALHOST),
+        gateway: None,
+        speed_bps: None,
+        usable: true,
+        reason: None,
+    };
+    // Windows, Linux (by driver, or by name), macOS.
+    assert!(looks_mobile(&info("Ethernet 2", "{GUID}", Some("Remote NDIS based Internet Sharing Device"))));
+    assert!(looks_mobile(&info("enx0a1b2c3d4e5f", "enx0a1b2c3d4e5f", Some("driver cdc_ncm"))));
+    assert!(looks_mobile(&info("eth1", "eth1", Some("driver ipheth"))));
+    assert!(looks_mobile(&info("usb0", "usb0", None)));
+    assert!(looks_mobile(&info("wwan0", "wwan0", None)));
+    assert!(looks_mobile(&info("iPhone USB", "en7", None)));
+    assert!(!looks_mobile(&info("Wi-Fi", "{GUID}", Some("Intel(R) Wi-Fi 6 AX201 160MHz"))));
+    assert!(!looks_mobile(&info("wlp2s0", "wlp2s0", Some("driver iwlwifi"))));
+    assert!(!looks_mobile(&info("Wi-Fi", "en0", None)));
 }

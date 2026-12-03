@@ -13,7 +13,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 /// The native-messaging host name, as registered with the browsers.
 pub const HOST_NAME: &str = "app.dm.host";

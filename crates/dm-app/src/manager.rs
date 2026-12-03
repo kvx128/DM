@@ -2185,8 +2185,15 @@ impl Manager {
 
 /// A phone's USB tether, or a mobile-broadband adapter: often metered.
 fn looks_mobile(n: &LinkInfo) -> bool {
-    let d = n.description.as_deref().unwrap_or("").to_ascii_lowercase();
-    ["remote ndis", "rndis", "mobile", "cellular", "wwan", "broadband", "iphone", "android"].iter().any(|k| d.contains(k))
+    // Windows describes the adapter; Linux gives its driver (rndis_host, cdc_ether and
+    // cdc_ncm for Android tethering, ipheth for an iPhone, qmi_wwan/cdc_mbim for a
+    // modem); macOS names the service ("iPhone USB").
+    let d = format!("{} {}", n.description.as_deref().unwrap_or(""), n.name).to_ascii_lowercase();
+    let dev = n.device.to_ascii_lowercase();
+    ["remote ndis", "rndis", "mobile", "cellular", "wwan", "broadband", "iphone", "android", "ipheth", "cdc_ether", "cdc_ncm", "cdc_mbim"]
+        .iter()
+        .any(|k| d.contains(k))
+        || ["usb", "wwan", "wwp", "rmnet"].iter().any(|p| dev.starts_with(p))
         || n.kind.to_ascii_lowercase().contains("wwan")
 }
 
