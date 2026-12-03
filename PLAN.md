@@ -825,7 +825,49 @@ The Schedule button (or the status bar) sets times when downloads may run: a dai
 - Afterwards the uninstall removed the host registrations, and the magnet key matched the export taken before installing.
 - Not re-run in Chrome after the extension change. The change only adds Firefox's case; in Chrome a paused download is still "in_progress".
 
-## 21. Next step
+## 21. Linux and macOS (2026-12-03)
+
+The same code builds for Linux and macOS (`docs/linux-macos.md`).
+
+- **Picking a network:** Linux and macOS route by destination, so a source address alone doesn't choose the network. Each connection is also pinned to its interface by name: reqwest's `interface()`, which uses `SO_BINDTODEVICE` on Linux and `IP_BOUND_IF` on macOS. Torrents pass the interface name to the patched dualstack-sockets (Windows still passes the index).
+- **Phone tethers:** recognised by the kernel driver on Linux (`rndis_host`, `cdc_ether`, `cdc_ncm`, `ipheth`, `qmi_wwan`, `cdc_mbim`, read from `/sys/class/net/<if>/device/driver`) or the name (`usb*`, `wwan*`, `wwp*`, `rmnet*`), and by the service name on macOS ("iPhone USB").
+- **Browser bridge:** a Unix socket only the user can use (mode 0600) instead of the named pipe: `$XDG_RUNTIME_DIR/dm-app-<user>.sock`, or the temporary folder. A socket left by a dm that has gone is replaced. `scripts/install-native-host.sh` registers dm-host with Chrome, Chromium, Edge, Brave, Vivaldi and Firefox for the user. It was tried against a scratch home folder on Windows' sh: the manifests were written with dm-host's absolute path and removed again.
+- **"Open" and "Show in folder":** `open` / `open -R` on macOS, `xdg-open` on Linux.
+- **CI:** `.github/workflows/ci.yml` builds, tests and runs clippy (`-D warnings`) on ubuntu-latest and windows-latest on every push. macOS joins once the repository is public: macOS runners are free only for public repositories.
+  - First Linux run: everything built. One test failed: it expected a browser's cookie to survive a restart, but cookies are sealed only with Windows' DPAPI. Elsewhere they aren't saved, and the test now says so.
+  - Second run (6d68af0): green on both systems. It included a new test that downloads with the link pinned to `lo` by name, as the runner's ordinary user, and checks that a missing interface fails instead of using another route. So `SO_BINDTODEVICE` needs no special permission on the runner's kernel. The Unix-socket bridge tests passed there too.
+- **Not done:**
+  - macOS hasn't been compiled. reqwest 0.13.5 does have `interface()` on macOS.
+  - Nothing has run on a real Linux or macOS machine with two networks.
+  - No .deb, AppImage or .dmg yet.
+  - .torrent files and magnet links aren't registered with the system.
+  - Cookies aren't kept across restarts (Secret Service and Keychain aren't wired up).
+
+## 22. Android (2026-12-03)
+
+The app is now a Tauri mobile app too (`docs/android.md`). The window, queue, engine and UI are the desktop's.
+
+- **Both networks at once:** Android lets an app put a socket on a network only with `android_setsocknetwork(network, fd)` before it connects. reqwest makes its own sockets, so dm runs one SOCKS5 proxy per network on 127.0.0.1 (`dm-core/src/pinned.rs`). The proxy pins its outgoing connections to its network, and that network's clients use it (`socks5h`). The engine is unchanged.
+  - Tested on Windows with a stand-in for the pin: downloads went through the proxy, by name and by address, and its outgoing socket went to the pin.
+- **The networks:** `Networks.kt` lists them for the Rust side (JNI, loaded through the app's class loader), with handle, interface, Wi-Fi or mobile, and whether Android has confirmed internet. The first call asks Android to keep mobile data up next to Wi-Fi (`requestNetwork`, `CHANGE_NETWORK_STATE`). Mobile data counts as a phone network, as the tether does on Windows. IPv6-only mobile networks (464XLAT) are shown with the translator's 192.0.0.4.
+- **Torrents are refused on Android:** librqbit makes its own sockets, which dm can't keep off mobile data there.
+- **Build:** librqbit's SHA-1 wrapper used OpenSSL on Android, which doesn't cross-build here, so `patches/librqbit-sha1-wrapper` uses the pure-Rust `sha1`/`sha2` there. `gen/android` is the generated project with dm's edits.
+  - A debug APK for arm64 builds (293 MB with debug symbols).
+  - The phone adapter moved 69 KB during the whole Gradle run (its usual idle traffic); the downloads went over Wi-Fi.
+  - The desktop app still starts and answers after the code moved into the library.
+- **Not done:** it hasn't run on a phone yet. That needs the phone plugged in with USB debugging on; `adb devices` showed none. Still to do there:
+  - the app starts, and lists Wi-Fi and Mobile data;
+  - a download uses both (from the 300 MB mobile budget, a few tens of MB at most);
+  - mobile data stops at its cap.
+
+## 23. iOS (2026-12-03)
+
+Not built: iOS apps build only on a Mac with Xcode. `docs/ios.md` covers:
+- what carries over: Tauri's iOS target, and the macOS pinning (`IP_BOUND_IF`) for `en0` and `pdp_ip0`;
+- what iOS doesn't allow: long background downloads, native messaging, and likely torrents in the App Store;
+- the steps on a Mac.
+
+## 24. Next step
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
 2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Two similar mirrors on the phone didn't add up, because the per-network connection budget is the limit (section 12). Next:
@@ -835,3 +877,5 @@ The Schedule button (or the status bar) sets times when downloads may run: a dai
 4. Know which networks are metered (Windows reports it per connection; Android too), and never send endgame duplicates or optional work over them.
 5. Desktop app (sections 13–14, 16–20): a real code-signing certificate, and submitting the extension to the Chrome, Edge and Firefox stores (both need the publisher's accounts). Caps could also learn from the adapter's own counter instead of a fixed 94%.
 6. BitTorrent (sections 15, 19): peers spread over several networks, with uploads kept off mobile ones; a per-torrent network choice.
+7. Android (section 22): run it on a phone; then a foreground service for downloads in the background, share-to-dm for links, and torrents once their sockets can be pinned.
+8. Linux and macOS (section 21): installers, and a run on real machines with two networks.
