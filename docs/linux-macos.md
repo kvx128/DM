@@ -46,7 +46,7 @@ Copies also go next to `dm-host`, which reads the allowed extension IDs from the
 
 Remove the registration with `scripts/install-native-host.sh --remove`.
 
-Firefox installed as a Snap or Flatpak can't start programs outside its sandbox, so the extension can't reach dm there. Use Firefox from the distribution's own package or from mozilla.org.
+Firefox installed as a Snap or Flatpak runs in a sandbox and may not be able to start dm-host (untested). If the extension says dm's helper isn't installed, try Firefox from the distribution's own package or from mozilla.org.
 
 The app and `dm-host` talk over a socket only you can use: `$XDG_RUNTIME_DIR/dm-app-<user>.sock` on Linux, and the per-user temporary folder on macOS.
 

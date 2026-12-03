@@ -4,7 +4,7 @@ There is no iOS build yet. It can't be built here: iOS apps are built only on a 
 
 ## What carries over
 
-- The app's code and window: Tauri 2 builds for iOS from the same crate (`tauri ios init`, then `tauri ios build`). The app is already split for it: `dm_app::run()` is the mobile entry point, and the tray, browser bridge and file associations are desktop-only (`cfg(desktop)`).
+- The app's code and window: Tauri 2 builds for iOS from the same crate (`tauri ios init`, then `tauri ios build`). The app is already split for it: `dm_app_lib::run()` is the mobile entry point, and the tray, browser bridge and file associations are desktop-only (`cfg(desktop)`).
 - The download engine: per-network connections on iOS use `IP_BOUND_IF` with the interface's index. That is the macOS mechanism, and dm-core already pins connections that way on macOS and iOS (`reqwest`'s `interface()`).
 
 ## Using Wi-Fi and mobile data together

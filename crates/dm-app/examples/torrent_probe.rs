@@ -6,7 +6,7 @@
 //! Bound to an interface with no way out (e.g. a host-only adapter), it must reach
 //! nothing: no DHT nodes, no peers, no data. That shows nothing gets around the binding.
 
-use dm_app::torrents::{self, Net, TorrentOptions};
+use dm_app_lib::torrents::{self, Net, TorrentOptions};
 use librqbit::{AddTorrent, AddTorrentOptions};
 use std::time::{Duration, Instant};
 

@@ -12,8 +12,10 @@
 //!
 //! Names are resolved with the system's default resolver, not the pinned network's:
 //! simpler, and a CDN's answer for one network works on the other.
-//! Other apps on the phone could connect to the proxy too; they get nothing they
-//! couldn't do themselves (any app may use any network it can see).
+//!
+//! Any app on the phone can connect to 127.0.0.1, so the proxies take only clients
+//! that know this run's random secret (SOCKS5 user name and password, RFC 1929).
+//! Otherwise an app the user had kept off mobile data could use it through dm.
 
 use std::collections::HashMap;
 use std::io;
@@ -36,7 +38,26 @@ pub fn set_networks(by_device: HashMap<String, u64>) {
 /// `None` if the device has no known network.
 pub fn proxy_for(device: &str) -> Option<String> {
     let handle = *NETWORKS.lock().unwrap().as_ref()?.get(device)?;
-    proxy_port(handle).ok().map(|p| format!("socks5h://127.0.0.1:{p}"))
+    proxy_port(handle).ok().map(|p| format!("socks5h://{USER}:{}@127.0.0.1:{p}", secret()))
+}
+
+const USER: &str = "dm";
+
+/// 128 random bits for this run, as hex (std's hasher keys come from the OS's
+/// random source).
+fn secret() -> &'static str {
+    static S: OnceLock<String> = OnceLock::new();
+    S.get_or_init(|| {
+        use std::hash::{BuildHasher, Hasher};
+        (0..2u64)
+            .map(|i| {
+                let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+                h.write_u64(i);
+                h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+                format!("{:016x}", h.finish())
+            })
+            .collect()
+    })
 }
 
 fn proxy_port(handle: u64) -> io::Result<u16> {
@@ -44,7 +65,7 @@ fn proxy_port(handle: u64) -> io::Result<u16> {
     if let Some(p) = map.get(&handle) {
         return Ok(*p);
     }
-    let port = start(handle, pin)?;
+    let port = start(handle, pin, secret())?;
     map.insert(handle, port);
     Ok(port)
 }
@@ -68,8 +89,9 @@ fn pin(_: &TcpSocket, _: u64) -> io::Result<()> {
 
 type Pin = fn(&TcpSocket, u64) -> io::Result<()>;
 
-/// Start a proxy for `handle` on its own thread; its port.
-fn start(handle: u64, pin: Pin) -> io::Result<u16> {
+/// Start a proxy for `handle`, for clients that know `secret`, on its own thread; its
+/// port.
+fn start(handle: u64, pin: Pin, secret: &'static str) -> io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let port = listener.local_addr()?.port();
@@ -80,7 +102,7 @@ fn start(handle: u64, pin: Pin) -> io::Result<u16> {
             loop {
                 if let Ok((conn, _)) = listener.accept().await {
                     tokio::spawn(async move {
-                        let _ = serve(conn, handle, pin).await;
+                        let _ = serve(conn, handle, pin, secret).await;
                     });
                 }
             }
@@ -89,17 +111,30 @@ fn start(handle: u64, pin: Pin) -> io::Result<u16> {
     Ok(port)
 }
 
-/// One SOCKS5 CONNECT (RFC 1928), no authentication.
-async fn serve(mut c: TcpStream, handle: u64, pin: Pin) -> io::Result<()> {
+/// One SOCKS5 CONNECT (RFC 1928), with user name and password (RFC 1929).
+async fn serve(mut c: TcpStream, handle: u64, pin: Pin, secret: &str) -> io::Result<()> {
     let mut head = [0u8; 2];
     c.read_exact(&mut head).await?;
     let mut methods = vec![0u8; head[1] as usize];
     c.read_exact(&mut methods).await?;
-    if head[0] != 5 || !methods.contains(&0) {
+    if head[0] != 5 || !methods.contains(&2) {
         c.write_all(&[5, 0xff]).await?;
         return Ok(());
     }
-    c.write_all(&[5, 0]).await?;
+    c.write_all(&[5, 2]).await?;
+    let mut v = [0u8; 2];
+    c.read_exact(&mut v).await?;
+    let mut user = vec![0u8; v[1] as usize];
+    c.read_exact(&mut user).await?;
+    let mut n = [0u8; 1];
+    c.read_exact(&mut n).await?;
+    let mut pass = vec![0u8; n[0] as usize];
+    c.read_exact(&mut pass).await?;
+    if v[0] != 1 || user != USER.as_bytes() || pass != secret.as_bytes() {
+        c.write_all(&[1, 1]).await?;
+        return Ok(());
+    }
+    c.write_all(&[1, 0]).await?;
 
     let mut req = [0u8; 4];
     c.read_exact(&mut req).await?;
@@ -184,11 +219,15 @@ mod tests {
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
 
         crate::install_tls();
-        let port = start(42, record).unwrap();
-        let client = reqwest::Client::builder()
-            .proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}")).unwrap())
-            .build()
-            .unwrap();
+        let port = start(42, record, "s3cret").unwrap();
+        let via = |url: String| reqwest::Client::builder().proxy(reqwest::Proxy::all(url).unwrap()).build().unwrap();
+        // Only with the secret.
+        for wrong in [format!("socks5h://127.0.0.1:{port}"), format!("socks5h://dm:guess@127.0.0.1:{port}")] {
+            let r = via(wrong.clone()).get(format!("http://{addr}/f")).send().await;
+            assert!(r.is_err(), "{wrong} must be refused");
+        }
+        assert_eq!(PINNED.load(Ordering::SeqCst), 0, "nothing was connected for them");
+        let client = via(format!("socks5h://dm:s3cret@127.0.0.1:{port}"));
         // By name (the proxy resolves it) and by address.
         for url in [format!("http://localhost:{}/f", addr.port()), format!("http://{addr}/f")] {
             let body = client.get(&url).send().await.unwrap().text().await.unwrap();
@@ -197,7 +236,8 @@ mod tests {
         assert_eq!(PINNED.load(Ordering::SeqCst), 42, "the outgoing socket was put on the network");
 
         set_networks(HashMap::from([("rmnet_data0".to_string(), 7)]));
-        assert!(proxy_for("rmnet_data0").unwrap().starts_with("socks5h://127.0.0.1:"));
+        let url = proxy_for("rmnet_data0").unwrap();
+        assert!(url.starts_with(&format!("socks5h://dm:{}@127.0.0.1:", secret())) && secret().len() == 32, "{url}");
         assert_eq!(proxy_for("wlan0"), None);
     }
 }

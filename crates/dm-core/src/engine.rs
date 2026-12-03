@@ -425,11 +425,17 @@ pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, S
         None => builder,
     };
     let builder = builder.no_proxy().local_address(link.local_ip);
-    // Android: through the network's own proxy (see `pinned`).
+    // Android: through the network's own proxy (see `pinned`). Without one, a
+    // connection would go out on Android's default network, which may be mobile data
+    // whatever this link is called: refuse instead.
     #[cfg(target_os = "android")]
-    let builder = match link.device.as_deref().and_then(crate::pinned::proxy_for) {
-        Some(p) => builder.local_address(None).proxy(reqwest::Proxy::all(p).map_err(|e| Error::Client(err_chain(&e)))?),
-        None => builder,
+    let builder = {
+        let p = link
+            .device
+            .as_deref()
+            .and_then(crate::pinned::proxy_for)
+            .ok_or_else(|| Error::Client(format!("can't put connections on {}", link.name)))?;
+        builder.local_address(None).proxy(reqwest::Proxy::all(p).map_err(|e| Error::Client(err_chain(&e)))?)
     };
     builder
         .default_headers(extra)

@@ -443,6 +443,15 @@ fn opener() -> &'static str {
     }
 }
 
+/// Whether dm can create files in `dir`.
+#[cfg(mobile)]
+fn writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join(".dm-write-test");
+    let ok = std::fs::create_dir_all(dir).is_ok() && std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
 /// The app: `main` on the desktop, the entry point on Android.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -484,7 +493,16 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .setup(move |app| {
+            #[cfg(desktop)]
             let folder = app.path().download_dir().unwrap_or_else(|_| std::env::temp_dir());
+            // Android: the shared Downloads folder if dm may write there, else the app's
+            // own folder (the temporary folder isn't writable for apps).
+            #[cfg(mobile)]
+            let folder = {
+                let own = app.path().app_local_data_dir().map(|d| d.join("Downloads")).unwrap_or_else(|_| std::env::temp_dir());
+                let _ = std::fs::create_dir_all(&own);
+                app.path().download_dir().ok().filter(|d| writable(d)).unwrap_or(own)
+            };
             let store = app.path().app_local_data_dir().ok().map(|d| d.join("queue.json"));
             #[cfg(not(target_os = "android"))]
             let discover: crate::manager::Discover = Arc::new(dm_core::discover);

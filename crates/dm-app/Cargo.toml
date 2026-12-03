@@ -5,9 +5,10 @@ edition = "2024"
 description = "dm desktop app: downloads over every network at once"
 
 [lib]
-name = "dm_app"
+name = "dm_app_lib"
 path = "src/lib.rs"
-# cdylib: the Android app loads the app as a shared library.
+# cdylib: the Android app loads the app as a shared library. Not named like the
+# dm-app program: on Windows both would write dm_app.pdb.
 crate-type = ["rlib", "cdylib"]
 
 [[bin]]

@@ -9,6 +9,8 @@ Android turns mobile data off while Wi-Fi is connected, and doesn't let an app c
 1. `Networks.kt` (in the Android project) asks Android to keep a mobile-data network up while dm runs (`ConnectivityManager.requestNetwork`, which needs the `CHANGE_NETWORK_STATE` permission). Nothing is sent over it until dm downloads over it.
 2. It lists the networks Android has: handle, interface, Wi-Fi or mobile, whether Android has confirmed internet access. The Rust side (`crates/dm-app/src/android.rs`) reads the list through JNI.
 3. Each network gets a small SOCKS5 proxy inside dm, on 127.0.0.1. Its outgoing connections are put on that network with `android_setsocknetwork` before they connect (`crates/dm-core/src/pinned.rs`). That network's downloads go through its proxy. Everything else in the engine is the same as on the desktop.
+   - The proxies take only clients that know a random secret made at each start (SOCKS5 user name and password). Other apps on the phone can't use them to reach mobile data.
+   - A download that can't be pinned (no proxy for its network) fails instead of going out on Android's default network.
 
 Mobile data is marked as a phone network, as a phone tether is on the desktop, so the per-network caps, "Mobile data" switch and the rule that torrents never use it all apply.
 
@@ -17,9 +19,10 @@ Names are looked up with the phone's default resolver, not per network. Many mob
 ## Not there yet
 
 - **Torrents** are off on Android. The torrent library makes its own sockets, and Android gives an app no way to keep those on Wi-Fi, so they could use mobile data.
-- **No browser integration**: Android browsers have no native messaging. Share a link to dm, or paste it in, instead. Share targets aren't wired up yet.
-- **Opening a finished file** from dm: use the Files app (Downloads).
+- **No browser integration**: Android browsers have no native messaging. Paste links into dm; sharing a link to dm from another app isn't wired up yet.
+- **Opening a finished file** from dm isn't wired up. Files go to the phone's Downloads folder when dm may write there, else to dm's own folder.
 - **Background downloads**: Android may stop dm when it is in the background for long. A foreground service with a notification would keep it going.
+- **VPNs**: with a VPN on, Android will likely refuse to put dm's connections on the networks underneath it, and dm would have no network to use. Untested.
 - **Signed release builds**: debug APKs only so far. A release needs a signing key (`keystore.properties`, kept out of git).
 
 ## Building
