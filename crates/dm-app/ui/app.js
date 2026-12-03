@@ -624,6 +624,8 @@ $("t-remove").addEventListener("click", removeSelected);
 $("t-resume-all").addEventListener("click", () => call("resume_all").then(refresh));
 $("t-pause-all").addEventListener("click", () => call("pause_all").then(refresh));
 $("t-settings").addEventListener("click", openSettings);
+$("t-schedule").addEventListener("click", openSchedule);
+$("st-schedule").addEventListener("click", openSchedule);
 $("search").addEventListener("input", render);
 $("max-active").addEventListener("change", (e) => call("set_max_active", { n: Number(e.target.value) }).then(refresh));
 $("reset-usage").addEventListener("click", async () => {
@@ -637,6 +639,9 @@ function renderToolbar() {
   $("t-remove").disabled = !js.length;
   $("t-resume-all").disabled = !view.jobs.some((j) => j.state === "paused");
   $("t-pause-all").disabled = !view.jobs.some((j) => j.state === "running" || j.state === "queued");
+  const sch = view.schedule;
+  $("t-schedule").classList.toggle("on", !!sch?.on);
+  $("t-schedule").title = sch?.on ? `Downloads run ${schWindow(sch)}` : "Download only at set times";
   setText($("sp-down"), fmtBps(view.bps) === "–" ? "0 kbit/s" : fmtBps(view.bps));
   const up = view.up_bps || 0;
   setText($("sp-up"), fmtBps(up) === "–" ? "0 kbit/s" : fmtBps(up));
@@ -956,9 +961,71 @@ function renderStatus() {
   const ma = $("max-active");
   if (document.activeElement !== ma) ma.value = String(view.max_active);
   setText($("st-lookup"), view.lookup_network ? `Lookups over ${view.lookup_network}` : "");
+  const sch = view.schedule, bits = [];
+  if (sch?.on) bits.push(view.schedule_open ? `Scheduled ${schWindow(sch)}: running now` : `Scheduled: starts ${view.schedule_next}`);
+  if (view.when_done === "quit") bits.push("dm quits when the queue is done");
+  $("st-schedule").hidden = !bits.length;
+  setText($("st-schedule"), bits.join(" · "));
   const used = view.networks.filter((x) => x.used > 0).map((x) => `${x.name} ${fmtBytes(x.used)}`).join(" · ");
   setText($("st-data"), used ? `Data used: ${used}` : "");
 }
+
+// ---------------------------------------------------------------------------
+// Schedule dialog
+// ---------------------------------------------------------------------------
+
+const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const hhmm = (min) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+const minutesOf = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+
+// "23:00–06:00", "23:00–06:00 on weekdays", "all day on Sat, Sun"
+function schWindow(s) {
+  const all = (s.days & 0x7f) === 0x7f;
+  const days = all ? "" : (s.days & 0x7f) === 0x1f ? " on weekdays" : (s.days & 0x7f) === 0x60 ? " at weekends"
+    : ` on ${DAY_NAMES.filter((_, i) => s.days & (1 << i)).join(", ")}`;
+  const time = s.start === s.stop ? "all day" : `${hhmm(s.start)}–${hhmm(s.stop)}`;
+  return time + days;
+}
+
+(function buildDays() {
+  const box = $("sch-days");
+  DAY_NAMES.forEach((d, i) => {
+    const l = el("label");
+    const c = el("input");
+    c.type = "checkbox";
+    c.dataset.bit = String(i);
+    l.append(c, d);
+    box.append(l);
+  });
+})();
+
+function syncSchedule() { $("sch-times").disabled = !$("sch-on").checked; }
+$("sch-on").addEventListener("change", syncSchedule);
+
+function openSchedule() {
+  const s = view.schedule || { on: false, days: 0x7f, start: 0, stop: 360 };
+  $("sch-on").checked = s.on;
+  for (const c of $("sch-days").querySelectorAll("input")) c.checked = !!(s.days & (1 << Number(c.dataset.bit)));
+  $("sch-start").value = hhmm(s.start);
+  $("sch-stop").value = hhmm(s.stop);
+  $("sch-done").value = view.when_done || "nothing";
+  $("sch-error").hidden = true;
+  syncSchedule();
+  $("dlg-schedule").showModal();
+}
+
+$("sch-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  let days = 0;
+  for (const c of $("sch-days").querySelectorAll("input")) if (c.checked) days |= 1 << Number(c.dataset.bit);
+  const schedule = { on: $("sch-on").checked, days, start: minutesOf($("sch-start").value), stop: minutesOf($("sch-stop").value) };
+  try {
+    await call("set_schedule", { schedule });
+    await call("set_when_done", { when: $("sch-done").value });
+    $("dlg-schedule").close();
+    refresh();
+  } catch (err) { showErr("sch-error", String(err)); }
+});
 
 // ---------------------------------------------------------------------------
 // Add-link dialog
@@ -1460,6 +1527,8 @@ function previewBackend() {
     lookup_choice: "",
     lookup_mobile: false,
     off: new Set(),
+    schedule: { on: true, days: 0x7f, start: 23 * 60, stop: 6 * 60 },
+    when_done: "nothing",
     caps: { "Sample network B": { limit: 1536 * MiB, period: { every: "day" }, used: 900 * MiB, stop_at: Math.floor(1536 * MiB * 0.94), reached: false, resets: "2026-12-04" } },
     groups: [{ name: "Example mirrors", bases: ["https://mirror-one.example/pub/", "https://mirror-two.example/pub/"] }],
     jobs: [
@@ -1503,7 +1572,12 @@ function previewBackend() {
   const job = (id) => s.jobs.find((j) => j.id === id);
   return async (cmd, a) => {
     switch (cmd) {
-      case "state": return { jobs: s.jobs, networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A" };
+      case "state": return { jobs: s.jobs, networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
+        schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done };
+      case "set_schedule":
+        if (a.schedule.on && !a.schedule.days) throw "Pick at least one day";
+        s.schedule = a.schedule; return;
+      case "set_when_done": s.when_done = a.when; return;
       case "pause": { const j = job(a.id); if (j) { j.state = "paused"; j.bps = 0; } return; }
       case "resume": { const j = job(a.id); if (j) j.state = "running"; return; }
       case "remove": s.jobs = s.jobs.filter((j) => j.id !== a.id); return;

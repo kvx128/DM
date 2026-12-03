@@ -4,7 +4,8 @@
 
 use crate::caps::{Cap, CapView, Period, SavedCap};
 use crate::torrents::{self, Info, Meter, Net, NewTorrent, PeerView, Snapshot, TFile, TorrentOptions};
-use chrono::NaiveDate;
+use crate::schedule::{Schedule, WhenDone};
+use chrono::{NaiveDate, NaiveDateTime};
 use dm_core::mirrors::{Found, MirrorGroup, Tested};
 use dm_core::{DATA_CAP_REACHED, Link, LinkInfo, LinkProgress, Options, Progress, Summary};
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session};
@@ -26,7 +27,7 @@ const NETWORKS_FRESH: Duration = Duration::from_secs(2);
 /// Data use is saved at least this often while downloads run.
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 /// How often caps are checked for a new day or month.
-const CAP_CHECK_EVERY: Duration = Duration::from_secs(60);
+const TICK_EVERY: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -253,6 +254,12 @@ pub struct View {
     pub lookup_choice: Option<String>,
     pub browser_ask: bool,
     pub close_to_tray: bool,
+    pub schedule: Schedule,
+    /// Downloads may run now (always, with the schedule off).
+    pub schedule_open: bool,
+    /// When the schedule next lets downloads run, if it doesn't now: "23:00", "Tue 23:00".
+    pub schedule_next: Option<String>,
+    pub when_done: WhenDone,
 }
 
 /// What survives a restart.
@@ -277,6 +284,8 @@ struct Saved {
     /// Data caps by network name.
     #[serde(default)]
     caps: BTreeMap<String, SavedCap>,
+    #[serde(default)]
+    schedule: Schedule,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -658,6 +667,10 @@ struct Inner {
     close_to_tray: bool,
     /// Data caps by network name.
     caps: BTreeMap<String, Cap>,
+    schedule: Schedule,
+    /// Whether the schedule let downloads run when last checked.
+    sched_open: bool,
+    when_done: WhenDone,
 }
 
 impl Inner {
@@ -710,8 +723,10 @@ pub struct Manager {
     /// The BitTorrent session and the network it is bound to (made when first needed,
     /// replaced when torrents move to another network).
     swarm: tokio::sync::Mutex<Option<(Net, Arc<Session>)>>,
-    /// Today's date for data caps, if set (tests); else the local date.
-    today: Mutex<Option<NaiveDate>>,
+    /// The time for data caps and the schedule, if set (tests); else the local time.
+    now: Mutex<Option<NaiveDateTime>>,
+    /// Called (on the runtime) when the queue is done and `when_done` says to quit.
+    on_quit: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Manager {
@@ -783,7 +798,9 @@ impl Manager {
             })
             .collect();
         let next_id = jobs.iter().map(|j| j.id + 1).max().unwrap_or(1);
-        let today = chrono::Local::now().date_naive();
+        let now = chrono::Local::now().naive_local();
+        let today = now.date();
+        let schedule = saved.schedule.check().unwrap_or_default();
         let caps = saved
             .caps
             .into_iter()
@@ -812,6 +829,9 @@ impl Manager {
                 browser_ask: saved.browser_ask.unwrap_or(true),
                 close_to_tray: saved.close_to_tray.unwrap_or(true),
                 caps,
+                schedule,
+                sched_open: schedule.open(now),
+                when_done: WhenDone::Nothing,
             }),
             rt,
             discover,
@@ -821,18 +841,22 @@ impl Manager {
             me: me.clone(),
             torrent_opts: Mutex::new(TorrentOptions::default()),
             swarm: tokio::sync::Mutex::new(None),
-            today: Mutex::new(None),
+            now: Mutex::new(None),
+            on_quit: Mutex::new(None),
         });
-        // Caps that start again each day or month notice the new one within a minute,
-        // window open or not.
+        // Caps that start again each day or month, and the schedule opening or closing,
+        // are noticed within a few seconds, window open or not.
         let weak = Arc::downgrade(&m);
         m.rt.spawn(async move {
-            let mut every = tokio::time::interval(CAP_CHECK_EVERY);
+            let mut every = tokio::time::interval(TICK_EVERY);
             every.tick().await;
             loop {
                 every.tick().await;
                 match weak.upgrade() {
-                    Some(m) => m.check_caps(),
+                    Some(m) => {
+                        m.check_caps();
+                        m.check_schedule();
+                    }
                     None => break,
                 }
             }
@@ -1168,15 +1192,89 @@ impl Manager {
         self.save(&mut g);
     }
 
-    fn today(&self) -> NaiveDate {
-        self.today.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| chrono::Local::now().date_naive())
+    fn now(&self) -> NaiveDateTime {
+        self.now.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| chrono::Local::now().naive_local())
     }
 
-    /// Use this date instead of the local one (tests of caps that reset).
+    fn today(&self) -> NaiveDate {
+        self.now().date()
+    }
+
+    /// Use this date (at noon) instead of the local one (tests of caps that reset).
     #[doc(hidden)]
     pub fn pretend_today(&self, d: Option<NaiveDate>) {
-        *self.today.lock().unwrap_or_else(|e| e.into_inner()) = d;
+        self.pretend_now(d.and_then(|d| d.and_hms_opt(12, 0, 0)));
+    }
+
+    /// Use this time instead of the local one (tests of caps and the schedule).
+    #[doc(hidden)]
+    pub fn pretend_now(&self, t: Option<NaiveDateTime>) {
+        *self.now.lock().unwrap_or_else(|e| e.into_inner()) = t;
         self.check_caps();
+        self.check_schedule();
+    }
+
+    /// Download only at set times (see [`Schedule`]). Running downloads outside the new
+    /// window go back to the queue at once.
+    pub fn set_schedule(&self, s: Schedule) -> Result<(), String> {
+        let s = s.check()?;
+        let mut g = self.lock();
+        g.schedule = s;
+        self.save(&mut g);
+        drop(g);
+        self.check_schedule();
+        Ok(())
+    }
+
+    /// What to do once nothing is left to download (once).
+    pub fn set_when_done(&self, w: WhenDone) {
+        self.lock().when_done = w;
+    }
+
+    /// What "quit" means for [`WhenDone::Quit`] (the app closes itself).
+    pub fn on_quit(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *self.on_quit.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// The schedule opened or closed: start what waits, or send what runs back to the
+    /// queue (it resumes from its journal next time).
+    fn check_schedule(&self) {
+        let now = self.now();
+        let mut g = self.lock();
+        let open = g.schedule.open(now);
+        if open == g.sched_open {
+            return;
+        }
+        g.sched_open = open;
+        if !open {
+            for j in g.jobs.iter_mut().filter(|j| j.state == State::Running) {
+                j.state = State::Queued;
+                self.stop(j, AfterStop::Restart);
+            }
+        }
+        self.pump(&mut g);
+        self.save(&mut g);
+    }
+
+    /// Why queued downloads wait for the schedule, if they do.
+    fn schedule_wait(&self, g: &Inner) -> Option<String> {
+        let now = self.now();
+        let next = g.schedule.next_open(now)?;
+        Some(format!("Waiting for the schedule: downloads start at {}", Schedule::when(now, next)))
+    }
+
+    /// After a download finished or failed: if nothing is left to do and the user asked
+    /// dm to quit then, it does.
+    fn check_done(&self, g: &mut Inner) {
+        if g.when_done == WhenDone::Nothing || g.jobs.iter().any(|j| matches!(j.state, State::Queued | State::Running)) {
+            return;
+        }
+        g.when_done = WhenDone::Nothing;
+        let quit = self.on_quit.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(quit) = quit {
+            // Not under the queue's lock: quitting saves the queue.
+            self.rt.spawn(async move { quit() });
+        }
     }
 
     /// Set network `name`'s data cap: `limit` bytes per `period`; None removes it. A new
@@ -1395,6 +1493,8 @@ impl Manager {
             })
             .collect();
         let lookup_network = self.lookup_link(&mut g).map(|l| l.name);
+        let now = self.now();
+        let schedule_next = g.schedule.next_open(now).map(|t| Schedule::when(now, t));
         let lookup_mobile = networks.iter().any(|n| Some(&n.name) == lookup_network.as_ref() && looks_mobile(n));
         View {
             bps: jobs.iter().map(|j| j.bps).sum(),
@@ -1409,6 +1509,10 @@ impl Manager {
             lookup_choice: g.lookup_network.clone(),
             browser_ask: g.browser_ask,
             close_to_tray: g.close_to_tray,
+            schedule: g.schedule,
+            schedule_open: schedule_next.is_none(),
+            schedule_next,
+            when_done: g.when_done,
         }
     }
 
@@ -1425,7 +1529,14 @@ impl Manager {
 
     /// Start waiting downloads while there is room.
     fn pump(&self, g: &mut Inner) {
-        self.pump_torrents(g);
+        let wait = self.schedule_wait(g);
+        self.pump_torrents(g, wait.as_deref());
+        if let Some(why) = wait {
+            for j in g.jobs.iter_mut().filter(|j| j.t.is_none() && j.state == State::Queued) {
+                j.error = Some(why.clone());
+            }
+            return;
+        }
         // A run that is still shutting down keeps its place until it has. Torrents don't
         // take web downloads' places.
         let mut active = g.jobs.iter().filter(|j| j.t.is_none() && (j.state == State::Running || j.stopping)).count();
@@ -1627,6 +1738,7 @@ impl Manager {
         }
         self.pump(&mut g);
         self.save(&mut g);
+        self.check_done(&mut g);
     }
 
     /// Settings for BitTorrent sessions made from now on (tests use loopback peers).
@@ -1690,7 +1802,7 @@ impl Manager {
             .find_map(|n| Some(Net { name: n.name.clone(), index: n.index, ip: n.ipv4? }))
     }
 
-    fn pump_torrents(&self, g: &mut Inner) {
+    fn pump_torrents(&self, g: &mut Inner, wait: Option<&str>) {
         let tnet = self.torrent_net(g);
         if tnet != g.tnet {
             // Their network changed: runs on the old one start again on the new one.
@@ -1701,6 +1813,10 @@ impl Manager {
             g.tnet = tnet.clone();
         }
         for j in g.jobs.iter_mut().filter(|j| j.t.is_some() && j.state == State::Queued && !j.stopping) {
+            if let Some(why) = wait {
+                j.error = Some(why.to_string());
+                continue;
+            }
             match &tnet {
                 Some(net) => self.start_torrent(j, net.clone()),
                 None => {
@@ -1863,6 +1979,7 @@ impl Manager {
             j.state = State::Failed;
             j.error = Some(e);
             self.save(&mut g);
+            self.check_done(&mut g);
             return Next::Gone;
         }
         let net = j.t.as_ref().and_then(|t| t.net.clone()).unwrap_or_default();
@@ -1898,7 +2015,8 @@ impl Manager {
         t.peers = s.peers;
         t.file_done = s.file_done;
         t.checking = s.checking;
-        if s.finished && !s.checking && j.state == State::Running {
+        let j_done = s.finished && !s.checking && j.state == State::Running;
+        if j_done {
             // Finished: the download's time stops here (sharing isn't counted).
             if let Some(st) = j.run_started.take() {
                 j.active_secs += st.elapsed().as_secs_f64();
@@ -1932,6 +2050,9 @@ impl Manager {
             // Out of data: torrents move to another network, or wait.
             self.pump(&mut g);
         }
+        if j_done {
+            self.check_done(&mut g);
+        }
         next
     }
 
@@ -1944,6 +2065,7 @@ impl Manager {
         j.state = State::Failed;
         j.error = Some(e);
         self.save(&mut g);
+        self.check_done(&mut g);
     }
 
     fn save(&self, g: &mut Inner) {
@@ -2021,6 +2143,7 @@ impl Manager {
             browser_ask: Some(g.browser_ask),
             close_to_tray: Some(g.close_to_tray),
             caps: g.caps.iter().map(|(n, c)| (n.clone(), c.saved())).collect(),
+            schedule: g.schedule,
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {

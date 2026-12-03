@@ -273,6 +273,16 @@ fn set_cap(q: State<'_, Queue>, name: String, limit: Option<u64>, period: dm_app
 }
 
 #[tauri::command]
+fn set_schedule(q: State<'_, Queue>, schedule: dm_app::schedule::Schedule) -> Result<(), String> {
+    q.set_schedule(schedule)
+}
+
+#[tauri::command]
+fn set_when_done(q: State<'_, Queue>, when: dm_app::schedule::WhenDone) {
+    q.set_when_done(when)
+}
+
+#[tauri::command]
 fn reset_cap(q: State<'_, Queue>, name: String) {
     q.reset_cap(&name)
 }
@@ -417,6 +427,8 @@ fn main() {
             let q = Manager::new(rt.handle().clone(), Arc::new(dm_core::discover), store, folder, Default::default());
             app.manage(q.clone());
             app.manage(Intents::default());
+            let handle = app.handle().clone();
+            q.on_quit(Arc::new(move || quit(&handle)));
             open_args(app.handle(), &args);
 
             let handle = app.handle().clone();
@@ -475,6 +487,8 @@ fn main() {
             set_network,
             set_cap,
             reset_cap,
+            set_schedule,
+            set_when_done,
             set_max_active,
             reset_usage,
             reveal,

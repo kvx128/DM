@@ -51,6 +51,9 @@
           <svg viewBox="0 0 24 24"><path d="M6 5v14M11 5v14M15 5v14M20 5v14"/></svg><span>Pause all</span>
         </button>
         <span class="sep"></span>
+        <button class="tool" id="t-schedule" title="Download only at set times">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg><span>Schedule</span>
+        </button>
         <button class="tool" id="t-settings" title="Settings: mirror lists, lookups, queue">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg><span>Settings</span>
         </button>
@@ -120,6 +123,7 @@
       <span class="grow"></span>
       <label class="st-item" title="How many downloads run at the same time">Run
         <select id="max-active"><option>1</option><option>2</option><option>3</option><option>4</option></select> at a time</label>
+      <button class="st-item link st-schedule" id="st-schedule" hidden></button>
       <span class="st-item" id="st-lookup" title="Mirror lookups and tests go over this network"></span>
       <span class="st-item" id="st-data"></span>
     </footer>
@@ -304,6 +308,46 @@
       <footer class="dlg-foot">
         <button type="button" class="btn" id="cap-remove">Remove cap</button>
         <button type="button" class="btn" id="cap-reset">Reset count</button>
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-schedule" class="dialog">
+    <form method="dialog" id="sch-form">
+      <header class="dlg-head">
+        <h2>Schedule</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <label class="check"><input type="checkbox" id="sch-on"> Download only at set times</label>
+        <fieldset class="sch-times" id="sch-times">
+          <div class="field">
+            <span>On</span>
+            <div class="days" id="sch-days"></div>
+          </div>
+          <div class="field">
+            <span>From</span>
+            <div class="row tight">
+              <input type="time" id="sch-start" required>
+              <span class="to">to</span>
+              <input type="time" id="sch-stop" required>
+            </div>
+          </div>
+          <p class="muted small">A time past midnight (23:00 to 06:00) runs into the next morning. The same time twice means the whole day. Outside these times, running downloads go back to the queue and carry on from where they stopped next time. Finished torrents keep sharing.</p>
+        </fieldset>
+        <label class="field">
+          <span>When the queue is done</span>
+          <select id="sch-done">
+            <option value="nothing">Do nothing</option>
+            <option value="quit">Quit dm (this once)</option>
+          </select>
+        </label>
+        <p class="error" id="sch-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary">Save</button>

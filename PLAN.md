@@ -778,7 +778,20 @@ With the soft stop, dm stopped at 7 MiB, the last whole 1 MiB chunk under its 7.
 
 **Found along the way:** the tether also carried all of the PC's IPv6 traffic (Windows put it first), about 0.8 MB/s while idle. Its interface metric is now 500, so Wi-Fi is the default route and only dm uses the phone.
 
-## 18. Next step
+## 18. Scheduler (2026-12-03)
+
+The Schedule button (or the status bar) sets times when downloads may run: a daily window on chosen days, such as 23:00 to 06:00 every night for a night-time data offer. A window past midnight belongs to the day it starts; the same time twice means the whole day.
+
+- Outside the window, added and resumed downloads wait in the queue ("Waiting for the schedule: downloads start at 23:00", or "Tue 23:00"). Running downloads and torrents go back to the queue when it closes and carry on from their journal when it opens. Finished torrents keep sharing.
+- The app checks every 15 s, window open or not. The schedule is kept in `queue.json`.
+- "When the queue is done: Quit dm" quits once nothing is queued or running (once; it isn't kept across restarts). Shutting Windows down isn't offered: it couldn't be tested here.
+- Code: `crates/dm-app/src/schedule.rs` (the window, unit tested for windows past midnight, weekdays and whole days); the queue's side is in `manager.rs`.
+
+**Tested:**
+- App tests: a download waits until 23:00, runs, goes back to the queue at 06:00 with nothing more downloaded, and finishes the next night after a restart; "quit when done" fires once, after both downloads finish, and not again.
+- In the real app (Wi-Fi only): with the window two hours away, a download of the Alpine minirootfs waited with the message and 0 bytes; moving the window to now started it; it finished with the right SHA-256 and dm quit by itself.
+
+## 19. Next step
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
 2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Two similar mirrors on the phone didn't add up, because the per-network connection budget is the limit (section 12). Next:
@@ -786,5 +799,5 @@ With the soft stop, dm stopped at 7 MiB, the last whole 1 MiB chunk under its 7.
    - re-measure on the phone with a larger file.
 3. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
 4. Know which networks are metered (Windows reports it per connection; Android too), and never send endgame duplicates or optional work over them.
-5. Desktop app (sections 13–14, 16–17): a signed installer, and the extension on the Chrome, Edge and Firefox stores. Caps could also learn from the adapter's own counter instead of a fixed 94%.
+5. Desktop app (sections 13–14, 16–18): a signed installer, and the extension on the Chrome, Edge and Firefox stores. Caps could also learn from the adapter's own counter instead of a fixed 94%.
 6. BitTorrent (section 15): a run with tethering on, watched against the phone's counters; later, peers spread over several networks with uploads kept off mobile ones.

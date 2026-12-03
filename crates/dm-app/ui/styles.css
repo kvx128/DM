@@ -94,6 +94,7 @@ h3 { font-size: 13px; }
 .tool:disabled { opacity: 0.38; cursor: default; }
 .tool.primary { color: var(--accent); }
 .tool.primary svg { stroke-width: 2.4; }
+.tool.on { color: var(--accent); background: var(--accent-soft); }
 .sep { width: 1px; height: 34px; background: var(--line); margin: 0 6px; }
 .speeds { margin-left: auto; display: flex; gap: 14px; font-variant-numeric: tabular-nums; }
 .speed { display: flex; align-items: baseline; gap: 4px; font-weight: 600; font-size: 14px; min-width: 104px; justify-content: flex-end; }
@@ -262,6 +263,7 @@ table.grid td.url { max-width: 340px; overflow: hidden; text-overflow: ellipsis;
   background: var(--panel-2); border-top: 1px solid var(--line);
 }
 .st-item { display: inline-flex; align-items: center; gap: 5px; }
+.st-schedule { font-size: 12px; font-weight: 600; }
 .statusbar select { padding: 1px 4px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel); }
 
 /* Controls ---------------------------------------------------------------------- */
@@ -289,6 +291,15 @@ input.tiny { width: 64px; padding: 2px 6px; display: inline-block; }
 .check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
 .error { color: var(--bad); margin: 8px 0 0; }
 .row { display: flex; gap: 8px; margin-top: 6px; }
+.sch-times { border: none; padding: 0; margin: 10px 0 0; }
+.sch-times:disabled { opacity: 0.5; }
+.days { display: flex; gap: 5px; flex-wrap: wrap; }
+.days label { padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: 14px; cursor: pointer; user-select: none; }
+.days label:has(input:checked) { background: var(--accent); border-color: var(--accent); color: #fff; }
+.days input { position: absolute; opacity: 0; pointer-events: none; }
+.days label:has(input:focus-visible) { outline: 2px solid var(--accent-soft); }
+input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--panel-2); width: 8em; }
+.row .to { align-self: center; color: var(--muted); }
 
 /* Context menu ---------------------------------------------------------------------- */
 

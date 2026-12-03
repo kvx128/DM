@@ -891,3 +891,81 @@ async fn caps_can_be_reset_and_removed() {
     m.set_cap("net-a", None).unwrap();
     assert!(net(&m, "net-a").cap.is_none());
 }
+
+/// 2026-12-07 is a Monday.
+fn at(day: u32, h: u32, m: u32) -> Option<NaiveDateTime> {
+    NaiveDate::from_ymd_opt(2026, 12, day)?.and_hms_opt(h, m, 0)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn downloads_wait_for_the_schedule_and_go_back_to_the_queue_when_it_closes() {
+    let (url, srv) = server(8 * 1024 * 1024, 4).await;
+    let d = dir("schedule");
+    let m = manager(&d);
+    m.pretend_now(at(7, 12, 0));
+    // Every night, 23:00 to 06:00.
+    m.set_schedule(Schedule { on: true, days: 0x7f, start: 23 * 60, stop: 6 * 60 }).unwrap();
+    let v = m.view();
+    assert!(!v.schedule_open);
+    assert_eq!(v.schedule_next.as_deref(), Some("23:00"));
+
+    let id = add(&m, &url);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let j = job(&m, id);
+    assert_eq!(j.state, State::Queued);
+    assert_eq!(j.error.as_deref(), Some("Waiting for the schedule: downloads start at 23:00"));
+    assert_eq!(j.done, 0);
+
+    m.pretend_now(at(7, 23, 0));
+    wait_for("running at 23:00", || job(&m, id).done >= 1 << 20).await;
+    m.pretend_now(at(8, 6, 0));
+    let j = job(&m, id);
+    assert_eq!(j.state, State::Queued, "back in the queue at 06:00");
+    assert_eq!(j.error.as_deref(), Some("Waiting for the schedule: downloads start at 23:00"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let done = job(&m, id).done;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(job(&m, id).done, done, "nothing downloads outside the window");
+    assert!(done < srv.data.len() as u64);
+
+    // Kept across a restart.
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(m.view().schedule.start, 23 * 60);
+    m.pretend_now(at(8, 12, 0));
+    m.resume(id);
+    assert_eq!(job(&m, id).state, State::Queued, "resuming outside the window waits");
+    srv.delay_ms.store(0, SeqCst);
+    m.pretend_now(at(8, 23, 30));
+    wait_for("done the next night", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(d.join("file.bin")).unwrap(), srv.data);
+
+    assert!(m.set_schedule(Schedule { on: true, days: 0, start: 0, stop: 0 }).is_err());
+    m.set_schedule(Schedule::default()).unwrap();
+    assert!(m.view().schedule_open, "off: always open");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quits_once_when_the_queue_is_done() {
+    let (url, _srv) = server(512 * 1024, 0).await;
+    let d = dir("when-done");
+    let m = manager(&d);
+    let quits = Arc::new(AtomicU64::new(0));
+    let q = quits.clone();
+    m.on_quit(Arc::new(move || {
+        q.fetch_add(1, SeqCst);
+    }));
+    m.set_when_done(WhenDone::Quit);
+    assert_eq!(m.view().when_done, WhenDone::Quit);
+    let a = add(&m, &url);
+    let b = m.add(NewDownload { url: url.replace("file.bin", "other.bin"), ..Default::default() }).unwrap();
+    wait_for("both done", || job(&m, a).state == State::Done && job(&m, b).state == State::Done).await;
+    wait_for("quit", || quits.load(SeqCst) == 1).await;
+    assert_eq!(m.view().when_done, WhenDone::Nothing, "once only");
+
+    // Without it, finishing doesn't quit.
+    let c = m.add(NewDownload { url: url.replace("file.bin", "third.bin"), ..Default::default() }).unwrap();
+    wait_for("third done", || job(&m, c).state == State::Done).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(quits.load(SeqCst), 1);
+}
