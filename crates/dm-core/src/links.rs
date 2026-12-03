@@ -10,11 +10,21 @@ pub struct Link {
     pub name: String,
     /// Source address every connection on this link is bound to.
     pub local_ip: IpAddr,
+    /// The interface connections are pinned to by name (Linux, Android, macOS, iOS:
+    /// there a source address alone doesn't choose the route). Windows routes by source
+    /// address, so it isn't needed there.
+    pub device: Option<String>,
 }
 
 impl Link {
     pub fn new(name: impl Into<String>, local_ip: IpAddr) -> Self {
-        Self { name: name.into(), local_ip }
+        Self { name: name.into(), local_ip, device: None }
+    }
+
+    /// Also pin connections to the interface named `device` (see [`Link::device`]).
+    pub fn on_device(mut self, device: impl Into<String>) -> Self {
+        self.device = Some(device.into());
+        self
     }
 }
 
@@ -22,6 +32,8 @@ impl Link {
 #[derive(Debug, Clone, Serialize)]
 pub struct LinkInfo {
     pub name: String,
+    /// The system's name for the interface ("wlan0", "en0"; a GUID on Windows).
+    pub device: String,
     pub description: Option<String>,
     pub index: u32,
     pub kind: String,
@@ -36,7 +48,8 @@ pub struct LinkInfo {
 impl LinkInfo {
     /// The link to download over, if this interface has an IPv4 address.
     pub fn link(&self) -> Option<Link> {
-        self.ipv4.map(|ip| Link::new(self.name.clone(), IpAddr::V4(ip)))
+        let link = Link::new(self.name.clone(), IpAddr::V4(self.ipv4?));
+        Some(if cfg!(windows) || self.device.is_empty() { link } else { link.on_device(self.device.clone()) })
     }
 }
 
@@ -67,6 +80,7 @@ pub fn discover() -> Vec<LinkInfo> {
             };
             LinkInfo {
                 name: i.friendly_name.clone().unwrap_or_else(|| i.name.clone()),
+                device: i.name.clone(),
                 description: i.description.clone(),
                 index: i.index,
                 kind: format!("{:?}", i.if_type),

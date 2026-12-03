@@ -68,7 +68,8 @@ fn not_reached(e: SendError) -> Reply {
 /// The app sits next to this program (the installer puts both in one folder).
 fn app_path() -> Option<PathBuf> {
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    ["dm-app.exe", "dm.exe"].iter().map(|n| dir.join(n)).find(|p| p.is_file())
+    let names: &[&str] = if cfg!(windows) { &["dm-app.exe", "dm.exe"] } else { &["dm-app", "dm"] };
+    names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
 }
 
 /// Start the app, on its own: the browser ends this program (and, for Firefox, every
@@ -83,8 +84,13 @@ fn start_app() -> Result<(), String> {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(flags);
         }
-        #[cfg(not(windows))]
-        let _ = flags;
+        // Its own process group, away from the browser's.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let _ = flags;
+            cmd.process_group(0);
+        }
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         cmd.spawn()
     };

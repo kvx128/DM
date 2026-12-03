@@ -359,7 +359,7 @@ fn open_file(q: State<'_, Queue>, id: u64) -> Result<(), String> {
     }
     // Explorer opens a file with its default app. (Not `cmd /c start`: cmd would
     // expand %...% in a file name taken from a URL.)
-    let mut cmd = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" });
+    let mut cmd = std::process::Command::new(opener());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -374,7 +374,7 @@ fn open_file(q: State<'_, Queue>, id: u64) -> Result<(), String> {
 #[tauri::command]
 fn reveal(q: State<'_, Queue>, id: u64) -> Result<(), String> {
     let (path, exists) = q.location(id).ok_or("No such download")?;
-    let mut cmd = std::process::Command::new("explorer");
+    let mut cmd = std::process::Command::new(opener());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -384,12 +384,30 @@ fn reveal(q: State<'_, Queue>, id: u64) -> Result<(), String> {
             cmd.raw_arg(format!("\"{}\"", dir.display()));
         }
     }
-    #[cfg(not(windows))]
+    // Finder selects the file; Linux file managers get its folder.
+    #[cfg(target_os = "macos")]
+    if exists {
+        cmd.arg("-R").arg(&path);
+    } else {
+        cmd.arg(path.parent().unwrap_or(&path));
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = exists;
         cmd.arg(path.parent().unwrap_or(&path));
     }
-    cmd.spawn().map(|_| ()).map_err(|e| format!("Couldn't open Explorer: {e}"))
+    cmd.spawn().map(|_| ()).map_err(|e| format!("Couldn't open the folder: {e}"))
+}
+
+/// The system's "open this" program.
+fn opener() -> &'static str {
+    if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    }
 }
 
 fn main() {

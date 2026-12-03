@@ -1,26 +1,62 @@
-//! The app's end of the browser bridge (see the `dm_host` crate): a named pipe that
-//! `dm-host` (for the browser extension) and second launches of the app talk to, one
-//! JSON line each way. Owning its first instance is what makes the app single-instance.
+//! The app's end of the browser bridge (see the `dm_host` crate): a named pipe on
+//! Windows, a Unix socket elsewhere, that `dm-host` (for the browser extension) and
+//! second launches of the app talk to, one JSON line each way. Owning it is what makes
+//! the app single-instance.
 
 use dm_host::{MAX_MESSAGE, Reply, Request};
 use std::io;
 use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+
+#[cfg(windows)]
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(windows)]
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
 pub type Handler = Arc<dyn Fn(Request) -> Reply + Send + Sync>;
 
+/// The claimed pipe, waiting for clients.
+#[cfg(windows)]
+pub type Server = NamedPipeServer;
+#[cfg(unix)]
+pub type Server = tokio::net::UnixListener;
+
 /// Claim the pipe for this app. Fails if another dm already has it: that one is the
 /// app, and this launch should hand it its command line and exit. Must be called on
 /// a tokio runtime.
-pub fn claim(name: &str) -> io::Result<NamedPipeServer> {
+#[cfg(windows)]
+pub fn claim(name: &str) -> io::Result<Server> {
     ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(name)
+}
+
+/// Claim the socket for this app (see the Windows version). A socket file nobody
+/// answers on is left from a dm that has gone, and is replaced. Only this user can
+/// connect to the new one.
+#[cfg(unix)]
+pub fn claim(name: &str) -> io::Result<Server> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    if std::os::unix::net::UnixStream::connect(name).is_ok() {
+        return Err(io::Error::new(io::ErrorKind::AddrInUse, "dm is already running"));
+    }
+    let path = Path::new(name);
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let listener = tokio::net::UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
 }
 
 /// Answer requests on the pipe with `handler` (run off the runtime's threads), for as
 /// long as the runtime lives.
-pub async fn serve(name: String, mut server: NamedPipeServer, handler: Handler) {
+#[cfg(windows)]
+pub async fn serve(name: String, mut server: Server, handler: Handler) {
     loop {
         let connected = server.connect().await;
         // The next client gets a fresh instance; this one serves the client that came.
@@ -35,17 +71,34 @@ pub async fn serve(name: String, mut server: NamedPipeServer, handler: Handler) 
         };
         let conn = std::mem::replace(&mut server, next);
         if connected.is_ok() {
-            let h = handler.clone();
-            tokio::spawn(async move {
-                if let Err(e) = answer(conn, h).await {
-                    eprintln!("dm: browser pipe: {e}");
-                }
-            });
+            spawn_answer(conn, handler.clone());
         }
     }
 }
 
-async fn answer(conn: NamedPipeServer, handler: Handler) -> io::Result<()> {
+/// Answer requests on the socket with `handler`, for as long as the runtime lives.
+#[cfg(unix)]
+pub async fn serve(_name: String, server: Server, handler: Handler) {
+    loop {
+        match server.accept().await {
+            Ok((conn, _)) => spawn_answer(conn, handler.clone()),
+            Err(e) => {
+                eprintln!("dm: browser socket: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        }
+    }
+}
+
+fn spawn_answer<C: AsyncRead + AsyncWrite + Send + 'static>(conn: C, handler: Handler) {
+    tokio::spawn(async move {
+        if let Err(e) = answer(conn, handler).await {
+            eprintln!("dm: browser pipe: {e}");
+        }
+    });
+}
+
+async fn answer<C: AsyncRead + AsyncWrite>(conn: C, handler: Handler) -> io::Result<()> {
     let (r, mut w) = tokio::io::split(conn);
     let mut line = String::new();
     BufReader::new(r.take(MAX_MESSAGE as u64)).read_line(&mut line).await?;
@@ -63,9 +116,16 @@ async fn answer(conn: NamedPipeServer, handler: Handler) -> io::Result<()> {
 mod tests {
     use super::*;
     use dm_host::{Caught, SendError};
+    use std::time::Duration;
 
+    #[cfg(windows)]
     fn pipe(tag: &str) -> String {
         format!(r"\\.\pipe\dm-test-{}-{tag}", std::process::id())
+    }
+
+    #[cfg(unix)]
+    fn pipe(tag: &str) -> String {
+        std::env::temp_dir().join(format!("dm-test-{}-{tag}.sock", std::process::id())).to_string_lossy().into_owned()
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -121,7 +181,10 @@ mod tests {
         tokio::spawn(serve(name.clone(), server, Arc::new(|_| Reply::ok())));
         let reply = tokio::task::spawn_blocking(move || {
             use std::io::{BufRead, Write};
+            #[cfg(windows)]
             let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&name).unwrap();
+            #[cfg(unix)]
+            let mut f = std::os::unix::net::UnixStream::connect(&name).unwrap();
             f.write_all(b"{not json\n").unwrap();
             let mut line = String::new();
             std::io::BufReader::new(&f).read_line(&mut line).unwrap();

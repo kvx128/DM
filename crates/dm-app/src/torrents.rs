@@ -161,6 +161,8 @@ pub struct Net {
     pub name: String,
     pub index: u32,
     pub ip: Ipv4Addr,
+    /// The system's name for it (what sockets bind to outside Windows).
+    pub device: String,
 }
 
 /// Session settings. The defaults are the app's; tests turn binding and the internet
@@ -228,7 +230,11 @@ pub async fn new_session(
     let listen_ip = opts.listen_ip.unwrap_or(IpAddr::V4(net.ip));
     let so = SessionOptions {
         dht: opts.dht.then_some(DhtSessionConfig { bootstrap_addrs: None, port: None, persistence: None }),
-        bind_device_name: opts.bind.then(|| net.index.to_string()),
+        // The patched socket library takes Windows' interface index; elsewhere the name.
+        bind_device_name: opts
+            .bind
+            .then(|| if cfg!(windows) { net.index.to_string() } else { net.device.clone() })
+            .filter(|d| !d.is_empty()),
         bind_local_ip: opts.bind.then_some(IpAddr::V4(net.ip)),
         disable_trackers: !opts.trackers,
         listen: Some(ListenerOptions {

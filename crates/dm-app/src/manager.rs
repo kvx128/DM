@@ -1824,7 +1824,7 @@ impl Manager {
         let nets = self.networks(g);
         nets.iter()
             .filter(|n| n.usable && !g.off.contains(&n.name) && !looks_mobile(n) && !g.capped(&n.name))
-            .find_map(|n| Some(Net { name: n.name.clone(), index: n.index, ip: n.ipv4? }))
+            .find_map(|n| Some(Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone() }))
     }
 
     fn pump_torrents(&self, g: &mut Inner, wait: Option<&str>) {

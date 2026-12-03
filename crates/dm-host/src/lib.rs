@@ -1,14 +1,15 @@
 //! How the browser extension reaches the desktop app.
 //!
 //! ```text
-//! extension ──native messaging──▶ dm-host.exe ──named pipe──▶ dm-app (running, or started)
+//! extension ──native messaging──▶ dm-host ──pipe──▶ dm-app (running, or started)
 //! ```
 //!
 //! The browser starts `dm-host` for each message (native messaging: a 32-bit length,
 //! then JSON, over stdin/stdout). `dm-host` checks who is calling, passes the message
-//! to the app over a named pipe (one JSON line each way), starting the app if a
-//! download needs it, and hands the app's reply back. The same pipe makes the app
+//! to the app over its pipe (one JSON line each way), starting the app if a download
+//! needs it, and hands the app's reply back. The same pipe makes the app
 //! single-instance: a second launch passes its command line to the first and exits.
+//! The pipe is a named pipe on Windows and a Unix socket elsewhere.
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -92,12 +93,28 @@ impl Reply {
     }
 }
 
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).collect()
+}
+
 /// The app's pipe for this user. Pipe names are machine-wide, so the user is in it.
+#[cfg(windows)]
 pub fn pipe_name() -> String {
     let user = std::env::var("USERNAME").unwrap_or_default();
     let domain = std::env::var("USERDOMAIN").unwrap_or_default();
-    let clean = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c)).collect::<String>();
     format!(r"\\.\pipe\dm-app-{}-{}", clean(&domain), clean(&user))
+}
+
+/// The app's socket for this user: in the user's runtime folder (Linux), else the
+/// temporary folder (per user on macOS). The app makes it readable by the user only.
+#[cfg(unix)]
+pub fn pipe_name() -> String {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let user = std::env::var("USER").unwrap_or_default();
+    dir.join(format!("dm-app-{}.sock", clean(&user))).to_string_lossy().into_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -123,6 +140,28 @@ impl std::fmt::Display for SendError {
 }
 
 /// Send one request to the app on `pipe` and wait (up to `timeout`) for its reply.
+#[cfg(unix)]
+pub fn send_to(pipe: &str, req: &Request, timeout: Duration) -> Result<Reply, SendError> {
+    let s = match std::os::unix::net::UnixStream::connect(pipe) {
+        Ok(s) => s,
+        // No socket, or one left by a dm that has gone.
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+            return Err(SendError::NotRunning);
+        }
+        Err(e) => return Err(SendError::Io(e)),
+    };
+    s.set_read_timeout(Some(timeout)).map_err(SendError::Io)?;
+    s.set_write_timeout(Some(timeout)).map_err(SendError::Io)?;
+    let mut line = serde_json::to_string(req).map_err(|e| SendError::Bad(e.to_string()))?;
+    line.push('\n');
+    (&s).write_all(line.as_bytes()).map_err(SendError::Io)?;
+    let mut reply = String::new();
+    BufReader::new(&s).take(MAX_MESSAGE as u64).read_line(&mut reply).map_err(SendError::Io)?;
+    serde_json::from_str(reply.trim()).map_err(|e| SendError::Bad(e.to_string()))
+}
+
+/// Send one request to the app on `pipe` and wait (up to `timeout`) for its reply.
+#[cfg(windows)]
 pub fn send_to(pipe: &str, req: &Request, timeout: Duration) -> Result<Reply, SendError> {
     let deadline = Instant::now() + timeout;
     // Every instance busy (another message being served): wait for a free one.
@@ -304,7 +343,11 @@ mod tests {
 
     #[test]
     fn no_app_means_not_running() {
-        let r = send_to(r"\\.\pipe\dm-test-nobody-here", &Request::Ping, Duration::from_secs(1));
+        #[cfg(windows)]
+        let pipe = r"\\.\pipe\dm-test-nobody-here".to_string();
+        #[cfg(unix)]
+        let pipe = std::env::temp_dir().join("dm-test-nobody-here.sock").to_string_lossy().into_owned();
+        let r = send_to(&pipe, &Request::Ping, Duration::from_secs(1));
         assert!(matches!(r, Err(SendError::NotRunning)), "{r:?}");
     }
 }

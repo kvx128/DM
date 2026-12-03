@@ -79,6 +79,8 @@ fn two_networks() -> Discover {
             .enumerate()
             .map(|(i, n)| LinkInfo {
                 name: n.to_string(),
+                // Loopback stand-ins: nothing to pin to.
+                device: String::new(),
                 description: None,
                 index: i as u32,
                 kind: "Test".into(),
@@ -646,6 +648,7 @@ async fn torrents_never_use_a_mobile_network() {
     let phone_only: Discover = Arc::new(|| {
         vec![LinkInfo {
             name: "Ethernet 2".into(),
+            device: String::new(),
             description: Some("Remote NDIS based Internet Sharing Device".into()),
             index: 7,
             kind: "Ethernet".into(),
@@ -709,7 +712,7 @@ async fn bound_session_starts_on_a_real_network() {
     let net = dm_core::discover()
         .into_iter()
         .filter(|n| n.usable && !looks_mobile(n))
-        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4? }))
+        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone() }))
         .expect("a non-mobile network");
     let opts = TorrentOptions { dht: false, trackers: false, ..TorrentOptions::default() };
     let s = torrents::new_session(&net, &opts, SpeedLimits::default(), dir("t-bound")).await.expect("bound session starts");

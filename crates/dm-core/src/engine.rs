@@ -418,7 +418,13 @@ pub(crate) fn header_map(headers: &[(String, String)]) -> Result<header::HeaderM
 pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, String)]) -> Result<Client, Error> {
     let extra = header_map(headers)?;
     let ua = extra.get(header::USER_AGENT).cloned().unwrap_or(header::HeaderValue::from_static(USER_AGENT));
-    Client::builder()
+    let builder = Client::builder();
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))]
+    let builder = match &link.device {
+        Some(d) => builder.interface(d),
+        None => builder,
+    };
+    builder
         .default_headers(extra)
         .local_address(link.local_ip)
         .dns_resolver(Arc::new(FamilyResolver { v4: link.local_ip.is_ipv4() }))
