@@ -419,19 +419,24 @@ pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, S
     let extra = header_map(headers)?;
     let ua = extra.get(header::USER_AGENT).cloned().unwrap_or(header::HeaderValue::from_static(USER_AGENT));
     let builder = Client::builder();
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
     let builder = match &link.device {
         Some(d) => builder.interface(d),
         None => builder,
     };
+    let builder = builder.no_proxy().local_address(link.local_ip);
+    // Android: through the network's own proxy (see `pinned`).
+    #[cfg(target_os = "android")]
+    let builder = match link.device.as_deref().and_then(crate::pinned::proxy_for) {
+        Some(p) => builder.local_address(None).proxy(reqwest::Proxy::all(p).map_err(|e| Error::Client(err_chain(&e)))?),
+        None => builder,
+    };
     builder
         .default_headers(extra)
-        .local_address(link.local_ip)
         .dns_resolver(Arc::new(FamilyResolver { v4: link.local_ip.is_ipv4() }))
         // Separate TCP connections (not HTTP/2 streams on one connection), because
         // servers and middleboxes commonly limit throughput per connection.
         .http1_only()
-        .no_proxy()
         .tcp_nodelay(true)
         // Each worker briefly has two requests open (the next is sent before the
         // current one ends), so keep both connections alive for reuse.

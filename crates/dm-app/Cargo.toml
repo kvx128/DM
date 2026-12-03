@@ -7,6 +7,8 @@ description = "dm desktop app: downloads over every network at once"
 [lib]
 name = "dm_app"
 path = "src/lib.rs"
+# cdylib: the Android app loads the app as a shared library.
+crate-type = ["rlib", "cdylib"]
 
 [[bin]]
 name = "dm-app"
@@ -32,6 +34,11 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2", features = ["tray-icon"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The phone's networks come from Android's ConnectivityManager (MainActivity.kt).
+jni = "0.21"
+ndk-context = "0.1"
 
 [target."cfg(windows)".dependencies]
 # DPAPI, to seal a browser's cookies before the queue is saved.

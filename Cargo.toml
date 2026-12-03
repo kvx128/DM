@@ -14,3 +14,5 @@ codegen-units = 1
 [patch.crates-io]
 librqbit = { path = "patches/librqbit" }
 librqbit-dualstack-sockets = { path = "patches/librqbit-dualstack-sockets" }
+# OpenSSL-free hashing on Android.
+librqbit-sha1-wrapper = { path = "patches/librqbit-sha1-wrapper" }

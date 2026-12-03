@@ -1,0 +1,6 @@
+{
+  "identifier": "app.dm.android",
+  "app": {
+    "windows": [{ "title": "dm" }]
+  }
+}

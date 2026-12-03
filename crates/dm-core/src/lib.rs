@@ -10,6 +10,8 @@ mod journal;
 pub mod links;
 pub mod mirrors;
 pub mod naming;
+#[cfg(any(target_os = "android", test))]
+pub mod pinned;
 
 pub use engine::{
     download, Budget, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn, RampMode, ServerSpeed,
