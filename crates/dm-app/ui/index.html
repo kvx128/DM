@@ -274,6 +274,43 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-cap" class="dialog">
+    <form method="dialog" id="cap-form">
+      <header class="dlg-head">
+        <h2 id="cap-title">Data cap</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <div class="field">
+          <span>At most</span>
+          <div class="row tight">
+            <input type="number" id="cap-amount" min="0.01" step="any" required>
+            <select id="cap-unit"><option value="1048576">MiB</option><option value="1073741824" selected>GiB</option></select>
+            <select id="cap-period">
+              <option value="day">per day</option>
+              <option value="month" selected>per month</option>
+              <option value="never">until I reset it</option>
+            </select>
+          </div>
+        </div>
+        <label class="field" id="cap-day-field">
+          <span>The month starts on day</span>
+          <input type="number" id="cap-day" min="1" max="28" value="1" required>
+        </label>
+        <p class="muted small" id="cap-note"></p>
+        <p class="muted small">dm counts the file data it receives. Your carrier also counts protocol overhead (about 5%), so dm stops at 94% of the cap. Other programs' data isn't counted.</p>
+        <p class="error" id="cap-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <button type="button" class="btn" id="cap-remove">Remove cap</button>
+        <button type="button" class="btn" id="cap-reset">Reset count</button>
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
   <div class="toast" id="toast" role="status" hidden></div>
   <div class="dropping" id="dropping" hidden><div>Drop the .torrent file to add it</div></div>
 

@@ -2,6 +2,7 @@
 
 #[cfg(windows)]
 pub mod bridge;
+pub mod caps;
 pub mod manager;
 pub mod secret;
 pub mod torrents;

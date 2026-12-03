@@ -266,6 +266,17 @@ fn reset_usage(q: State<'_, Queue>) {
     q.reset_usage()
 }
 
+/// `limit`: bytes per `period` (None removes the cap).
+#[tauri::command]
+fn set_cap(q: State<'_, Queue>, name: String, limit: Option<u64>, period: dm_app::caps::Period) -> Result<(), String> {
+    q.set_cap(&name, limit.map(|l| (l, period)))
+}
+
+#[tauri::command]
+fn reset_cap(q: State<'_, Queue>, name: String) {
+    q.reset_cap(&name)
+}
+
 #[tauri::command]
 fn add_mirrors(q: State<'_, Queue>, id: u64, urls: Vec<String>) -> Result<(), String> {
     q.add_mirrors(id, &urls)
@@ -462,6 +473,8 @@ fn main() {
             remove,
             clear_done,
             set_network,
+            set_cap,
+            reset_cap,
             set_max_active,
             reset_usage,
             reveal,

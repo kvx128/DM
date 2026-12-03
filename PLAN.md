@@ -751,7 +751,34 @@ npx @tauri-apps/cli@2 build --config installer/bundle.json
 - Code-signing the installer (SmartScreen will warn).
 - Safari, macOS and Linux hosts.
 
-## 17. Next step
+## 17. Per-network data caps (2026-12-03)
+
+Each network can have a cap: so many MiB or GiB per day, per month from a chosen day (1–28), or until reset by hand. Set it from the network's card in the app; the card then shows a bar and "X of Y this month · resets D".
+
+**How it works:**
+- The engine has a `Budget` per network (`dm_core::Budget`), shared by every download and torrent on that network. It is charged as each piece of data arrives, before it is written.
+- Soft stop: before a connection asks for a chunk, the engine subtracts what is still owed to other connections on that network. It shrinks the request so it ends at the cap, or doesn't send it. So downloads don't overshoot by the data already in flight.
+- Hard stop: if a network passes its cap anyway, it is dropped from the download at once ("data cap reached") and the rest comes over the other networks. A network already out of data isn't used at all.
+- dm stops at 94% of the cap (`STOP_AT_PERCENT`). A carrier also counts TCP/IP and TLS headers and the acknowledgements going up, which dm doesn't see.
+- If every network is out of data, downloads wait in the queue: "Waiting: the data cap is reached on X". They start again when a cap is raised, reset or removed, or a new day or month begins. The app checks for that every 60 s, even when the window is hidden.
+- Torrents are charged each second for data down and up. When their network runs out they move to another network or wait.
+- Caps and the data used are kept in `queue.json`. Local dates come from chrono.
+
+**Tested:**
+- `crates/dm-core/tests/data_cap.rs`: a capped network stops at its cap and the download finishes over the other; a network out of data isn't used; with only capped networks the download stops and says why; two downloads share one cap.
+- App tests: the network drops out, downloads wait with every network out of data, a daily cap starts again the next day, reset and remove.
+- For real, Wi-Fi plus the phone tether, an 8 MiB daily cap on the phone, the 67 MiB Alpine virt ISO, compared with Windows' counters for the phone adapter (received plus sent):
+
+| Version | dm counted on the phone | Phone adapter | Of the 8 MiB cap |
+|---|---|---|---|
+| Hard stop only | 7,895,423 | 8,914,373 | 106.3% (over) |
+| Soft stop, stop at 94% | 7,340,032 | 7,781,602 | 92.8% |
+
+With the soft stop, dm stopped at 7 MiB, the last whole 1 MiB chunk under its 7.52 MB stop point. The adapter counted 6% more than dm.
+
+**Found along the way:** the tether also carried all of the PC's IPv6 traffic (Windows put it first), about 0.8 MB/s while idle. Its interface metric is now 500, so Wi-Fi is the default route and only dm uses the phone.
+
+## 18. Next step
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
 2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Two similar mirrors on the phone didn't add up, because the per-network connection budget is the limit (section 12). Next:
@@ -759,5 +786,5 @@ npx @tauri-apps/cli@2 build --config installer/bundle.json
    - re-measure on the phone with a larger file.
 3. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
 4. Know which networks are metered (Windows reports it per connection; Android too), and never send endgame duplicates or optional work over them.
-5. Desktop app (sections 13–14, 16): per-network data caps (a cap on the phone tether is the obvious first use), a signed installer, and the extension on the Chrome, Edge and Firefox stores.
+5. Desktop app (sections 13–14, 16–17): a signed installer, and the extension on the Chrome, Edge and Firefox stores. Caps could also learn from the adapter's own counter instead of a fixed 94%.
 6. BitTorrent (section 15): a run with tethering on, watched against the phone's counters; later, peers spread over several networks with uploads kept off mobile ones.

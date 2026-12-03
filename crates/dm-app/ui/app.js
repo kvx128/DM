@@ -191,12 +191,94 @@ function renderSidebar() {
 // Networks
 // ---------------------------------------------------------------------------
 
+const PERIOD_WORD = { day: "today", month: "this month", never: "" };
+
+function fmtDay(ymd) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+// A network card's data-cap line: a bar and "x of y this month", or a link to set one.
+function renderCap(card, n) {
+  const box = card.querySelector(".net-cap");
+  const cap = n.cap;
+  box.classList.toggle("reached", !!cap?.reached);
+  card.querySelector(".cap-bar").hidden = !cap;
+  setText(card.querySelector(".cap-edit"), cap ? "Edit" : "Set data cap");
+  if (!cap) { setText(card.querySelector(".cap-text"), ""); return; }
+  card.querySelector(".cap-bar i").style.width = `${Math.min(100, (cap.used * 100) / Math.max(1, cap.stop_at))}%`;
+  const when = PERIOD_WORD[cap.period.every];
+  const resets = cap.resets ? ` · resets ${fmtDay(cap.resets)}` : "";
+  setText(card.querySelector(".cap-text"), cap.reached
+    ? `Cap reached${resets}`
+    : `${fmtBytes(cap.used)} of ${fmtBytes(cap.limit)}${when ? ` ${when}` : ""}${resets}`);
+  box.title = cap.reached
+    ? `dm stopped using ${n.name} at ${fmtBytes(cap.used)} (94% of the ${fmtBytes(cap.limit)} cap)`
+    : `dm stops at ${fmtBytes(cap.stop_at)} (94% of the cap)`;
+}
+
+let capFor = null;
+
+function openCap(name) {
+  capFor = name;
+  const n = view.networks.find((x) => x.name === name);
+  const cap = n?.cap;
+  $("cap-error").hidden = true;
+  setText($("cap-title"), `Data cap: ${name}`);
+  const GiB = 1073741824, MiB = 1048576;
+  const limit = cap?.limit ?? GiB;
+  const unit = limit % GiB === 0 || limit >= GiB ? GiB : MiB;
+  $("cap-unit").value = String(unit);
+  $("cap-amount").value = String(+(limit / unit).toFixed(2));
+  $("cap-period").value = cap?.period.every ?? (n?.mobile ? "day" : "month");
+  $("cap-day").value = String(cap?.period.from_day ?? 1);
+  $("cap-remove").hidden = !cap;
+  $("cap-reset").hidden = !cap;
+  setText($("cap-note"), cap
+    ? `Used so far: ${fmtBytes(cap.used)}${cap.resets ? `, counted again from ${fmtDay(cap.resets)}` : ""}.`
+    : "A new cap counts from now.");
+  syncCapDay();
+  $("dlg-cap").showModal();
+}
+
+function syncCapDay() { $("cap-day-field").hidden = $("cap-period").value !== "month"; }
+$("cap-period").addEventListener("change", syncCapDay);
+
+function capPeriod() {
+  const every = $("cap-period").value;
+  return every === "month" ? { every, from_day: Number($("cap-day").value) } : { every };
+}
+
+$("cap-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const limit = Math.round(Number($("cap-amount").value) * Number($("cap-unit").value));
+  try {
+    await call("set_cap", { name: capFor, limit, period: capPeriod() });
+    $("dlg-cap").close();
+    refresh();
+  } catch (err) { showErr("cap-error", String(err)); }
+});
+
+$("cap-remove").addEventListener("click", async () => {
+  await call("set_cap", { name: capFor, limit: null, period: { every: "never" } });
+  $("dlg-cap").close();
+  refresh();
+});
+
+$("cap-reset").addEventListener("click", async () => {
+  if (await confirmBox(`Reset ${capFor}'s count?`, "Its data cap counts from zero again.", "Reset")) {
+    await call("reset_cap", { name: capFor });
+    $("dlg-cap").close();
+    refresh();
+  }
+});
+
 const netCards = new Map();
 
 function renderNetworks() {
   const nets = view.networks;
-  const shown = nets.filter((n) => n.usable || n.used > 0);
-  const others = nets.filter((n) => !n.usable && n.used === 0);
+  const shown = nets.filter((n) => n.usable || n.used > 0 || n.cap);
+  const others = nets.filter((n) => !n.usable && n.used === 0 && !n.cap);
   const box = $("nets");
   const keep = new Set();
   shown.forEach((n, i) => {
@@ -207,10 +289,13 @@ function renderNetworks() {
       c.innerHTML = `<div class="net-top"><span class="net-name"></span><span class="net-badge" hidden></span>
         <label class="switch" title="Use this network for downloads"><input type="checkbox"><span></span></label></div>
         <div class="net-line"><span class="net-speed"></span><span class="net-conns"></span></div>
-        <div class="net-line"><span class="net-ip"></span><span class="net-used"></span></div>`;
+        <div class="net-line"><span class="net-ip"></span><span class="net-used"></span></div>
+        <div class="net-cap"><div class="cap-bar" hidden><i></i></div>
+          <div class="cap-row"><span class="cap-text"></span><button type="button" class="link cap-edit"></button></div></div>`;
       c.querySelector("input").addEventListener("change", (e) => {
         call("set_network", { name: n.name, on: e.target.checked }).then(refresh);
       });
+      c.querySelector(".cap-edit").addEventListener("click", () => openCap(n.name));
       netCards.set(n.name, c);
     }
     c.style.setProperty("--c", colourOf(n.name));
@@ -227,6 +312,7 @@ function renderNetworks() {
     setText(c.querySelector(".net-conns"), n.connections ? `${n.connections} conn` : "");
     setText(c.querySelector(".net-ip"), n.ip || "");
     setText(c.querySelector(".net-used"), `${fmtBytes(n.used)} used`);
+    renderCap(c, n);
     if (box.children[i] !== c) box.insertBefore(c, box.children[i] || null);
   });
   for (const [name, c] of netCards) if (!keep.has(name)) { c.remove(); netCards.delete(name); }
@@ -1374,6 +1460,7 @@ function previewBackend() {
     lookup_choice: "",
     lookup_mobile: false,
     off: new Set(),
+    caps: { "Sample network B": { limit: 1536 * MiB, period: { every: "day" }, used: 900 * MiB, stop_at: Math.floor(1536 * MiB * 0.94), reached: false, resets: "2026-12-04" } },
     groups: [{ name: "Example mirrors", bases: ["https://mirror-one.example/pub/", "https://mirror-two.example/pub/"] }],
     jobs: [
       { id: 1, kind: "http", name: "example-os-24.04-x86_64.iso", category: "Disk images", url: "https://downloads.example.org/os/example-os-24.04-x86_64.iso",
@@ -1409,7 +1496,8 @@ function previewBackend() {
   };
   const nets = () => [
     { name: "Sample network A", ip: "192.0.2.10", usable: true, reason: null, mobile: false, on: !s.off.has("Sample network A"), bps: 61e6, connections: 19, used: 2.1 * 1024 * MiB },
-    { name: "Sample network B", ip: "198.51.100.7", usable: true, reason: null, mobile: true, on: !s.off.has("Sample network B"), bps: 41e6, connections: 11, used: 610 * MiB },
+    { name: "Sample network B", ip: "198.51.100.7", usable: true, reason: null, mobile: true, on: !s.off.has("Sample network B"), bps: 41e6, connections: 11, used: 610 * MiB,
+      cap: s.caps["Sample network B"] || null },
     { name: "Sample adapter C", ip: null, usable: false, reason: "down", mobile: false, on: true, bps: 0, connections: 0, used: 0 },
   ];
   const job = (id) => s.jobs.find((j) => j.id === id);
@@ -1420,6 +1508,12 @@ function previewBackend() {
       case "resume": { const j = job(a.id); if (j) j.state = "running"; return; }
       case "remove": s.jobs = s.jobs.filter((j) => j.id !== a.id); return;
       case "set_network": a.on ? s.off.delete(a.name) : s.off.add(a.name); return;
+      case "set_cap":
+        if (a.limit === null) { delete s.caps[a.name]; return; }
+        s.caps[a.name] = { limit: a.limit, period: a.period, used: s.caps[a.name]?.used ?? 0, stop_at: Math.floor(a.limit * 0.94), reached: false,
+          resets: a.period.every === "never" ? null : "2027-01-01" };
+        return;
+      case "reset_cap": if (s.caps[a.name]) s.caps[a.name].used = 0; return;
       case "set_max_active": s.max_active = a.n; return;
       case "mirror_groups": return s.groups;
       case "set_mirror_groups": s.groups = a.groups; return;

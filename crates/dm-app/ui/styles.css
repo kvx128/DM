@@ -142,6 +142,15 @@ h3 { font-size: 13px; }
 .net-badge { font-size: 10.5px; padding: 0 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); }
 .net-line { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 3px; font-variant-numeric: tabular-nums; }
 .net-speed { color: var(--text); font-weight: 600; }
+.net-cap { margin-top: 5px; font-size: 12px; color: var(--muted); }
+.net-cap .cap-bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin-bottom: 3px; }
+.net-cap .cap-bar i { display: block; height: 100%; background: var(--c, var(--accent)); }
+.net-cap.reached .cap-bar i { background: var(--bad); }
+.net-cap.reached .cap-text { color: var(--bad); font-weight: 600; }
+.net-cap .cap-edit { font-size: 12px; padding: 0; }
+.net-cap .cap-row { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+.row.tight { margin-top: 0; }
+.row.tight input { width: 7em; }
 .switch { position: relative; width: 30px; height: 17px; flex: none; }
 .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
 .switch span { position: absolute; inset: 0; border-radius: 9px; background: var(--line-strong); cursor: pointer; transition: background 0.15s; }

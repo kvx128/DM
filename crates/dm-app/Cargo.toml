@@ -20,6 +20,8 @@ dm-core = { version = "0.1.0", path = "../dm-core" }
 dm-host = { version = "0.1.0", path = "../dm-host" }
 # .torrent files the browser extension sends come base64.
 base64 = "0.23.1"
+# Local dates, for data caps that start again each day or month.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures-util = "0.3.34"
 # BitTorrent. Its own TLS choice is off: it would bring in aws-lc (needs cmake on Windows);
 # HTTPS trackers use the ring-based rustls dm-core already installs.

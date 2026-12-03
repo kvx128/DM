@@ -2,9 +2,11 @@
 //! user has turned on, pauses and resumes them through the engine's journal, and counts
 //! each network's data use. It knows nothing about Tauri, so it is tested directly.
 
+use crate::caps::{Cap, CapView, Period, SavedCap};
 use crate::torrents::{self, Info, Meter, Net, NewTorrent, PeerView, Snapshot, TFile, TorrentOptions};
+use chrono::NaiveDate;
 use dm_core::mirrors::{Found, MirrorGroup, Tested};
-use dm_core::{Link, LinkInfo, LinkProgress, Options, Progress, Summary};
+use dm_core::{DATA_CAP_REACHED, Link, LinkInfo, LinkProgress, Options, Progress, Summary};
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -23,6 +25,8 @@ const MAX_ACTIVE: usize = 4;
 const NETWORKS_FRESH: Duration = Duration::from_secs(2);
 /// Data use is saved at least this often while downloads run.
 const SAVE_EVERY: Duration = Duration::from_secs(10);
+/// How often caps are checked for a new day or month.
+const CAP_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -225,6 +229,8 @@ pub struct NetView {
     pub connections: usize,
     /// Bytes downloaded over it by the app (kept across restarts until reset).
     pub used: u64,
+    /// Its data cap, if it has one.
+    pub cap: Option<CapView>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -268,6 +274,9 @@ struct Saved {
     browser_ask: Option<bool>,
     #[serde(default)]
     close_to_tray: Option<bool>,
+    /// Data caps by network name.
+    #[serde(default)]
+    caps: BTreeMap<String, SavedCap>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -647,6 +656,15 @@ struct Inner {
     browser_ask: bool,
     /// The window's close button hides it (dm keeps running in the tray).
     close_to_tray: bool,
+    /// Data caps by network name.
+    caps: BTreeMap<String, Cap>,
+}
+
+impl Inner {
+    /// Network `name` has used up its data cap for now.
+    fn capped(&self, name: &str) -> bool {
+        self.caps.get(name).is_some_and(Cap::reached)
+    }
 }
 
 /// Caught links waiting for the user beyond this many are forgotten, oldest first.
@@ -692,6 +710,8 @@ pub struct Manager {
     /// The BitTorrent session and the network it is bound to (made when first needed,
     /// replaced when torrents move to another network).
     swarm: tokio::sync::Mutex<Option<(Net, Arc<Session>)>>,
+    /// Today's date for data caps, if set (tests); else the local date.
+    today: Mutex<Option<NaiveDate>>,
 }
 
 impl Manager {
@@ -763,7 +783,19 @@ impl Manager {
             })
             .collect();
         let next_id = jobs.iter().map(|j| j.id + 1).max().unwrap_or(1);
-        Arc::new_cyclic(|me| Manager {
+        let today = chrono::Local::now().date_naive();
+        let caps = saved
+            .caps
+            .into_iter()
+            .filter_map(|(name, s)| {
+                let period = s.period.check().ok()?;
+                let mut c = Cap::new(s.limit, period, s.key, s.used, base.chunk_size);
+                // A new day or month may have begun while dm was closed.
+                c.roll(today);
+                Some((name, c))
+            })
+            .collect();
+        let m = Arc::new_cyclic(|me| Manager {
             inner: Mutex::new(Inner {
                 jobs,
                 next_id,
@@ -779,6 +811,7 @@ impl Manager {
                 next_caught: 1,
                 browser_ask: saved.browser_ask.unwrap_or(true),
                 close_to_tray: saved.close_to_tray.unwrap_or(true),
+                caps,
             }),
             rt,
             discover,
@@ -788,7 +821,23 @@ impl Manager {
             me: me.clone(),
             torrent_opts: Mutex::new(TorrentOptions::default()),
             swarm: tokio::sync::Mutex::new(None),
-        })
+            today: Mutex::new(None),
+        });
+        // Caps that start again each day or month notice the new one within a minute,
+        // window open or not.
+        let weak = Arc::downgrade(&m);
+        m.rt.spawn(async move {
+            let mut every = tokio::time::interval(CAP_CHECK_EVERY);
+            every.tick().await;
+            loop {
+                every.tick().await;
+                match weak.upgrade() {
+                    Some(m) => m.check_caps(),
+                    None => break,
+                }
+            }
+        });
+        m
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -987,7 +1036,8 @@ impl Manager {
     /// phone).
     fn lookup_link(&self, g: &mut Inner) -> Option<Link> {
         let nets = self.networks(g);
-        let ok: Vec<&LinkInfo> = nets.iter().filter(|n| n.usable && !g.off.contains(&n.name)).collect();
+        let ok: Vec<&LinkInfo> =
+            nets.iter().filter(|n| n.usable && !g.off.contains(&n.name) && !g.capped(&n.name)).collect();
         if let Some(want) = &g.lookup_network {
             return ok.iter().find(|n| &n.name == want).and_then(|n| n.link());
         }
@@ -1118,6 +1168,92 @@ impl Manager {
         self.save(&mut g);
     }
 
+    fn today(&self) -> NaiveDate {
+        self.today.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| chrono::Local::now().date_naive())
+    }
+
+    /// Use this date instead of the local one (tests of caps that reset).
+    #[doc(hidden)]
+    pub fn pretend_today(&self, d: Option<NaiveDate>) {
+        *self.today.lock().unwrap_or_else(|e| e.into_inner()) = d;
+        self.check_caps();
+    }
+
+    /// Set network `name`'s data cap: `limit` bytes per `period`; None removes it. A new
+    /// cap counts from now. Changing the limit or period keeps what was used.
+    pub fn set_cap(&self, name: &str, cap: Option<(u64, Period)>) -> Result<(), String> {
+        let today = self.today();
+        let mut g = self.lock();
+        let was = g.capped(name);
+        match cap {
+            None => {
+                g.caps.remove(name);
+            }
+            Some((limit, period)) => {
+                if limit == 0 {
+                    return Err("A data cap must be more than 0".into());
+                }
+                let period = period.check()?;
+                match g.caps.get_mut(name) {
+                    Some(c) => {
+                        c.limit = limit;
+                        c.budget.set_limit(crate::caps::stop_at(limit));
+                        if c.period != period {
+                            c.period = period;
+                            c.key = period.key(today);
+                        }
+                    }
+                    None => {
+                        g.caps.insert(name.to_string(), Cap::new(limit, period, period.key(today), 0, self.base.chunk_size));
+                    }
+                }
+            }
+        }
+        self.caps_changed(&mut g, was.then_some(name));
+        Ok(())
+    }
+
+    /// Start network `name`'s cap count again from 0.
+    pub fn reset_cap(&self, name: &str) {
+        let mut g = self.lock();
+        let was = g.capped(name);
+        if let Some(c) = g.caps.get(name) {
+            c.budget.set_spent(0);
+        }
+        self.caps_changed(&mut g, was.then_some(name));
+    }
+
+    /// A new day or month starts caps that reset over again.
+    fn check_caps(&self) {
+        let today = self.today();
+        let mut g = self.lock();
+        let freed: Vec<String> =
+            g.caps.iter_mut().filter_map(|(n, c)| (c.reached() && c.roll(today)).then(|| n.clone())).collect();
+        // Those not reached roll quietly (their count starts again; nothing to restart).
+        for c in g.caps.values_mut() {
+            c.roll(today);
+        }
+        if freed.is_empty() {
+            return;
+        }
+        for n in &freed {
+            self.caps_changed(&mut g, Some(n));
+        }
+    }
+
+    /// After a cap change: if network `freed` was out of data and isn't any more,
+    /// running downloads restart to take it back (they resume from their journal).
+    fn caps_changed(&self, g: &mut Inner, freed: Option<&str>) {
+        if freed.is_some_and(|n| !g.capped(n)) {
+            for j in g.jobs.iter_mut().filter(|j| j.state == State::Running && j.t.is_none()) {
+                j.state = State::Queued;
+                self.stop(j, AfterStop::Restart);
+            }
+        }
+        self.pump(g);
+        self.save(g);
+    }
+
     pub fn set_max_active(&self, n: usize) {
         let mut g = self.lock();
         g.max_active = n.clamp(1, MAX_ACTIVE);
@@ -1171,6 +1307,7 @@ impl Manager {
     }
 
     pub fn view(&self) -> View {
+        let today = self.today();
         let mut g = self.lock();
         let networks = self.networks(&mut g);
         let mut live: HashMap<&str, (f64, usize)> = HashMap::new();
@@ -1195,11 +1332,14 @@ impl Manager {
                     bps,
                     connections,
                     used: g.used.get(&n.name).copied().unwrap_or(0),
+                    cap: g.caps.get(&n.name).map(|c| c.view(today)),
                 }
             })
             .collect();
-        // Networks used before but not present now (tether unplugged) keep their count.
-        for (name, used) in &g.used {
+        // Networks used before, or with a cap, but not present now (tether unplugged)
+        // keep their count.
+        let absent: BTreeSet<&String> = g.used.keys().chain(g.caps.keys()).collect();
+        for name in absent {
             if !nets.iter().any(|n| &n.name == name) {
                 nets.push(NetView {
                     name: name.clone(),
@@ -1210,7 +1350,8 @@ impl Manager {
                     mobile: false,
                     bps: 0.0,
                     connections: 0,
-                    used: *used,
+                    used: g.used.get(name).copied().unwrap_or(0),
+                    cap: g.caps.get(name).map(|c| c.view(today)),
                 });
             }
         }
@@ -1288,24 +1429,32 @@ impl Manager {
         // A run that is still shutting down keeps its place until it has. Torrents don't
         // take web downloads' places.
         let mut active = g.jobs.iter().filter(|j| j.t.is_none() && (j.state == State::Running || j.stopping)).count();
-        let links: Vec<dm_core::Link> = {
+        let (links, capped): (Vec<dm_core::Link>, Vec<String>) = {
             let nets = self.networks(g);
-            nets.iter().filter(|n| n.usable && !g.off.contains(&n.name)).filter_map(LinkInfo::link).collect()
+            let on: Vec<&LinkInfo> = nets.iter().filter(|n| n.usable && !g.off.contains(&n.name)).collect();
+            (
+                on.iter().filter(|n| !g.capped(&n.name)).filter_map(|n| n.link()).collect(),
+                on.iter().filter(|n| g.capped(&n.name)).map(|n| n.name.clone()).collect(),
+            )
         };
         for j in g.jobs.iter_mut().filter(|j| j.t.is_none() && j.state == State::Queued && !j.stopping) {
             if active >= g.max_active {
                 break;
             }
             if links.is_empty() {
-                j.error = Some("Waiting for a network: none is turned on and connected".into());
+                j.error = Some(if capped.is_empty() {
+                    "Waiting for a network: none is turned on and connected".into()
+                } else {
+                    format!("Waiting: the data cap is reached on {}", capped.join(", "))
+                });
                 continue;
             }
-            self.start(j, links.clone());
+            self.start(j, links.clone(), &g.caps);
             active += 1;
         }
     }
 
-    fn start(&self, j: &mut Job, links: Vec<dm_core::Link>) {
+    fn start(&self, j: &mut Job, links: Vec<dm_core::Link>, caps: &BTreeMap<String, Cap>) {
         j.state = State::Running;
         j.error = None;
         j.run += 1;
@@ -1325,6 +1474,7 @@ impl Manager {
         let opts = Options {
             mirrors: j.mirrors.clone(),
             headers: j.headers.clone(),
+            budgets: caps.iter().map(|(n, c)| (n.clone(), c.budget.clone())).collect(),
             expected_sha256: j.sha256.clone(),
             progress: Some(Arc::new(move |p: &Progress| {
                 if let Some(m) = me.upgrade() {
@@ -1462,8 +1612,17 @@ impl Manager {
             Err(e) => {
                 j.end_run();
                 j.nets.clear();
-                j.state = State::Failed;
-                j.error = Some(e.to_string());
+                // Every network it had ran out of data: it waits for one (pump says why),
+                // rather than failing.
+                let out_of_data = matches!(&e, dm_core::Error::AllLinksFailed(why)
+                    if why.split("; ").all(|w| w.ends_with(DATA_CAP_REACHED)));
+                if out_of_data {
+                    j.state = State::Queued;
+                    j.error = None;
+                } else {
+                    j.state = State::Failed;
+                    j.error = Some(e.to_string());
+                }
             }
         }
         self.pump(&mut g);
@@ -1527,7 +1686,7 @@ impl Manager {
     fn torrent_net(&self, g: &mut Inner) -> Option<Net> {
         let nets = self.networks(g);
         nets.iter()
-            .filter(|n| n.usable && !g.off.contains(&n.name) && !looks_mobile(n))
+            .filter(|n| n.usable && !g.off.contains(&n.name) && !looks_mobile(n) && !g.capped(&n.name))
             .find_map(|n| Some(Net { name: n.name.clone(), index: n.index, ip: n.ipv4? }))
     }
 
@@ -1546,7 +1705,7 @@ impl Manager {
                 Some(net) => self.start_torrent(j, net.clone()),
                 None => {
                     j.error = Some(
-                        "Waiting for a network that isn't a phone or mobile connection (torrents don't use mobile data)"
+                        "Waiting for a network that isn't a phone or mobile connection and has data left (torrents don't use mobile data)"
                             .into(),
                     )
                 }
@@ -1692,7 +1851,7 @@ impl Manager {
     /// until they are known).
     fn on_torrent(&self, id: u64, run: u64, s: Snapshot, meta: impl FnOnce() -> Option<Vec<u8>>) -> Next {
         let mut g = self.lock();
-        let Inner { jobs, used, .. } = &mut *g;
+        let Inner { jobs, used, caps, .. } = &mut *g;
         let Some(j) = jobs.iter_mut().find(|j| j.id == id && j.run == run) else { return Next::Gone };
         if !matches!(j.state, State::Running | State::Done) || j.t.is_none() {
             return Next::Gone;
@@ -1720,10 +1879,18 @@ impl Manager {
             j.total = Some(s.total);
         }
         j.done = s.done;
-        j.nets = vec![NetLive { name: net, bps: s.down_bps, connections: s.connected, bytes: s.fetched, note: None }];
+        let before = used.get(&net).copied().unwrap_or(0);
+        j.nets = vec![NetLive { name: net.clone(), bps: s.down_bps, connections: s.connected, bytes: s.fetched, note: None }];
         j.count_nets(used);
+        let down = used.get(&net).copied().unwrap_or(0).saturating_sub(before);
         let total = j.total;
         let t = j.t.as_mut().expect("torrent");
+        // A cap counts both ways: a carrier charges for uploads too.
+        let up = s.uploaded.saturating_sub(t.run_up);
+        let out_of_data = caps.get(&net).is_some_and(|c| {
+            c.budget.spend(down + up);
+            c.reached()
+        });
         t.run_up = s.uploaded;
         t.up_bps = s.up_bps;
         t.connected = s.connected;
@@ -1761,7 +1928,8 @@ impl Manager {
         if !matches!(next, Next::Go) || g.saved_at.elapsed() >= SAVE_EVERY {
             self.save(&mut g);
         }
-        if matches!(next, Next::Stop) {
+        if matches!(next, Next::Stop) || out_of_data {
+            // Out of data: torrents move to another network, or wait.
             self.pump(&mut g);
         }
         next
@@ -1852,6 +2020,7 @@ impl Manager {
             lookup_network: g.lookup_network.clone(),
             browser_ask: Some(g.browser_ask),
             close_to_tray: Some(g.close_to_tray),
+            caps: g.caps.iter().map(|(n, c)| (n.clone(), c.saved())).collect(),
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {

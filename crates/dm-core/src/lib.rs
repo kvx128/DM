@@ -12,7 +12,8 @@ pub mod mirrors;
 pub mod naming;
 
 pub use engine::{
-    download, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn, RampMode, ServerSpeed, Summary,
+    download, Budget, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn, RampMode, ServerSpeed,
+    Summary, DATA_CAP_REACHED,
 };
 pub use journal::{journal_path, part_path};
 pub use links::{discover, Link, LinkInfo};

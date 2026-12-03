@@ -787,3 +787,107 @@ async fn browser_and_tray_settings_are_kept() {
     assert!(!m.browser_ask() && !m.close_to_tray());
     assert!(m.catch(&dm_host::Caught { url: "blob:https://x/1".into(), ..Default::default() }).is_err());
 }
+
+fn net(m: &Manager, name: &str) -> NetView {
+    m.view().networks.into_iter().find(|n| n.name == name).expect("network listed")
+}
+
+/// What a cap may be overshot by: the 16 KiB piece that crossed it, per connection,
+/// with room for reads that join pieces.
+const CAP_SLACK: u64 = 4 * 64 * 1024;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_network_out_of_data_drops_out_and_the_download_finishes_on_the_other() {
+    let (url, srv) = server(4 * 1024 * 1024, 1).await;
+    let d = dir("cap-split");
+    let m = manager(&d);
+    m.set_cap("net-a", Some((1024 * 1024, Period::Never))).unwrap();
+    let id = add(&m, &url);
+
+    wait_for("done", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(d.join("file.bin")).unwrap(), srv.data);
+    let cap = net(&m, "net-a").cap.expect("cap shown");
+    println!("net-a used {} of its cap, dm stops at {}", cap.used, cap.stop_at);
+    assert_eq!(cap.stop_at, 1024 * 1024 * 94 / 100);
+    assert!(cap.reached);
+    assert!(cap.used <= cap.stop_at + CAP_SLACK, "went {} bytes over", cap.used - cap.stop_at);
+    assert!(net(&m, "net-b").cap.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_every_network_out_of_data_downloads_wait_until_a_cap_is_raised() {
+    let (url, srv) = server(3 * 1024 * 1024, 1).await;
+    let d = dir("cap-wait");
+    let m = manager(&d);
+    for n in ["net-a", "net-b"] {
+        m.set_cap(n, Some((512 * 1024, Period::Month { from_day: 1 }))).unwrap();
+    }
+    let id = add(&m, &url);
+    wait_for("waiting for data", || job(&m, id).error.as_deref().is_some_and(|e| e.contains("data cap"))).await;
+    let j = job(&m, id);
+    assert_eq!(j.state, State::Queued, "out of data is a wait, not a failure: {:?}", j.error);
+    assert_eq!(j.error.as_deref(), Some("Waiting: the data cap is reached on net-a, net-b"));
+    let used_a = net(&m, "net-a").cap.unwrap().used;
+    assert!(used_a <= 512 * 1024 * 94 / 100 + CAP_SLACK);
+
+    // The caps and what was used are kept across a restart.
+    m.shutdown();
+    drop(m);
+    let m = manager(&d);
+    let cap = net(&m, "net-a").cap.expect("cap kept");
+    assert_eq!((cap.limit, cap.used, cap.period), (512 * 1024, used_a, Period::Month { from_day: 1 }));
+    assert!(cap.reached);
+    m.resume(id);
+    wait_for("waiting again", || job(&m, id).error.as_deref().is_some_and(|e| e.contains("data cap"))).await;
+
+    m.set_cap("net-a", Some((64 * 1024 * 1024, Period::Month { from_day: 1 }))).unwrap();
+    wait_for("done", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(d.join("file.bin")).unwrap(), srv.data);
+    assert_eq!(net(&m, "net-b").cap.unwrap().used, cap_used(&m, "net-b"), "net-b had nothing left");
+}
+
+fn cap_used(m: &Manager, name: &str) -> u64 {
+    net(m, name).cap.map_or(0, |c| c.used)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_daily_cap_starts_again_the_next_day() {
+    let (url, srv) = server(1280 * 1024, 1).await;
+    let d = dir("cap-daily");
+    // Small chunks: a cap that stops a network throws away the chunk each of its
+    // connections was part-way through.
+    let opts = Options { chunk_size: 64 * 1024, ..base() };
+    let m = Manager::new(Handle::current(), two_networks(), Some(d.join("state.json")), d.clone(), opts);
+    m.pretend_today(NaiveDate::from_ymd_opt(2026, 12, 3));
+    for n in ["net-a", "net-b"] {
+        m.set_cap(n, Some((512 * 1024, Period::Day))).unwrap();
+    }
+    assert_eq!(net(&m, "net-a").cap.unwrap().resets.as_deref(), Some("2026-12-04"));
+    let id = add(&m, &url);
+    wait_for("out of data today", || job(&m, id).error.as_deref().is_some_and(|e| e.contains("data cap"))).await;
+    assert_ne!(job(&m, id).state, State::Done);
+
+    m.pretend_today(NaiveDate::from_ymd_opt(2026, 12, 4));
+    wait_for("done the next day", || {
+        let j = job(&m, id);
+        j.state == State::Done || { println!("{:?} {:?} {}/{:?}", j.state, j.error, j.done, j.total); false }
+    })
+    .await;
+    assert_eq!(std::fs::read(d.join("file.bin")).unwrap(), srv.data);
+    let a = net(&m, "net-a").cap.unwrap();
+    assert_eq!(a.resets.as_deref(), Some("2026-12-05"));
+    assert!(a.used <= a.stop_at + CAP_SLACK, "today's count only: {}", a.used);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn caps_can_be_reset_and_removed() {
+    let d = dir("cap-edit");
+    let m = manager(&d);
+    assert!(m.set_cap("net-a", Some((0, Period::Never))).is_err());
+    assert!(m.set_cap("net-a", Some((1000, Period::Month { from_day: 31 }))).is_err());
+    m.set_cap("net-a", Some((1000, Period::Never))).unwrap();
+    m.reset_cap("net-a");
+    assert_eq!(net(&m, "net-a").cap.unwrap().used, 0);
+    m.set_cap("net-a", None).unwrap();
+    assert!(net(&m, "net-a").cap.is_none());
+}

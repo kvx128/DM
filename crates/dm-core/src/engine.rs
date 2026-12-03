@@ -165,8 +165,62 @@ pub struct Options {
     /// User-Agent here replaces dm's own. When a redirect leaves the host, reqwest
     /// drops Cookie and Authorization, as a browser would.
     pub headers: Vec<(String, String)>,
+    /// Data caps, by link name: a network whose [`Budget`] runs out is dropped from the
+    /// download at once (the others carry on), and one already out isn't used at all.
+    /// Share one `Budget` between every download on a network.
+    pub budgets: Vec<(String, Arc<Budget>)>,
     /// Called with each [`Event`], for logging.
     pub events: Option<EventFn>,
+}
+
+/// Why a network was dropped from a download when its data cap ran out (in
+/// [`LinkProgress::disabled`] and in [`Error::AllLinksFailed`]).
+pub const DATA_CAP_REACHED: &str = "data cap reached";
+
+/// A data cap: the bytes a network may bring in, shared by every download using it.
+/// The engine charges it as data arrives, before writing it, and stops the network's
+/// connections the moment it runs out, so a cap is overshot by at most one network
+/// read per connection (plus whatever the network already had in flight).
+#[derive(Debug, Default)]
+pub struct Budget {
+    limit: AtomicU64,
+    spent: AtomicU64,
+}
+
+impl Budget {
+    pub fn new(limit: u64, spent: u64) -> Self {
+        Self { limit: AtomicU64::new(limit), spent: AtomicU64::new(spent) }
+    }
+
+    pub fn limit(&self) -> u64 {
+        self.limit.load(Acquire)
+    }
+
+    pub fn set_limit(&self, limit: u64) {
+        self.limit.store(limit, Release);
+    }
+
+    pub fn spent(&self) -> u64 {
+        self.spent.load(Acquire)
+    }
+
+    pub fn set_spent(&self, spent: u64) {
+        self.spent.store(spent, Release);
+    }
+
+    pub fn left(&self) -> u64 {
+        self.limit().saturating_sub(self.spent())
+    }
+
+    pub fn exhausted(&self) -> bool {
+        self.left() == 0
+    }
+
+    /// Count `n` bytes received. False once the cap is reached (these bytes included).
+    pub fn spend(&self, n: u64) -> bool {
+        let spent = self.spent.fetch_add(n, AcqRel).saturating_add(n);
+        spent < self.limit()
+    }
 }
 
 impl Default for Options {
@@ -186,6 +240,7 @@ impl Default for Options {
             link_hints: Vec::new(),
             mirrors: Vec::new(),
             headers: Vec::new(),
+            budgets: Vec::new(),
             events: None,
         }
     }
@@ -433,6 +488,8 @@ struct LinkState {
     first_byte: Mutex<Option<Instant>>,
     /// A request has been sent on it (so a missing first byte means it is waiting).
     requested: AtomicBool,
+    /// Its network's data cap, if it has one.
+    budget: Option<Arc<Budget>>,
 }
 
 /// Counts a streaming response on its link for as long as it lives.
@@ -485,6 +542,7 @@ impl LinkState {
             streaming: AtomicUsize::new(0),
             first_byte: Mutex::new(None),
             requested: AtomicBool::new(false),
+            budget: None,
         })
     }
 
@@ -526,6 +584,16 @@ impl LinkState {
         if self.bytes.fetch_add(n, Relaxed) == 0 && n > 0 {
             self.first_byte.lock().unwrap().get_or_insert_with(Instant::now);
         }
+    }
+
+    /// Charge `n` bytes just received to the network's data cap. False once it's reached.
+    fn spend(&self, n: u64) -> bool {
+        self.budget.as_ref().is_none_or(|b| b.spend(n))
+    }
+
+    /// The network's data cap is used up.
+    fn capped(&self) -> bool {
+        self.budget.as_ref().is_some_and(|b| b.exhausted())
     }
 }
 
@@ -622,6 +690,8 @@ enum ChunkErr {
     /// With mirrors: this server doesn't have the file being downloaded (different
     /// size or version, not found, no ranges) — drop the server on every network.
     Differs(String),
+    /// The network's data cap ran out: stop using the network for this download.
+    Capped,
     Io(std::io::Error),
 }
 
@@ -820,6 +890,42 @@ impl Shared {
         }
     }
 
+    /// With a data cap: what network `li`'s next request may ask for, and what its
+    /// requests already out still have to bring. Requests are sized to end at the cap,
+    /// rather than being cut off there: a cut connection still delivers what was in
+    /// flight, which the carrier counts (0.9 MB on the phone at 63 Mbit/s). None: no cap.
+    fn allowance(&self, li: usize, slots: &[Slot]) -> Option<(u64, u64)> {
+        let b = self.links[li].budget.as_ref()?;
+        let net = self.links[li].net;
+        let on_net = |l: usize| self.links[l].net == net;
+        let out: u64 = slots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| match *s {
+                Slot::Reserved { wid } if on_net(wid / self.conns) => self.chunk_len(i),
+                Slot::Active { owner, .. } if on_net(owner) => {
+                    self.chunk_len(i).saturating_sub(self.chunk_recv[i].load(Relaxed))
+                }
+                _ => 0,
+            })
+            .sum();
+        Some((b.left().saturating_sub(out), out))
+    }
+
+    /// Bytes from the start of `job` to the end of its last chunk.
+    fn job_bytes(&self, job: &Job) -> u64 {
+        (self.chunk_range(job.last).1 + 1).saturating_sub(job.from)
+    }
+
+    /// Link `li`'s network has used up its data cap: drop the network (every server on
+    /// it) from this download.
+    fn cap_reached(&self, li: usize) {
+        let net = self.links[li].net;
+        for i in (0..self.links.len()).filter(|&i| self.links[i].net == net) {
+            self.disable(i, DATA_CAP_REACHED.into());
+        }
+    }
+
     /// The server name shown next to a network's name, when mirrors are used.
     fn server_label(&self, li: usize) -> Option<String> {
         self.mirrored().then(|| server_name(&self.urls[self.links[li].src]))
@@ -834,10 +940,15 @@ impl Shared {
     /// 3. only when `idle`: an endgame duplicate of a chunk whose copy would clearly
     ///    finish later than ours.
     fn take(&self, li: usize, wid: usize, my: f64, idle: bool) -> Option<Job> {
+        if self.links[li].capped() {
+            return None;
+        }
         let mut slots = self.slots.lock().unwrap();
         let now = Instant::now();
         let cs = self.chunk_size;
 
+        let allow = self.allowance(li, &slots);
+        let fits = |job: &Job| allow.is_none_or(|(a, _)| self.job_bytes(job) <= a);
         let pending = slots.iter().filter(|s| **s == Slot::Pending).count();
         if pending > 0 {
             if self.steps_aside(li, my, &slots, pending) {
@@ -848,6 +959,21 @@ impl Shared {
             let mut last = first;
             while last + 1 < slots.len() && last + 1 - first < n && slots[last + 1] == Slot::Pending {
                 last += 1;
+            }
+            if let Some((a, out)) = allow {
+                // Ask only for what the cap still allows.
+                while last > first && !fits(&Job::new(first, last, first as u64 * cs)) {
+                    last -= 1;
+                }
+                if self.chunk_len(first) > a {
+                    if out == 0 {
+                        // Not even one more chunk, and nothing on its way: this network
+                        // is done for this download.
+                        drop(slots);
+                        self.cap_reached(li);
+                    }
+                    return None;
+                }
             }
             for s in &mut slots[first..=last] {
                 *s = Slot::Reserved { wid };
@@ -877,6 +1003,9 @@ impl Shared {
                 while last < l && slots.get(last + 1) == Some(&Slot::Reserved { wid: owner }) {
                     last += 1;
                 }
+                if !fits(&Job::new(first, last, first as u64 * cs)) {
+                    continue;
+                }
                 for s in &mut slots[first..=last] {
                     *s = Slot::Reserved { wid };
                 }
@@ -902,7 +1031,7 @@ impl Shared {
             if let Some((s, e, v, _)) = best {
                 let len = e - s + 1;
                 let n = ((len as f64 * my / (my + v)).floor() as usize).min(len);
-                if n >= 1 {
+                if n >= 1 && fits(&Job::new(e + 1 - n, e, (e + 1 - n) as u64 * cs)) {
                     let first = e + 1 - n;
                     for s in &mut slots[first..=e] {
                         *s = Slot::Reserved { wid };
@@ -954,6 +1083,9 @@ impl Shared {
             }
         }
         let (i, _, written) = best?;
+        if !fits(&Job::new(i, i, self.chunk_range(i).0 + written)) {
+            return None;
+        }
         if let Slot::Active { owner, since, .. } = slots[i] {
             slots[i] = Slot::Active { copies: 2, owner, since };
         }
@@ -1101,6 +1233,7 @@ impl Shared {
                 self.disable(li, format!("server refused this network (HTTP {code})"));
             }
             ChunkErr::Differs(why) => self.drop_source(self.links[li].src, &why),
+            ChunkErr::Capped => self.cap_reached(li),
             ChunkErr::Transient(msg) => {
                 let link = &self.links[li];
                 // Fewer connections first; give the link up only if failures continue.
@@ -1290,6 +1423,10 @@ impl Shared {
                 Err(e) => return Err(ChunkErr::Transient(err_chain(&e))),
             };
             link.count_bytes(piece.len() as u64);
+            if !link.spend(piece.len() as u64) {
+                // Dropping `resp` closes the connection: nothing more comes in on it.
+                return Err(ChunkErr::Capped);
+            }
             got += piece.len() as u64;
             // This connection's speed: the link's measured per-connection speed, or until
             // there is one, this response's own pace. The latter only after 100 ms: a
@@ -1398,6 +1535,9 @@ async fn worker(
 ) {
     let mut ahead = Ahead::new(on_its_way);
     loop {
+        if sh.links[li].capped() {
+            sh.cap_reached(li);
+        }
         if sh.stop.load(Acquire) || sh.is_disabled(li) {
             ahead.cancel(&sh, wid);
             return;
@@ -1885,8 +2025,16 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
             let mut s = LinkState::with_headers(l, conns, hint.as_ref(), headers)?;
             s.src = src;
             s.net = net;
+            s.budget = opts.budgets.iter().find(|(n, _)| *n == l.name).map(|(_, b)| b.clone());
+            if s.capped() {
+                *s.disabled.get_mut().unwrap() = Some(DATA_CAP_REACHED.into());
+            }
             states.push(s);
         }
+    }
+    if states.iter().all(|s| s.capped()) {
+        let names: Vec<String> = links.iter().map(|l| format!("{}: {DATA_CAP_REACHED}", l.name)).collect();
+        return Err(Error::AllLinksFailed(names.join("; ")));
     }
     let single = states.len() == 1 && conns == 1;
 
@@ -1897,12 +2045,14 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
     // If-Range): whichever answers first then proves the part file is still good. The
     // others start once the download is set up.
     let known = |j: &Journal| -> Vec<usize> {
-        (0..states.len()).filter(|&li| j.validators.contains_key(&urls[states[li].src])).collect()
+        (0..states.len())
+            .filter(|&li| !states[li].capped() && j.validators.contains_key(&urls[states[li].src]))
+            .collect()
     };
     let prev = prev.filter(|j| !known(j).is_empty());
     let racers: Vec<usize> = match &prev {
         Some(j) => known(j),
-        None => (0..states.len()).collect(),
+        None => (0..states.len()).filter(|&li| !states[li].capped()).collect(),
     };
     // Each source's first request asks for a different chunk: the first missing ones
     // (on a fresh download, chunks 0, 1, 2, ...), so every source starts on its own
@@ -2216,7 +2366,11 @@ async fn single_stream(
                 .map_err(|e| Error::AllLinksFailed(format!("{}: {}", sh.links[winner].link.name, err_chain(&e))))?;
             let end = piece.is_none();
             if let Some(p) = piece {
-                sh.links[winner].count_bytes(p.len() as u64);
+                let l = &sh.links[winner];
+                l.count_bytes(p.len() as u64);
+                if !l.spend(p.len() as u64) {
+                    return Err(Error::AllLinksFailed(format!("{}: {DATA_CAP_REACHED}", l.link.name)));
+                }
                 buf.extend_from_slice(&p);
             }
             if buf.len() >= WRITE_BUF || (end && !buf.is_empty()) {
