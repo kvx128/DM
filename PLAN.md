@@ -855,10 +855,15 @@ The app is now a Tauri mobile app too (`docs/android.md`). The window, queue, en
   - A debug APK for arm64 builds (293 MB with debug symbols).
   - The phone adapter moved 69 KB during the whole Gradle run (its usual idle traffic); the downloads went over Wi-Fi.
   - The desktop app still starts and answers after the code moved into the library.
-- **Not done:** it hasn't run on a phone yet. That needs the phone plugged in with USB debugging on; `adb devices` showed none. Still to do there:
-  - the app starts, and lists Wi-Fi and Mobile data;
-  - a download uses both (from the 300 MB mobile budget, a few tens of MB at most);
-  - mobile data stops at its cap.
+- **On a real phone** (realme GT 6T, Android 16, Jio mobile data, not on Wi-Fi; debug APK installed over USB):
+  - dm started and listed "Mobile data" as a mobile network, at 192.0.0.2 (Jio's IPv4 next to IPv6). Android logged dm's request to keep mobile data up. Downloads go to dm's own folder (`Android/data/app.dm.android/files/Download`).
+  - Found a bug: every HTTPS download failed with "Expect rustls-platform-verifier to be initialized". reqwest checks certificates with Android's own checker, which needs a Java component dm doesn't ship. Fixed: on Android dm checks against Mozilla's root certificates, built in (`webpki-root-certs`).
+  - Then, with a 30 MB cap on Mobile data: the Alpine 3.24.4 aarch64 minirootfs (4,029,843 bytes) downloaded through the mobile network's proxy, and its SHA-256 matched Alpine's. Android's per-network count for dm on mobile data: 4,224,003 bytes received and 29,771 sent, which is the file plus TCP/IP and TLS overhead and an earlier failed try.
+  - Android's per-app total counts that twice, because the hop from dm to its own proxy over 127.0.0.1 is counted too. Use the per-network figure.
+  - The layout is the desktop's on a narrow screen: usable, but it needs a phone layout.
+  - Mobile data used for the phone work: about 4.3 MB by dm.
+  - The PC side cost more. Turning on USB debugging made Windows add the tether again as a new adapter, "Ethernet 3", with metric 25. About 31 MB of the PC's own traffic went over mobile data before it was set to 500.
+- **Not done:** the phone wasn't on Wi-Fi, so a download over Wi-Fi and mobile data together hasn't been run.
 
 ## 23. iOS (2026-12-03)
 

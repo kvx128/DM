@@ -435,7 +435,13 @@ pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, S
             .as_deref()
             .and_then(crate::pinned::proxy_for)
             .ok_or_else(|| Error::Client(format!("can't put connections on {}", link.name)))?;
-        builder.local_address(None).proxy(reqwest::Proxy::all(p).map_err(|e| Error::Client(err_chain(&e)))?)
+        builder
+            .local_address(None)
+            .proxy(reqwest::Proxy::all(p).map_err(|e| Error::Client(err_chain(&e)))?)
+            // Mozilla's roots, built in: reqwest's usual checker asks Android's, which
+            // needs a Java component dm doesn't ship. Certificates the user installed
+            // on the phone aren't trusted.
+            .tls_certs_only(android_roots().iter().cloned())
     };
     builder
         .default_headers(extra)
@@ -452,6 +458,14 @@ pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, S
         .user_agent(ua)
         .build()
         .map_err(|e| Error::Client(err_chain(&e)))
+}
+
+#[cfg(target_os = "android")]
+fn android_roots() -> &'static [reqwest::Certificate] {
+    static ROOTS: std::sync::OnceLock<Vec<reqwest::Certificate>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c.as_ref()).ok()).collect()
+    })
 }
 
 pub(crate) fn err_chain(e: &dyn std::error::Error) -> String {

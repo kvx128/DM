@@ -14,6 +14,8 @@ Android turns mobile data off while Wi-Fi is connected, and doesn't let an app c
 
 Mobile data is marked as a phone network, as a phone tether is on the desktop, so the per-network caps, "Mobile data" switch and the rule that torrents never use it all apply.
 
+HTTPS certificates are checked against Mozilla's root certificates, built into dm (`webpki-root-certs`). reqwest's usual checker asks Android's own, which needs a Java component dm doesn't ship. So certificates the user installed on the phone aren't trusted by dm.
+
 Names are looked up with the phone's default resolver, not per network. Many mobile networks are IPv6-only and reach IPv4 through 464XLAT; IPv4 connections still work there, and the app shows the translator's address, 192.0.0.4.
 
 ## Not there yet

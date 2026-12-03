@@ -19,6 +19,9 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "
 # Android: each network's connections go through a local SOCKS proxy (src/pinned.rs).
 [target.'cfg(target_os = "android")'.dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["socks"] }
+# Android: Mozilla's root certificates, built in. reqwest's usual checker asks
+# Android's, which needs a Java component dm doesn't ship.
+webpki-root-certs = "1"
 
 [dev-dependencies]
 axum = "0.8.9"
