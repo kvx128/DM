@@ -12,11 +12,17 @@ Android turns mobile data off while Wi-Fi is connected, and doesn't let an app c
    - The proxies take only clients that know a random secret made at each start (SOCKS5 user name and password). Other apps on the phone can't use them to reach mobile data.
    - A download that can't be pinned (no proxy for its network) fails instead of going out on Android's default network.
 
-Mobile data is marked as a phone network, as a phone tether is on the desktop, so the per-network caps, "Mobile data" switch and the rule that torrents never use it all apply.
+Mobile data is marked as a phone network, as a phone tether is on the desktop, so the per-network caps, "Mobile data" switch and the rule that torrents never use it all apply. Only networks Android calls cellular count; Wi-Fi never does.
+
+Caps count the bytes of the file. The phone's own counter shows 4–5% more (TCP/IP and TLS overhead). dm stops at 94% of a cap, which covers that.
 
 HTTPS certificates are checked against Mozilla's root certificates, built into dm (`webpki-root-certs`). reqwest's usual checker asks Android's own, which needs a Java component dm doesn't ship. So certificates the user installed on the phone aren't trusted by dm.
 
 Names are looked up with the phone's default resolver, not per network. Many mobile networks are IPv6-only and reach IPv4 through 464XLAT; IPv4 connections still work there, and the app shows the translator's address, 192.0.0.4.
+
+## Tested on a phone
+
+A realme GT 6T (Android 16, Jio mobile data) on Wi-Fi downloaded a 93.5 MB file over both networks: 24.1 MB over mobile data until its 30 MB cap was reached, the rest over Wi-Fi. The checksum matched, and Android's per-network counts agreed with dm's to within the overhead above. Details are in PLAN.md, section 22.
 
 ## Not there yet
 

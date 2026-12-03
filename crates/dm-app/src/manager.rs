@@ -2185,6 +2185,11 @@ impl Manager {
 
 /// A phone's USB tether, or a mobile-broadband adapter: often metered.
 fn looks_mobile(n: &LinkInfo) -> bool {
+    // On a phone Android says which networks are cellular. The words below are for a
+    // phone tethered to a computer, and "android" would match the phone's own Wi-Fi.
+    if cfg!(target_os = "android") {
+        return n.kind == "cellular";
+    }
     // Windows describes the adapter; Linux gives its driver (rndis_host, cdc_ether and
     // cdc_ncm for Android tethering, ipheth for an iPhone, qmi_wwan/cdc_mbim for a
     // modem); macOS names the service ("iPhone USB").

@@ -861,9 +861,13 @@ The app is now a Tauri mobile app too (`docs/android.md`). The window, queue, en
   - Then, with a 30 MB cap on Mobile data: the Alpine 3.24.4 aarch64 minirootfs (4,029,843 bytes) downloaded through the mobile network's proxy, and its SHA-256 matched Alpine's. Android's per-network count for dm on mobile data: 4,224,003 bytes received and 29,771 sent, which is the file plus TCP/IP and TLS overhead and an earlier failed try.
   - Android's per-app total counts that twice, because the hop from dm to its own proxy over 127.0.0.1 is counted too. Use the per-network figure.
   - The layout is the desktop's on a narrow screen: usable, but it needs a phone layout.
-  - Mobile data used for the phone work: about 4.3 MB by dm.
   - The PC side cost more. Turning on USB debugging made Windows add the tether again as a new adapter, "Ethernet 3", with metric 25. About 31 MB of the PC's own traffic went over mobile data before it was set to 500.
-- **Not done:** the phone wasn't on Wi-Fi, so a download over Wi-Fi and mobile data together hasn't been run.
+- **Wi-Fi and mobile data together**, with the phone on Wi-Fi:
+  - Found a bug: dm marked the phone's Wi-Fi as a mobile network. It decides by words in a network's description, meant for a phone tethered to a computer, and "Android Wi-Fi" contains "android". So the Wi-Fi would have taken mobile data's rules, and name lookups went over mobile data. Fixed: on Android only networks Android calls cellular count as mobile.
+  - Then the Alpine 3.24.4 aarch64 virt ISO (93,464,576 bytes) came over both: 24,117,248 bytes over mobile data and 69,347,328 over Wi-Fi. At the start mobile data was the faster of the two.
+  - Mobile data stopped at its cap: 28,147,091 bytes used of 30 MB (dm stops at 94%), and Wi-Fi finished the rest. The SHA-256 matched Alpine's.
+  - Android counted 25,187,340 bytes received and 204,501 sent over mobile data for dm during the download, and 72.4 MB received over Wi-Fi. That is 4–5% more than the file's bytes: TCP/IP and TLS overhead, which dm's caps don't count. The 6% margin under a cap covers it.
+- Mobile data used for the phone work, by Android's count: about 29.6 MB by dm (4.3 MB in the first test, 25.4 MB in this one).
 
 ## 23. iOS (2026-12-03)
 
