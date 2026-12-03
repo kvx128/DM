@@ -3,7 +3,7 @@
 //! each network's data use. It knows nothing about Tauri, so it is tested directly.
 
 use crate::caps::{Cap, CapView, Period, SavedCap};
-use crate::torrents::{self, Info, Meter, Net, NewTorrent, PeerView, Snapshot, TFile, TorrentOptions};
+use crate::torrents::{self, Info, Meter, Net, NewTorrent, PeerView, Snapshot, SpeedLimits, TFile, TorrentOptions};
 use crate::schedule::{Schedule, WhenDone};
 use chrono::{NaiveDate, NaiveDateTime};
 use dm_core::mirrors::{Found, MirrorGroup, Tested};
@@ -260,6 +260,7 @@ pub struct View {
     /// When the schedule next lets downloads run, if it doesn't now: "23:00", "Tue 23:00".
     pub schedule_next: Option<String>,
     pub when_done: WhenDone,
+    pub torrent_limits: SpeedLimits,
 }
 
 /// What survives a restart.
@@ -286,6 +287,8 @@ struct Saved {
     caps: BTreeMap<String, SavedCap>,
     #[serde(default)]
     schedule: Schedule,
+    #[serde(default)]
+    torrent_limits: SpeedLimits,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -671,6 +674,7 @@ struct Inner {
     /// Whether the schedule let downloads run when last checked.
     sched_open: bool,
     when_done: WhenDone,
+    torrent_limits: SpeedLimits,
 }
 
 impl Inner {
@@ -832,6 +836,7 @@ impl Manager {
                 schedule,
                 sched_open: schedule.open(now),
                 when_done: WhenDone::Nothing,
+                torrent_limits: saved.torrent_limits.check().unwrap_or_default(),
             }),
             rt,
             discover,
@@ -1226,6 +1231,25 @@ impl Manager {
         Ok(())
     }
 
+    /// Speed limits for all torrents together; running ones slow down at once.
+    pub fn set_torrent_limits(&self, l: SpeedLimits) -> Result<(), String> {
+        let l = l.check()?;
+        let mut g = self.lock();
+        g.torrent_limits = l;
+        self.save(&mut g);
+        drop(g);
+        let me = self.me.clone();
+        self.rt.spawn(async move {
+            let Some(m) = me.upgrade() else { return };
+            let sw = m.swarm.lock().await;
+            if let Some((_, s)) = &*sw {
+                // The newest setting, should two changes cross.
+                m.lock().torrent_limits.apply(s);
+            }
+        });
+        Ok(())
+    }
+
     /// What to do once nothing is left to download (once).
     pub fn set_when_done(&self, w: WhenDone) {
         self.lock().when_done = w;
@@ -1513,6 +1537,7 @@ impl Manager {
             schedule_open: schedule_next.is_none(),
             schedule_next,
             when_done: g.when_done,
+            torrent_limits: g.torrent_limits,
         }
     }
 
@@ -1919,7 +1944,8 @@ impl Manager {
             *sw = None;
         }
         let opts = self.torrent_opts.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let s = torrents::new_session(net, &opts, self.folder.clone()).await?;
+        let limits = self.lock().torrent_limits;
+        let s = torrents::new_session(net, &opts, limits, self.folder.clone()).await?;
         *sw = Some((net.clone(), s.clone()));
         Ok(s)
     }
@@ -2144,6 +2170,7 @@ impl Manager {
             close_to_tray: Some(g.close_to_tray),
             caps: g.caps.iter().map(|(n, c)| (n.clone(), c.saved())).collect(),
             schedule: g.schedule,
+            torrent_limits: g.torrent_limits,
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {

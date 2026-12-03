@@ -453,6 +453,7 @@ fn local_session_opts() -> SessionOptions {
 
 /// A two-file torrent "movie" (3 MiB + 1 MiB) and a session seeding it.
 async fn seeder(d: &Path) -> (Vec<u8>, Arc<Session>, SocketAddr, Vec<u8>, Vec<u8>) {
+    dm_core::install_tls();
     let src = d.join("seed").join("movie");
     std::fs::create_dir_all(&src).unwrap();
     let a: Vec<u8> = (0..3 * 1024 * 1024).map(|i| (i * 7 % 253) as u8).collect();
@@ -711,7 +712,7 @@ async fn bound_session_starts_on_a_real_network() {
         .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4? }))
         .expect("a non-mobile network");
     let opts = TorrentOptions { dht: false, trackers: false, ..TorrentOptions::default() };
-    let s = torrents::new_session(&net, &opts, dir("t-bound")).await.expect("bound session starts");
+    let s = torrents::new_session(&net, &opts, SpeedLimits::default(), dir("t-bound")).await.expect("bound session starts");
     let addr = s.listen_addr().expect("listens");
     assert_eq!(addr.ip(), std::net::IpAddr::V4(net.ip), "listens on {} only", net.name);
     s.stop().await;
@@ -968,4 +969,59 @@ async fn quits_once_when_the_queue_is_done() {
     wait_for("third done", || job(&m, c).state == State::Done).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(quits.load(SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrent_speed_limits_hold_and_lift() {
+    let d = dir("t-limits");
+    let (bytes, seed, seed_addr, a, _) = seeder(&d).await;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    assert!(m.set_torrent_limits(SpeedLimits { down: Some(1000), up: None }).is_err(), "below 16 KiB/s");
+    const LIMIT: u64 = 512 * 1024;
+    m.set_torrent_limits(SpeedLimits { down: Some(LIMIT as u32), up: Some(LIMIT as u32) }).unwrap();
+    let dl = d.join("dl");
+    let id = add_t(&m, &bytes, &dl, None, 1.0);
+    wait_for("data arriving", || job(&m, id).done > 0).await;
+    let t = Instant::now();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let done = job(&m, id).done;
+    // A second's burst, then the limit; plus a piece in flight.
+    let most = LIMIT * (2 + 1) + 256 * 1024;
+    assert!(done <= most, "{done} bytes in {:?} at 512 KiB/s", t.elapsed());
+    assert!(done >= LIMIT, "{done}: still moving");
+
+    // Lifted while running: the rest comes at once.
+    m.set_torrent_limits(SpeedLimits::default()).unwrap();
+    wait_for("done once lifted", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(dl.join("movie").join("a.bin")).unwrap(), a);
+    seed.stop().await;
+
+    // The upload limit: a new peer gets the data from dm no faster than allowed.
+    m.set_torrent_limits(SpeedLimits { down: None, up: Some(LIMIT as u32) }).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let dm_addr = m.swarm.lock().await.as_ref().unwrap().1.listen_addr().unwrap();
+    let leech = Session::new_with_opts(d.join("leech"), local_session_opts()).await.unwrap();
+    let lh = leech
+        .add_torrent(
+            AddTorrent::from_bytes(bytes.clone()),
+            Some(AddTorrentOptions {
+                output_folder: Some(d.join("leech").display().to_string()),
+                initial_peers: Some(vec![dm_addr]),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    wait_for("upload starts", || lh.stats().progress_bytes > 0).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let got = lh.stats().progress_bytes;
+    assert!(got <= most, "{got} bytes uploaded in 2 s at 512 KiB/s");
+    leech.stop().await;
+
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(m.view().torrent_limits, SpeedLimits { down: None, up: Some(LIMIT as u32) }, "kept");
 }

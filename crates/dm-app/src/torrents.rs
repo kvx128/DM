@@ -183,7 +183,46 @@ impl Default for TorrentOptions {
     }
 }
 
-pub async fn new_session(net: &Net, opts: &TorrentOptions, folder: PathBuf) -> Result<Arc<Session>, String> {
+/// Speed limits for all torrents together, in bytes per second (None: no limit).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedLimits {
+    pub down: Option<u32>,
+    pub up: Option<u32>,
+}
+
+/// librqbit asks its limiter for one 16 KiB block at a time, which a lower limit could
+/// never grant.
+pub const MIN_LIMIT: u32 = 16 * 1024;
+
+impl SpeedLimits {
+    pub fn check(self) -> Result<Self, String> {
+        if self.down.into_iter().chain(self.up).any(|v| v < MIN_LIMIT) {
+            return Err(format!("A speed limit must be at least {} KiB/s", MIN_LIMIT / 1024));
+        }
+        Ok(self)
+    }
+
+    fn config(self) -> librqbit::limits::LimitsConfig {
+        librqbit::limits::LimitsConfig {
+            download_bps: self.down.and_then(std::num::NonZeroU32::new),
+            upload_bps: self.up.and_then(std::num::NonZeroU32::new),
+        }
+    }
+
+    /// Change a running session's limits.
+    pub fn apply(self, s: &Session) {
+        let c = self.config();
+        s.ratelimits.set_download_bps(c.download_bps);
+        s.ratelimits.set_upload_bps(c.upload_bps);
+    }
+}
+
+pub async fn new_session(
+    net: &Net,
+    opts: &TorrentOptions,
+    limits: SpeedLimits,
+    folder: PathBuf,
+) -> Result<Arc<Session>, String> {
     // librqbit's HTTPS client (trackers) uses the rustls provider dm installs.
     dm_core::install_tls();
     let listen_ip = opts.listen_ip.unwrap_or(IpAddr::V4(net.ip));
@@ -202,6 +241,7 @@ pub async fn new_session(net: &Net, opts: &TorrentOptions, folder: PathBuf) -> R
         disable_local_service_discovery: true,
         fastresume: false,
         persistence: None,
+        ratelimits: limits.config(),
         ..Default::default()
     };
     Session::new_with_opts(folder, so).await.map_err(|e| format!("Couldn't start BitTorrent on {}: {e:#}", net.name))

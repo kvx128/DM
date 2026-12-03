@@ -257,6 +257,14 @@
           <label class="check"><input type="checkbox" id="s-tray"> The close button keeps dm running in the tray (quit from the tray icon's menu)</label>
           <span class="muted small">The dm extension for Chrome, Edge and Firefox hands downloads, .torrent files and magnet links to dm. It's in the <code>extension</code> folder where dm is installed.</span>
         </div>
+        <div class="field">
+          <span>Torrent speed limits (all torrents together)</span>
+          <div class="row tight">
+            <label class="limit">Download <input type="number" id="s-tdown" min="16" step="1" placeholder="no limit"> KiB/s</label>
+            <label class="limit">Upload <input type="number" id="s-tup" min="16" step="1" placeholder="no limit"> KiB/s</label>
+          </div>
+          <span class="muted small">Leave empty for no limit. At least 16 KiB/s. Web downloads aren't limited.</span>
+        </div>
         <label class="field">
           <span>Mirror lookups and tests go over</span>
           <select id="s-lookup"></select>

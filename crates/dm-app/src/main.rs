@@ -278,6 +278,11 @@ fn set_schedule(q: State<'_, Queue>, schedule: dm_app::schedule::Schedule) -> Re
 }
 
 #[tauri::command]
+fn set_torrent_limits(q: State<'_, Queue>, limits: dm_app::torrents::SpeedLimits) -> Result<(), String> {
+    q.set_torrent_limits(limits)
+}
+
+#[tauri::command]
 fn set_when_done(q: State<'_, Queue>, when: dm_app::schedule::WhenDone) {
     q.set_when_done(when)
 }
@@ -489,6 +494,7 @@ fn main() {
             reset_cap,
             set_schedule,
             set_when_done,
+            set_torrent_limits,
             set_max_active,
             reset_usage,
             reveal,

@@ -300,6 +300,8 @@ input.tiny { width: 64px; padding: 2px 6px; display: inline-block; }
 .days label:has(input:focus-visible) { outline: 2px solid var(--accent-soft); }
 input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--panel-2); width: 8em; }
 .row .to { align-self: center; color: var(--muted); }
+.limit { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; }
+.row.tight .limit input { width: 7em; }
 
 /* Context menu ---------------------------------------------------------------------- */
 

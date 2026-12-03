@@ -643,6 +643,10 @@ function renderToolbar() {
   $("t-schedule").classList.toggle("on", !!sch?.on);
   $("t-schedule").title = sch?.on ? `Downloads run ${schWindow(sch)}` : "Download only at set times";
   setText($("sp-down"), fmtBps(view.bps) === "–" ? "0 kbit/s" : fmtBps(view.bps));
+  const lim = view.torrent_limits || {};
+  const kibs = (v) => `${Math.round(v / 1024)} KiB/s`;
+  $("sp-down").parentElement.title = lim.down ? `Total download speed (torrents limited to ${kibs(lim.down)})` : "Total download speed";
+  $("sp-up").parentElement.title = lim.up ? `Total upload speed (torrents limited to ${kibs(lim.up)})` : "Total upload speed (torrents)";
   const up = view.up_bps || 0;
   setText($("sp-up"), fmtBps(up) === "–" ? "0 kbit/s" : fmtBps(up));
 }
@@ -1408,6 +1412,9 @@ async function openSettings() {
   sel.value = view.lookup_choice || "";
   $("s-browser-ask").checked = view.browser_ask ?? true;
   $("s-tray").checked = view.close_to_tray ?? true;
+  const lim = view.torrent_limits || {};
+  $("s-tdown").value = lim.down ? String(Math.round(lim.down / 1024)) : "";
+  $("s-tup").value = lim.up ? String(Math.round(lim.up / 1024)) : "";
   try { $("s-groups").value = groupsToText(await call("mirror_groups")); } catch (e) { $("s-groups").value = ""; }
   $("dlg-settings").showModal();
 }
@@ -1424,6 +1431,8 @@ $("settings-form").addEventListener("submit", async (e) => {
     await call("set_lookup_network", { name: $("s-lookup").value || null });
     await call("set_browser_ask", { on: $("s-browser-ask").checked });
     await call("set_close_to_tray", { on: $("s-tray").checked });
+    const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
+    await call("set_torrent_limits", { limits: { down: kib("s-tdown"), up: kib("s-tup") } });
     $("dlg-settings").close();
     refresh();
   } catch (err) {
@@ -1529,6 +1538,7 @@ function previewBackend() {
     off: new Set(),
     schedule: { on: true, days: 0x7f, start: 23 * 60, stop: 6 * 60 },
     when_done: "nothing",
+    torrent_limits: { down: null, up: 256 * 1024 },
     caps: { "Sample network B": { limit: 1536 * MiB, period: { every: "day" }, used: 900 * MiB, stop_at: Math.floor(1536 * MiB * 0.94), reached: false, resets: "2026-12-04" } },
     groups: [{ name: "Example mirrors", bases: ["https://mirror-one.example/pub/", "https://mirror-two.example/pub/"] }],
     jobs: [
@@ -1573,7 +1583,11 @@ function previewBackend() {
   return async (cmd, a) => {
     switch (cmd) {
       case "state": return { jobs: s.jobs, networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
-        schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done };
+        schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
+        torrent_limits: s.torrent_limits };
+      case "set_torrent_limits":
+        if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
+        s.torrent_limits = a.limits; return;
       case "set_schedule":
         if (a.schedule.on && !a.schedule.days) throw "Pick at least one day";
         s.schedule = a.schedule; return;

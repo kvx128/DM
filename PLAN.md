@@ -694,7 +694,7 @@ Checked with `cargo run -p dm-app --example bindcheck -- 4 11`: bound to Wi-Fi (
 - Found there: a finished torrent stayed in librqbit's session (paused), which held its files open (the poster couldn't be read by another program), and the session's DHT kept running. Now a torrent that stops (finished, paused, removed) is taken out of the session, and with no torrent running or sharing the session itself stops. Rerun: the files could be moved, and the app had no sockets left.
 - The movie that wasn't chosen still appears at its full size (123 MiB): librqbit creates every file and writes the pieces the chosen files share with it. On disk it is sparse (the folder took ~0.9 MB). Other clients do the same.
 
-Not yet done: a run with tethering on (watched against the phone's counters), a per-torrent network choice, and speed limits. The installer registers .torrent files and magnet links (section 16).
+Not yet done: a per-torrent network choice. (Speed limits and a run with tethering on: section 19.) The installer registers .torrent files and magnet links (section 16).
 
 ## 16. Browser extension, tray and installer (2026-12-02): Milestone 6, Windows
 
@@ -791,7 +791,22 @@ The Schedule button (or the status bar) sets times when downloads may run: a dai
 - App tests: a download waits until 23:00, runs, goes back to the queue at 06:00 with nothing more downloaded, and finishes the next night after a restart; "quit when done" fires once, after both downloads finish, and not again.
 - In the real app (Wi-Fi only): with the window two hours away, a download of the Alpine minirootfs waited with the message and 0 bytes; moving the window to now started it; it finished with the right SHA-256 and dm quit by itself.
 
-## 19. Next step
+## 19. Torrent speed limits, and a run with tethering on (2026-12-03)
+
+**Speed limits:** Settings has a download and an upload limit for all torrents together, in KiB/s (empty: no limit). They use librqbit's session limiter and change running torrents at once. The lowest is 16 KiB/s, because librqbit asks its limiter for one 16 KiB block at a time and a lower limit could never grant one. Web downloads aren't limited. The speed readouts' tooltips show a limit that is set. Tested over loopback: at 512 KiB/s, at most a second's burst plus the limit per second came in; lifting the limit mid-download let the rest come at once; with an upload limit, a new peer got no more than allowed from dm; the limits are kept across restarts.
+
+**Tethering on, watched against Windows' counters** (2026-12-03): the Debian 13.8 netinst torrent, the phone tether plugged in and turned on for downloads in dm, a 2 MiB/s download limit, 75 s:
+
+| | Received | Sent |
+|---|---|---|
+| Phone adapter | +7,884 bytes | +4,792 bytes |
+| Wi-Fi adapter | +160.2 MB | +3.0 MB |
+
+- dm put the torrent on Wi-Fi and left the phone out ("looks like a phone or mobile connection"). The phone's 12.7 KB is Windows' own background traffic over 80 s (about what it moves idle, section 17).
+- From second 20 to 74 the torrent averaged 1.92 MiB/s against the 2 MiB/s limit. No peer asked dm for data in that time, so the upload limit wasn't seen on the internet.
+- The torrent and its files were removed afterwards.
+
+## 20. Next step
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
 2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Two similar mirrors on the phone didn't add up, because the per-network connection budget is the limit (section 12). Next:
@@ -800,4 +815,4 @@ The Schedule button (or the status bar) sets times when downloads may run: a dai
 3. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
 4. Know which networks are metered (Windows reports it per connection; Android too), and never send endgame duplicates or optional work over them.
 5. Desktop app (sections 13–14, 16–18): a signed installer, and the extension on the Chrome, Edge and Firefox stores. Caps could also learn from the adapter's own counter instead of a fixed 94%.
-6. BitTorrent (section 15): a run with tethering on, watched against the phone's counters; later, peers spread over several networks with uploads kept off mobile ones.
+6. BitTorrent (sections 15, 19): peers spread over several networks, with uploads kept off mobile ones; a per-torrent network choice.
