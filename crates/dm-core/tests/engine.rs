@@ -1018,9 +1018,11 @@ async fn server_waiting_for_its_first_data_is_not_judged() {
     let body = data(6 * 1024 * 1024, 56);
     let mut a = Srv::new(body.clone(), true);
     let mut b = mirror(body.clone(), true);
-    // The same speed per connection, but the mirror's first answer comes late.
-    a.delay_all = Some(Duration::from_millis(4));
-    b.delay_all = Some(Duration::from_millis(4));
+    // The same speed per connection, but the mirror's first answer comes late. 16 ms
+    // a piece: Windows' timer turns a 4 ms sleep into ~15.6 ms, Linux's doesn't, and
+    // at 4 ms the primary could finish before the mirror ever answered.
+    a.delay_all = Some(Duration::from_millis(16));
+    b.delay_all = Some(Duration::from_millis(16));
     *b.first_header_delay.lock().unwrap() = Some(Duration::from_millis(1180));
     let (a, b) = (Arc::new(a), Arc::new(b));
     let (ua, ub) = (start(a).await, start(b.clone()).await);
