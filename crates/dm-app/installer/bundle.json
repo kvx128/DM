@@ -1,11 +1,13 @@
 {
   "mainBinaryName": "dm-app",
   "build": {
-    "beforeBuildCommand": "cargo build --release -p dm-host"
+    "beforeBuildCommand": "cargo build --release -p dm-host && powershell -NoProfile -ExecutionPolicy Bypass -File dm-app/installer/sign.ps1 ../target/release/dm-host.exe"
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "publisher": "dm",
     "shortDescription": "Download manager that uses every network at once",
     "resources": {
@@ -16,7 +18,9 @@
     },
     "fileAssociations": [
       {
-        "ext": ["torrent"],
+        "ext": [
+          "torrent"
+        ],
         "name": "dm.torrent",
         "description": "BitTorrent file",
         "mimeType": "application/x-bittorrent",
@@ -27,6 +31,17 @@
       "nsis": {
         "installMode": "currentUser",
         "installerHooks": "installer/hooks.nsh"
+      },
+      "signCommand": {
+        "cmd": "powershell",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "installer/sign.ps1",
+          "%1"
+        ]
       }
     }
   }

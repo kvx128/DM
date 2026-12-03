@@ -16,7 +16,12 @@ const ANSWER_WAIT: Duration = Duration::from_secs(20);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !dm_host::caller_allowed(&args) {
+    // The host manifests sit next to dm-host.exe (the installer puts them there).
+    let allowed = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(dm_host::Allowed::from_manifests))
+        .unwrap_or_default();
+    if !dm_host::caller_allowed_by(&args, &allowed) {
         eprintln!("dm-host: started by something other than the dm extension ({args:?}); nothing to do.");
         std::process::exit(1);
     }

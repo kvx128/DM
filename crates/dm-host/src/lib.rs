@@ -196,9 +196,46 @@ pub fn write_message(w: &mut impl Write, msg: &impl Serialize) -> io::Result<()>
 /// Is the program that started us our extension? Chromium passes the caller's origin
 /// first; Firefox passes the manifest's path, then the extension's ID.
 pub fn caller_allowed(args: &[String]) -> bool {
+    caller_allowed_by(args, &Allowed::default())
+}
+
+/// The extensions that may start the host: the unpacked one's ID, plus those the
+/// stores give it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Allowed {
+    pub chromium_origins: Vec<String>,
+    pub firefox_ids: Vec<String>,
+}
+
+impl Default for Allowed {
+    fn default() -> Self {
+        Allowed { chromium_origins: vec![CHROMIUM_ORIGIN.into()], firefox_ids: vec![FIREFOX_ID.into()] }
+    }
+}
+
+impl Allowed {
+    /// The same lists the browsers check, from the host manifests in `dir`
+    /// (`allowed_origins` in `app.dm.host.json`, `allowed_extensions` in
+    /// `app.dm.host.firefox.json`), so a store's ID is added in one place. A manifest
+    /// that is missing or unreadable leaves the built-in ID.
+    pub fn from_manifests(dir: &std::path::Path) -> Self {
+        let list = |file: &str, key: &str| -> Option<Vec<String>> {
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(file)).ok()?).ok()?;
+            let l: Vec<String> = v.get(key)?.as_array()?.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+            (!l.is_empty()).then_some(l)
+        };
+        let d = Allowed::default();
+        Allowed {
+            chromium_origins: list("app.dm.host.json", "allowed_origins").unwrap_or(d.chromium_origins),
+            firefox_ids: list("app.dm.host.firefox.json", "allowed_extensions").unwrap_or(d.firefox_ids),
+        }
+    }
+}
+
+pub fn caller_allowed_by(args: &[String], allowed: &Allowed) -> bool {
     match args {
-        [origin, ..] if origin.starts_with("chrome-extension://") => origin == CHROMIUM_ORIGIN,
-        [_, id, ..] => id == FIREFOX_ID,
+        [origin, ..] if origin.starts_with("chrome-extension://") => allowed.chromium_origins.contains(origin),
+        [_, id, ..] => allowed.firefox_ids.contains(id),
         _ => false,
     }
 }
@@ -242,6 +279,27 @@ mod tests {
         assert!(caller_allowed(&s(&[r"C:\dm\app.dm.host.firefox.json", FIREFOX_ID])));
         assert!(!caller_allowed(&s(&[r"C:\dm\app.dm.host.firefox.json", "other@x"])));
         assert!(!caller_allowed(&s(&[])));
+    }
+
+    #[test]
+    fn store_ids_come_from_the_host_manifests() {
+        let dir = std::env::temp_dir().join(format!("dm-host-allowed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(Allowed::from_manifests(&dir), Allowed::default(), "no manifests: the built-in IDs");
+        let store = "chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/";
+        std::fs::write(
+            dir.join("app.dm.host.json"),
+            format!(r#"{{"name":"app.dm.host","allowed_origins":["{CHROMIUM_ORIGIN}","{store}"]}}"#),
+        )
+        .unwrap();
+        std::fs::write(dir.join("app.dm.host.firefox.json"), "not json").unwrap();
+        let a = Allowed::from_manifests(&dir);
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(caller_allowed_by(&s(&[store]), &a));
+        assert!(caller_allowed_by(&s(&[CHROMIUM_ORIGIN]), &a));
+        assert!(!caller_allowed_by(&s(&["chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"]), &a));
+        assert!(caller_allowed_by(&s(&["x.json", FIREFOX_ID]), &a), "unreadable: the built-in ID");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

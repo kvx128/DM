@@ -114,9 +114,13 @@ async function onDownload(item) {
   if (!torrent && size !== null && size < s.minSizeMB * MiB) return;
 
   await chrome.downloads.pause(item.id).catch(() => {});
-  // Already finished (a small file outran us): the browser has it, dm needn't.
+  // Already finished (a small file outran us) or failed on its own: the browser has
+  // it. Firefox pauses by stopping the download: it then reports "interrupted", and
+  // with no data yet (or a server that can't resume) the error "USER_CANCELED". That
+  // is our pause, not the end.
   const [now] = await chrome.downloads.search({ id: item.id });
-  if (!now || now.state !== "in_progress") return;
+  if (!now || now.state === "complete") return;
+  if (now.state === "interrupted" && now.error && now.error !== "USER_CANCELED") return;
 
   let r;
   if (torrent) {
@@ -136,8 +140,13 @@ async function onDownload(item) {
   if (r.ok) {
     await chrome.downloads.cancel(item.id).catch(() => {});
     await chrome.downloads.erase({ id: item.id }).catch(() => {});
-  } else {
-    await chrome.downloads.resume(item.id).catch(() => {});
+  } else if (!(await chrome.downloads.resume(item.id).then(() => true, () => false))) {
+    // Firefox can't resume a download from a server that doesn't take ranges once it
+    // has paused it: start it over in the browser (this extension's own downloads
+    // aren't caught again).
+    const name = now.filename ? now.filename.split(/[\\/]/).pop() : null;
+    await chrome.downloads.erase({ id: item.id }).catch(() => {});
+    await chrome.downloads.download(name ? { url, filename: name } : { url }).catch(() => {});
   }
   await report(r, torrent ? "a .torrent file" : "a download");
 }

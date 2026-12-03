@@ -744,11 +744,11 @@ npx @tauri-apps/cli@2 build --config installer/bundle.json
 - When Tauri hides the window, `document.hidden` stays false (minimized too), so the page kept asking for the queue's state every 500 ms while dm sat in the tray. Fixed (2026-12-03): dm tells the page when the window is hidden, shown, minimized or restored (`dm://shown`). Measured over DevTools' network events: 11 `state` calls per 5 s while shown, none in the tray or minimized, and back to 11 as soon as the window returns.
 
 **Not done:**
-- Firefox untested (not installed here; release Firefox needs the extension signed through AMO).
-- The context-menu item untested.
-- Store listings for Chrome and Edge (they need the user's developer accounts); until then, "Load unpacked" from the installed `extension` folder.
+- Firefox: tested in section 20 (release Firefox needs the extension signed through AMO).
+- The context-menu item: tested in Firefox (section 20).
+- Store listings: packages and text ready (section 20); submitting needs the user's developer accounts. Until then, "Load unpacked" from the installed `extension` folder.
 - Video and media sniffing on pages.
-- Code-signing the installer (SmartScreen will warn).
+- Code-signing: wired and tested with a test certificate (section 20); a real certificate is still needed (SmartScreen will warn).
 - Safari, macOS and Linux hosts.
 
 ## 17. Per-network data caps (2026-12-03)
@@ -806,7 +806,26 @@ The Schedule button (or the status bar) sets times when downloads may run: a dai
 - From second 20 to 74 the torrent averaged 1.92 MiB/s against the 2 MiB/s limit. No peer asked dm for data in that time, so the upload limit wasn't seen on the internet.
 - The torrent and its files were removed afterwards.
 
-## 20. Next step
+## 20. Signed installer, store packages, Firefox (2026-12-03)
+
+**Code signing** (`docs/signing.md`): `crates/dm-app/installer/sign.ps1` signs a file with signtool when a certificate is set: `DM_SIGN_PFX` (a path) or `DM_SIGN_PFX_BASE64` (for a CI secret), with `DM_SIGN_PFX_PASSWORD`, timestamped (DigiCert by default). With none set it leaves the file unsigned and the build goes on; `DM_SIGN_REQUIRED=1` makes that an error. The installer build calls it for dm-host.exe (`beforeBuildCommand`) and, through Tauri's `signCommand`, for dm-app.exe, the NSIS plugins, the uninstaller and the installer.
+- Proved with a throwaway self-signed certificate made with openssl (CN "dm throwaway test signing", code-signing use, 7 days), passed as a file: the installer, and dm-app.exe, dm-host.exe and uninstall.exe as installed, carry its signature and a DigiCert timestamp. Windows calls them "not trusted" (the test root isn't), as expected. The Windows certificate store's counts were the same before and after.
+- Found: Tauri looks for signtool under the 64-bit Windows Kits folder, which this SDK (10.0.26100) doesn't fill, and failed with "SignTool not found" even with a custom sign command. `TAURI_WINDOWS_SIGNTOOL_PATH` fixes it. And `beforeBuildCommand` runs in `crates/`, not `crates/dm-app`.
+- Still needed: a real certificate (OV or EV, or Azure Trusted Signing). Until then SmartScreen warns.
+
+**Store packages** (`docs/store-listing.md`): `scripts/package-extension.ps1` builds `dist/dm-extension-<version>-chromium.zip` (Chrome Web Store, Edge Add-ons) and `-firefox.xpi` (AMO) from `extension/`, each with a manifest trimmed for its store (no `key`; the service worker for Chromium, the background script for Firefox; Firefox's ID kept and "collects no data" declared). The listing text, permission reasons, privacy answers and reviewer notes are written; `PRIVACY.md` is the privacy policy; `docs/store/screenshot-1280x800.png` is a store screenshot. Submitting needs the publisher's accounts.
+- The Chrome Web Store and Edge Add-ons give the extension their own IDs. dm-host now takes the IDs it accepts from the host manifests next to it (`allowed_origins`, `allowed_extensions`), the same lists the browsers check, so adding a store's ID is one edit (`crates/dm-app/installer/app.dm.host.json`).
+
+**Firefox, tested for real** (Firefox 161.0.1, unpacked from Mozilla's signed installer into a scratch folder, not installed; driven through Marionette; the store .xpi loaded as a temporary add-on; the signed dm installer installed per-user and uninstalled afterwards):
+- Found a bug that broke catching downloads in Firefox: Firefox pauses a download by stopping it, and its downloads API then calls it "interrupted", with error `USER_CANCELED` when there's no data yet or the server can't resume. The extension took that as "already over" and left the download paused, and dm got nothing. Fixed: only "complete" or a real error ends it. Also, when dm can't take the download, a download Firefox can't resume is started over in the browser, instead of resuming.
+- After the fix: a cookie-gated file opened dm's dialog with its file name, size and "sends its cookies … only to that site". The Alpine minirootfs link went to dm, which found the SHA-256 by itself; it downloaded over Wi-Fi and matched. Firefox's download list stayed empty.
+- The context menu: a real right-click on a link opened Firefox's menu, "Download with dm" was in it, and choosing it opened dm's dialog with the link and its cookie.
+- A magnet link and a .torrent link (fetched with the site's cookie) opened dm's torrent dialog.
+- With dm-host missing, the popup said "dm couldn't take a download … The browser kept it", and Firefox downloaded the file itself, all 3 MiB (without the Referer, since the extension restarted it).
+- Afterwards the uninstall removed the host registrations, and the magnet key matched the export taken before installing.
+- Not re-run in Chrome after the extension change. The change only adds Firefox's case; in Chrome a paused download is still "in_progress".
+
+## 21. Next step
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
 2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Two similar mirrors on the phone didn't add up, because the per-network connection budget is the limit (section 12). Next:
@@ -814,5 +833,5 @@ The Schedule button (or the status bar) sets times when downloads may run: a dai
    - re-measure on the phone with a larger file.
 3. Use IPv6 too: both networks here have public IPv6 addresses, and dm is IPv4-only so far.
 4. Know which networks are metered (Windows reports it per connection; Android too), and never send endgame duplicates or optional work over them.
-5. Desktop app (sections 13–14, 16–18): a signed installer, and the extension on the Chrome, Edge and Firefox stores. Caps could also learn from the adapter's own counter instead of a fixed 94%.
+5. Desktop app (sections 13–14, 16–20): a real code-signing certificate, and submitting the extension to the Chrome, Edge and Firefox stores (both need the publisher's accounts). Caps could also learn from the adapter's own counter instead of a fixed 94%.
 6. BitTorrent (sections 15, 19): peers spread over several networks, with uploads kept off mobile ones; a per-torrent network choice.

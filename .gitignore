@@ -3,3 +3,4 @@
 *.dm.json
 # The extension's signing key: fixes its ID; never commit it.
 /keys/
+/dist/
