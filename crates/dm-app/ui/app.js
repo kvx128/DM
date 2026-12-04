@@ -1102,6 +1102,7 @@ function openAdd(url, caught) {
   $("a-sha").value = "";
   setText($("a-sha-from"), "");
   $("a-folder").value = view.folder || "";
+  $("a-folder-note").hidden = !view.by_category;
   $("a-error").hidden = true;
   $("a-mirror-in").value = "";
   $("a-paused").checked = false;
@@ -1282,7 +1283,7 @@ $("add-form").addEventListener("submit", async (e) => {
     url,
     mirrors: [...add.servers.values()].filter((s) => s.checked).map((s) => s.url),
     sha256: $("a-sha").value.trim() || null,
-    folder: $("a-folder").value.trim() || null,
+    folder: ($("a-folder").value.trim() !== (view.folder || "") && $("a-folder").value.trim()) || null,
     browser: caughtFor(url)?.token ?? null,
     file_name: caughtFor(url)?.file_name ?? null,
   };
@@ -1446,6 +1447,8 @@ async function openSettings() {
   sel.value = view.lookup_choice || "";
   $("s-browser-ask").checked = view.browser_ask ?? true;
   $("s-tray").checked = view.close_to_tray ?? true;
+  $("s-folder").value = view.folder || "";
+  $("s-bycat").checked = !!view.by_category;
   $("s-wdown").value = view.web_limit ? String(Math.round(view.web_limit / 1024)) : "";
   const lim = view.torrent_limits || {};
   $("s-tdown").value = lim.down ? String(Math.round(lim.down / 1024)) : "";
@@ -1453,6 +1456,8 @@ async function openSettings() {
   try { $("s-groups").value = groupsToText(await call("mirror_groups")); } catch (e) { $("s-groups").value = ""; }
   $("dlg-settings").showModal();
 }
+
+$("s-folder-reset").addEventListener("click", () => { $("s-folder").value = view.system_folder || ""; });
 
 $("s-groups-reset").addEventListener("click", async () => {
   await call("set_mirror_groups", { groups: [] });
@@ -1467,6 +1472,8 @@ $("settings-form").addEventListener("submit", async (e) => {
     await call("set_browser_ask", { on: $("s-browser-ask").checked });
     await call("set_close_to_tray", { on: $("s-tray").checked });
     const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
+    const folder = $("s-folder").value.trim();
+    await call("set_folder", { folder: folder && folder !== view.system_folder ? folder : null, byCategory: $("s-bycat").checked });
     await call("set_web_limit", { limit: kib("s-wdown") });
     await call("set_torrent_limits", { limits: { down: kib("s-tdown"), up: kib("s-tup") } });
     $("dlg-settings").close();
@@ -1568,6 +1575,7 @@ function previewBackend() {
   const s = {
     max_active: 2,
     folder: "C:\\Users\\you\\Downloads",
+    system_folder: "C:\\Users\\you\\Downloads",
     lookup_network: "Sample network A",
     lookup_choice: "",
     lookup_mobile: false,
@@ -1623,7 +1631,9 @@ function previewBackend() {
     switch (cmd) {
       case "state": return { jobs: s.jobs, networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
-        torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null };
+        torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category };
+      case "set_folder":
+        s.folder = a.folder || s.system_folder; s.by_category = a.byCategory; return;
       case "set_web_limit":
         if (a.limit !== null && a.limit < 16384) throw "A speed limit must be at least 16 KiB/s";
         s.web_limit = a.limit; return;

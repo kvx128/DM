@@ -264,7 +264,12 @@ pub struct View {
     pub jobs: Vec<JobView>,
     pub networks: Vec<NetView>,
     pub max_active: usize,
+    /// Where downloads go unless the add dialog says otherwise.
     pub folder: String,
+    /// The system's Downloads folder (the default until one is chosen).
+    pub system_folder: String,
+    /// Web downloads go into a folder per category (Video, Music…) inside `folder`.
+    pub by_category: bool,
     pub bps: f64,
     /// Upload speed of all torrents, bits/s.
     pub up_bps: f64,
@@ -318,6 +323,10 @@ struct Saved {
     torrent_limits: SpeedLimits,
     #[serde(default)]
     web_limit: Option<u32>,
+    #[serde(default)]
+    folder: Option<PathBuf>,
+    #[serde(default)]
+    by_category: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -768,6 +777,9 @@ struct Inner {
     when_done: WhenDone,
     torrent_limits: SpeedLimits,
     web_limit: Option<u32>,
+    /// The chosen download folder (None: the system's).
+    folder: Option<PathBuf>,
+    by_category: bool,
 }
 
 impl Inner {
@@ -938,6 +950,8 @@ impl Manager {
                 when_done: WhenDone::Nothing,
                 torrent_limits: saved.torrent_limits.check().unwrap_or_default(),
                 web_limit,
+                folder: saved.folder,
+                by_category: saved.by_category,
             }),
             rt,
             discover,
@@ -993,13 +1007,12 @@ impl Manager {
             Some(s) if s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()) => Some(s.to_ascii_lowercase()),
             Some(_) => return Err("SHA-256 must be 64 hexadecimal characters".into()),
         };
+        let mut g = self.lock();
         let folder = match d.folder.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(f) => PathBuf::from(f),
-            None => self.folder.clone(),
+            None => self.folder_for(&g, &name),
         };
         std::fs::create_dir_all(&folder).map_err(|e| format!("Can't use folder {}: {e}", folder.display()))?;
-
-        let mut g = self.lock();
         let out =
             dm_core::naming::free_path_avoiding(&folder.join(name), |p| g.jobs.iter().any(|j| j.out == p));
         let id = g.next_id;
@@ -1359,6 +1372,33 @@ impl Manager {
         Ok(())
     }
 
+    /// Where a web download named `name` goes when the add dialog doesn't say.
+    fn folder_for(&self, g: &Inner, name: &str) -> PathBuf {
+        let base = g.folder.clone().unwrap_or_else(|| self.folder.clone());
+        match category(name) {
+            "Other" => base,
+            c if g.by_category => base.join(c),
+            _ => base,
+        }
+    }
+
+    /// The download folder (None: the system's Downloads folder again), and whether
+    /// web downloads go into a folder per category inside it.
+    pub fn set_folder(&self, folder: Option<String>, by_category: bool) -> Result<(), String> {
+        let folder = folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).map(PathBuf::from);
+        if let Some(f) = &folder {
+            if !f.is_absolute() {
+                return Err("Give the folder's full path".into());
+            }
+            std::fs::create_dir_all(f).map_err(|e| format!("Can't use folder {}: {e}", f.display()))?;
+        }
+        let mut g = self.lock();
+        g.folder = folder.filter(|f| *f != self.folder);
+        g.by_category = by_category;
+        self.save(&mut g);
+        Ok(())
+    }
+
     /// A speed limit for all web downloads together (None: none); running ones follow
     /// at once.
     pub fn set_web_limit(&self, limit: Option<u32>) -> Result<(), String> {
@@ -1670,7 +1710,9 @@ impl Manager {
             jobs,
             networks: nets,
             max_active: g.max_active,
-            folder: self.folder.display().to_string(),
+            folder: g.folder.as_ref().unwrap_or(&self.folder).display().to_string(),
+            system_folder: self.folder.display().to_string(),
+            by_category: g.by_category,
             lookup_network,
             lookup_mobile,
             lookup_choice: g.lookup_network.clone(),
@@ -1982,7 +2024,7 @@ impl Manager {
         }
         let folder = match nt.folder.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(f) => PathBuf::from(f),
-            None => self.folder.clone(),
+            None => self.lock().folder.clone().unwrap_or_else(|| self.folder.clone()),
         };
         std::fs::create_dir_all(&folder).map_err(|e| format!("Can't use folder {}: {e}", folder.display()))?;
         let mut g = self.lock();
@@ -2363,6 +2405,8 @@ impl Manager {
             schedule: g.schedule,
             torrent_limits: g.torrent_limits,
             web_limit: g.web_limit,
+            folder: g.folder.clone(),
+            by_category: g.by_category,
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {

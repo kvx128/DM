@@ -1172,3 +1172,34 @@ async fn speed_limits_slow_web_downloads_and_are_kept() {
     assert_eq!(m.view().web_limit, Some(300 * 1024));
     assert_eq!(job(&m, id2).limit, Some(128 * 1024));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_chosen_folder_and_category_folders_are_used_and_kept() {
+    let d = dir("folders");
+    let (url, _srv) = server(32 * 1024, 0).await;
+    let base = url.trim_end_matches("file.bin").to_string();
+    let m = manager(&d);
+    assert!(m.set_folder(Some("relative/path".into()), false).is_err());
+    let chosen = d.join("chosen");
+    m.set_folder(Some(chosen.display().to_string()), true).unwrap();
+    let video = add(&m, &format!("{base}clip.mp4"));
+    let other = add(&m, &format!("{base}data.bin"));
+    // A folder given in the add dialog wins.
+    let given = m
+        .add(NewDownload { url: format!("{base}song.mp3"), folder: Some(d.join("given").display().to_string()), ..Default::default() })
+        .unwrap();
+    wait_for("all three", || [video, other, given].iter().all(|&id| job(&m, id).state == State::Done)).await;
+    assert_eq!(PathBuf::from(job(&m, video).out), chosen.join("Video").join("clip.mp4"));
+    assert_eq!(PathBuf::from(job(&m, other).out), chosen.join("data.bin"));
+    assert_eq!(PathBuf::from(job(&m, given).out), d.join("given").join("song.mp3"));
+    assert!(chosen.join("Video").join("clip.mp4").is_file());
+
+    drop(m);
+    let m = manager(&d);
+    let v = m.view();
+    assert_eq!(PathBuf::from(&v.folder), chosen);
+    assert!(v.by_category);
+    // Back to the system's folder.
+    m.set_folder(None, false).unwrap();
+    assert_eq!(m.view().folder, m.view().system_folder);
+}

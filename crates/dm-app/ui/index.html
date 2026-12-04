@@ -156,6 +156,7 @@
           <label class="field">
             <span>Save to</span>
             <input id="a-folder" type="text" spellcheck="false">
+            <span class="muted small" id="a-folder-note" hidden>Left as it is, the file goes in its category's folder inside it.</span>
           </label>
           <label class="field">
             <span>SHA-256 <span class="muted small" id="a-sha-from"></span></span>
@@ -256,6 +257,12 @@
           <label class="check"><input type="checkbox" id="s-browser-ask"> Show this dialog for links caught in the browser (off: they start at once)</label>
           <label class="check"><input type="checkbox" id="s-tray"> The close button keeps dm running in the tray (quit from the tray icon's menu)</label>
           <span class="muted small">The dm extension for Chrome, Edge and Firefox hands downloads, .torrent files and magnet links to dm. It's in the <code>extension</code> folder where dm is installed.</span>
+        </div>
+        <div class="field">
+          <span>Download folder</span>
+          <input id="s-folder" type="text" spellcheck="false">
+          <label class="check"><input type="checkbox" id="s-bycat"> Put web downloads in a folder per category inside it (Video, Music, Documents, Compressed, Programs, Disk images, Pictures)</label>
+          <div class="row"><button type="button" class="link small" id="s-folder-reset">Use the system's Downloads folder</button></div>
         </div>
         <div class="field">
           <span>Speed limits</span>

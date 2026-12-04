@@ -907,7 +907,7 @@ Downloads (links):
 
 - [x] Automatic retry of failed downloads: five more tries, 10 s to 5 min apart, counted afresh whenever a try gets some of the file; server and network errors only, not "file not found" or a wrong checksum. The window counts down to the next try; pausing cancels it.
 - [x] Speed limits: one for all web downloads together and one per download (right-click → Speed limit), next to the torrent limits; `dm get --limit`. Changes apply to running downloads at once.
-- [ ] A default download folder chosen in settings, and a folder per category (videos, music, documents, compressed, programs, disk images, pictures), as IDM does.
+- [x] A download folder chosen in Settings, and optionally a folder per category inside it (Video, Music, Documents, Compressed, Programs, Disk images, Pictures), as IDM does. A folder typed in the add dialog still wins.
 - [ ] System notifications when a download finishes or fails.
 - [ ] Clipboard watching: a copied link to a file offers to add it.
 - [ ] Add many links at once: a pasted list, and numbered patterns (`file[001-120].jpg`).

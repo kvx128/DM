@@ -292,6 +292,11 @@ fn set_torrent_limits(q: State<'_, Queue>, limits: crate::torrents::SpeedLimits)
 }
 
 #[tauri::command]
+fn set_folder(q: State<'_, Queue>, folder: Option<String>, by_category: bool) -> Result<(), String> {
+    q.set_folder(folder, by_category)
+}
+
+#[tauri::command]
 fn set_web_limit(q: State<'_, Queue>, limit: Option<u32>) -> Result<(), String> {
     q.set_web_limit(limit)
 }
@@ -616,6 +621,7 @@ pub fn run() {
             set_torrent_limits,
             set_web_limit,
             set_limit,
+            set_folder,
             set_max_active,
             reset_usage,
             reveal,
