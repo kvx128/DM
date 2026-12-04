@@ -1,0 +1,132 @@
+# Tests dm's release files on each system: installs them, starts dm the way the
+# browser does, downloads a file, and checks what got installed and removed. The
+# scripts are in scripts/test; docs/development/testing.md says what each covers.
+#
+# The release workflow runs this on the files it has just built, before making the
+# draft. Run it from the Actions tab (Test packages → Run workflow) to test the files
+# of a published release instead ("latest", or a tag such as v0.1.0).
+name: Test packages
+
+on:
+  workflow_call:
+    inputs:
+      macos:
+        type: boolean
+        default: true
+      tag:
+        description: Empty for this run's files
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release to test ("latest" or a tag)
+        type: string
+        default: latest
+      macos:
+        description: Test on macOS too
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The file dm downloads in the tests (a few MB): compared with what curl gets.
+  TEST_URL: ${{ github.server_url }}/${{ github.repository }}/releases/latest/download/dm-linux-x86_64-portable.tar.gz
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Files from this run
+        if: inputs.tag == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: dm-windows-latest
+          path: dist
+      - name: Files from a published release
+        if: inputs.tag != ''
+        run: sh scripts/test/fetch-release.sh dist dm-windows-x64-setup.exe dm-windows-x64-portable.zip
+      - name: Installer, portable zip and CLI
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\expected.bin" $env:TEST_URL
+          $sha = (Get-FileHash "$env:RUNNER_TEMP\expected.bin" -Algorithm SHA256).Hash.ToLower()
+          ./scripts/test/windows-smoke.ps1 -Dir dist -Url $env:TEST_URL -Sha256 $sha
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A clean system: installing the .deb also checks its dependencies.
+    container: debian:12
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends curl ca-certificates python3 procps \
+            xvfb xauth dbus dbus-x11 chromium
+      - uses: actions/checkout@v4
+      - name: Files from this run
+        if: inputs.tag == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: dm-ubuntu-22.04
+          path: dist
+      - name: Files from a published release
+        if: inputs.tag != ''
+        run: sh scripts/test/fetch-release.sh dist dm-linux-amd64.deb dm-linux-x86_64.AppImage dm-linux-x86_64-portable.tar.gz
+      - name: Install the .deb
+        run: apt-get install -y --no-install-recommends ./dist/dm-linux-amd64.deb
+      - name: .deb, AppImage, tarball, CLI and browser extension
+        run: |
+          sha=$(curl -fsSL "$TEST_URL" | sha256sum | cut -d' ' -f1)
+          dbus-run-session -- xvfb-run -a sh scripts/test/linux-packages.sh dist "$TEST_URL" "$sha"
+
+  linux-networks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Files from this run
+        if: inputs.tag == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: dm-ubuntu-22.04
+          path: dist
+      - name: Files from a published release
+        if: inputs.tag != ''
+        run: sh scripts/test/fetch-release.sh dist dm-linux-x86_64-portable.tar.gz
+      - name: Two networks at once, and losing one
+        run: |
+          tar -C dist -xzf dist/dm-linux-x86_64-portable.tar.gz
+          sudo sh scripts/test/linux-networks.sh dist/dm/dm
+
+  macos:
+    if: inputs.macos
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Files from this run
+        if: inputs.tag == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: dm-macos-latest
+          path: dist
+      - name: Files from a published release
+        if: inputs.tag != ''
+        run: sh scripts/test/fetch-release.sh dist dm-macos-arm64.dmg dm-macos-arm64-app.zip
+      - name: Disk image and app zip
+        run: |
+          sha=$(curl -fsSL "$TEST_URL" | shasum -a 256 | cut -d' ' -f1)
+          sh scripts/test/macos-smoke.sh dist "$TEST_URL" "$sha"

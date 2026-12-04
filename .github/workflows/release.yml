@@ -1,6 +1,8 @@
-# Builds dm's installers and portable copies and puts them in a draft GitHub release.
-# Run it from the Actions tab (Release → Run workflow). Nothing is public until
-# someone publishes the draft; publishing creates the tag v<version>.
+# Builds dm's installers and portable copies, tests them on each system
+# (test-packages.yml), and puts them in a draft GitHub release. Run it from the Actions tab (Release → Run workflow). Nothing is public
+# until someone publishes the draft; publishing creates the tag v<version>.
+#
+# Untick "release" to build and test only (no draft is made).
 #
 # The version comes from crates/dm-app/tauri.conf.json. Running again for the same
 # version replaces its draft; a published version must be raised first.
@@ -13,6 +15,10 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      release:
+        description: Make a draft release when the tests pass (untick to build and test only)
+        type: boolean
+        default: true
       macos:
         description: Build for macOS too, while the repository is private (uses 10x minutes)
         type: boolean
@@ -135,8 +141,15 @@ jobs:
           path: out/*
           if-no-files-found: error
 
-  release:
+  test:
     needs: build
+    uses: ./.github/workflows/test-packages.yml
+    with:
+      macos: ${{ inputs.macos || !github.event.repository.private }}
+
+  release:
+    needs: [build, test]
+    if: inputs.release
     runs-on: ubuntu-latest
     permissions:
       contents: write

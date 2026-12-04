@@ -179,6 +179,8 @@ cargo test                                          # engine, CLI and helper tes
 cargo test -p dm-app                                # the app's queue tests
 ```
 
+The release files are tested on each system before every release: see [Testing](docs/development/testing.md).
+
 The programs are in `target/release/`. Installers are built with the Tauri CLI; see [releases](docs/distribution/releases.md). For the Android app, see [Android](docs/platforms/android.md).
 
 ## Project layout
@@ -209,4 +211,5 @@ docs/           documentation (below)
 | [Code signing](docs/distribution/signing.md) | Signing the Windows installer |
 | [Store listing](docs/distribution/store-listing.md) | Publishing the extension to the Chrome, Edge and Firefox stores |
 | [Development log](docs/development/plan.md) | Design, decisions, every measured run and what was found |
+| [Testing](docs/development/testing.md) | The tests, and what each release is checked for on Windows, Linux and macOS |
 | [Privacy](PRIVACY.md) | What the extension and app do with your data |
