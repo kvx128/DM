@@ -285,7 +285,7 @@ table.grid td.url { max-width: 340px; overflow: hidden; text-overflow: ellipsis;
 .link:hover { text-decoration: underline; }
 .icon-btn { border: none; background: none; cursor: pointer; font-size: 15px; color: var(--muted); padding: 4px 6px; border-radius: 6px; }
 .icon-btn:hover { background: var(--hover); color: var(--text); }
-input[type="text"], input[type="url"], input[type="number"], select, textarea {
+input[type="text"], input[type="url"], input[type="number"], input[type="password"], select, textarea {
   padding: 7px 9px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--panel-2); width: 100%;
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
@@ -305,6 +305,12 @@ input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var
 .row .to { align-self: center; color: var(--muted); }
 .limit { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; }
 .row.tight .limit input { width: 7em; }
+.proxy-row { flex-wrap: wrap; gap: 8px; align-items: center; }
+.proxy-row select { width: auto; flex: 0 0 auto; }
+.row.tight.proxy-row #s-proxy-host { flex: 1; min-width: 12em; width: auto; }
+.row.tight.proxy-row .limit input#s-proxy-user, .row.tight.proxy-row .limit input#s-proxy-pass { width: 11em; }
+.checks { flex-wrap: wrap; gap: 4px 16px; }
+.row.tight.checks input[type="checkbox"] { width: auto; }
 
 /* Context menu ---------------------------------------------------------------------- */
 

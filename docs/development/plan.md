@@ -918,7 +918,7 @@ Downloads (links):
 - [x] Change a download's address (an expired link): right-click → Change address. What was downloaded is kept when the server says the file is the same (If-Range with the old version tag), else it starts over.
 - [x] Start with the system, in the tray: a setting (off by default) that adds dm to this user's sign-in programs with `--tray` (Run key, launch agent, XDG autostart; never for all users). Uninstalling removes it.
 - [x] When the queue is done: sleep or shut down, next to quitting dm (Schedule dialog; once). A minute's warning with the window up, Cancel (or Escape) and "now"; shutting down saves and quits dm first and isn't forced. Desktop only. Not tried for real (on CI it would end the runner).
-- [ ] Proxy (HTTP and SOCKS5), per network or for all.
+- [x] Proxy (HTTP, HTTPS and SOCKS5, with a login) for web downloads: one proxy, used on every network or only the ones ticked; each network reaches it over itself, and one on this computer is reached directly. The password is sealed (Windows) and never sent to the page; a refused login is its own error, not tried again. `dm get --proxy`. Not for torrents (librqbit's SOCKS option would need checking that peers still stay on their network), nor on Android (its connections already go through dm's own per-network proxies).
 - [ ] Server logins (HTTP basic authentication) for a site, kept like the browser's cookies.
 
 Torrents:

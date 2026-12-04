@@ -387,6 +387,11 @@ fn set_autostart(_on: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_proxy(q: State<'_, Queue>, proxy: Option<crate::manager::ProxyInput>, skip: Vec<String>) -> Result<(), String> {
+    q.set_proxy(proxy, skip)
+}
+
+#[tauri::command]
 fn set_clipboard(q: State<'_, Queue>, on: bool) {
     q.set_clipboard(on)
 }
@@ -918,6 +923,7 @@ pub fn run() {
             set_browser_ask,
             set_close_to_tray,
             set_clipboard,
+            set_proxy,
             autostart,
             set_autostart,
             quit_app

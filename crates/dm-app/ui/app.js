@@ -1191,6 +1191,8 @@ $("sch-done").addEventListener("change", syncDoneNote);
 // A phone can't be put to sleep or shut down by dm.
 if (tauri) call("can_power").then((can) => {
   if (!can) for (const o of $("sch-done").querySelectorAll("[data-power]")) o.remove();
+  // Nor can a phone's downloads go through a proxy yet.
+  if (!can) $("s-proxy-field").hidden = true;
 }, () => {});
 
 // ---------------------------------------------------------------------------
@@ -1657,6 +1659,7 @@ async function openSettings() {
   $("s-tray").checked = view.close_to_tray ?? true;
   $("s-notify").checked = view.notify ?? true;
   $("s-clipboard").checked = view.clipboard ?? true;
+  fillProxy();
   try { $("s-autostart").checked = settingsAutostart = !!await call("autostart"); } catch (e) { $("s-autostart").checked = settingsAutostart = false; }
   $("s-folder").value = view.folder || "";
   $("s-bycat").checked = !!view.by_category;
@@ -1666,6 +1669,53 @@ async function openSettings() {
   $("s-tup").value = lim.up ? String(Math.round(lim.up / 1024)) : "";
   try { $("s-groups").value = groupsToText(await call("mirror_groups")); } catch (e) { $("s-groups").value = ""; }
   $("dlg-settings").showModal();
+}
+
+// Proxy (Settings). The page never sees the password: only whether there is one.
+function fillProxy() {
+  const p = view.proxy;
+  $("s-proxy-kind").value = p?.kind || "";
+  $("s-proxy-host").value = p?.host || "";
+  $("s-proxy-port").value = p?.port ? String(p.port) : "";
+  $("s-proxy-user").value = p?.user || "";
+  $("s-proxy-pass").value = "";
+  $("s-proxy-pass").placeholder = p?.has_password ? "unchanged" : "";
+  const skip = new Set(view.proxy_skip || []);
+  const names = [...new Set([...view.networks.filter((n) => n.usable).map((n) => n.name), ...skip])];
+  $("s-proxy-nets").replaceChildren(...names.map((name) => {
+    const box = el("input");
+    box.type = "checkbox";
+    box.checked = !skip.has(name);
+    box.dataset.net = name;
+    const label = el("label", "check");
+    label.append(box, ` Use on ${name}`);
+    return label;
+  }));
+  syncProxy();
+}
+
+function syncProxy() {
+  const on = $("s-proxy-kind").value !== "";
+  for (const id of ["s-proxy-host", "s-proxy-port", "s-proxy-user", "s-proxy-pass"]) $(id).disabled = !on;
+  $("s-proxy-nets").hidden = !on || !$("s-proxy-nets").children.length;
+  $("s-proxy-note").hidden = !on;
+  if (on && !$("s-proxy-port").value) $("s-proxy-port").value = $("s-proxy-kind").value === "socks5" ? "1080" : "8080";
+  setText($("s-proxy-note"), "Each network reaches the proxy over itself (a proxy on this computer, such as Tor's, is reached directly). " +
+    "New downloads use it; running ones once they start again." +
+    (view.secrets_kept === false ? " The password is kept until dm closes." : ""));
+}
+$("s-proxy-kind").addEventListener("change", syncProxy);
+
+async function saveProxy() {
+  const kind = $("s-proxy-kind").value;
+  const skip = [...$("s-proxy-nets").querySelectorAll("input")].filter((b) => !b.checked).map((b) => b.dataset.net);
+  if (!kind) return call("set_proxy", { proxy: null, skip });
+  const user = $("s-proxy-user").value.trim(), typed = $("s-proxy-pass").value;
+  // An empty password field keeps the one dm has; no user name means no login.
+  const password = !user ? "" : typed !== "" ? typed : view.proxy?.has_password ? null : "";
+  const port = Number($("s-proxy-port").value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw "The proxy's port must be a number from 1 to 65535";
+  return call("set_proxy", { proxy: { kind, host: $("s-proxy-host").value.trim(), port, user, password }, skip });
 }
 
 // Whether dm starts with the system, as the system said when Settings opened.
@@ -1687,6 +1737,7 @@ $("settings-form").addEventListener("submit", async (e) => {
     await call("set_close_to_tray", { on: $("s-tray").checked });
     await call("set_notify", { on: $("s-notify").checked });
     await call("set_clipboard", { on: $("s-clipboard").checked });
+    await saveProxy();
     if ($("s-autostart").checked !== settingsAutostart) await call("set_autostart", { on: $("s-autostart").checked });
     const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
     const folder = $("s-folder").value.trim();
@@ -1849,9 +1900,17 @@ function previewBackend() {
     switch (cmd) {
       case "state": return { jobs: (() => { let q = 0; return s.jobs.map((j) => ({ ...j, queue: j.state === "done" ? null : ++q })); })(), networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
-        torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true };
+        torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
+        proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true };
       case "set_notify": s.notify = a.on; return;
       case "set_clipboard": s.clipboard = a.on; return;
+      case "set_proxy": {
+        if (a.proxy && !a.proxy.host) throw "The proxy's address isn't a valid name or IP address";
+        const had = s.proxy?.has_password && a.proxy?.password === null;
+        s.proxy = a.proxy && { kind: a.proxy.kind, host: a.proxy.host, port: a.proxy.port, user: a.proxy.user, has_password: had || !!a.proxy.password };
+        s.proxy_skip = a.skip;
+        return;
+      }
       case "autostart": return !!s.autostart;
       case "set_autostart": s.autostart = a.on; return;
       case "duplicate": return s.jobs.find((j) => j.kind === "http" && (j.url === a.url || (j.mirrors || []).includes(a.url))) || null;

@@ -1311,3 +1311,120 @@ async fn a_changed_address_keeps_what_was_downloaded_and_duplicates_are_found() 
     assert_eq!(std::fs::read(d.join("file.bin")).unwrap().len(), SIZE);
     assert!(m.set_url(id, &url).is_err(), "finished");
 }
+
+/// An HTTP proxy for plain http:// requests (absolute form, passed on as they are),
+/// wanting user "me" and password "p@ss:1". Counts the bytes it passes back.
+async fn http_proxy() -> (u16, Arc<AtomicU64>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let bytes = Arc::new(AtomicU64::new(0));
+    let counted = bytes.clone();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = listener.accept().await {
+            let counted = counted.clone();
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if c.read(&mut b).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(b[0]);
+                }
+                let text = String::from_utf8_lossy(&head).to_string();
+                // base64("me:p@ss:1")
+                if !text.lines().any(|l| l.eq_ignore_ascii_case("proxy-authorization: Basic bWU6cEBzczox")) {
+                    let _ = c.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    return;
+                }
+                let target = text.split_whitespace().nth(1).unwrap_or("");
+                let host = target.strip_prefix("http://").and_then(|t| t.split('/').next()).unwrap_or("").to_string();
+                let Ok(mut up) = TcpStream::connect(host).await else { return };
+                if up.write_all(&head).await.is_err() {
+                    return;
+                }
+                let (mut cr, mut cw) = c.into_split();
+                let (mut ur, mut uw) = up.into_split();
+                let to_server = async move {
+                    let _ = tokio::io::copy(&mut cr, &mut uw).await;
+                    let _ = uw.shutdown().await;
+                };
+                let to_client = async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    while let Ok(n) = ur.read(&mut buf).await {
+                        if n == 0 || cw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                        counted.fetch_add(n as u64, SeqCst);
+                    }
+                    let _ = cw.shutdown().await;
+                };
+                tokio::join!(to_server, to_client);
+            });
+        }
+    });
+    (port, bytes)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn downloads_go_through_the_proxy_set_and_it_is_kept() {
+    let (url, srv) = server(2 * 1024 * 1024, 0).await;
+    let (port, via) = http_proxy().await;
+    let d = dir("proxy");
+    let m = manager(&d);
+    let proxy = |password: Option<&str>| ProxyInput {
+        kind: "http".into(),
+        host: "127.0.0.1".into(),
+        port,
+        user: "me".into(),
+        password: password.map(String::from),
+    };
+    assert!(m.set_proxy(Some(ProxyInput { kind: "ftp".into(), ..proxy(None) }), vec![]).is_err());
+    assert!(m.set_proxy(Some(ProxyInput { host: "a b".into(), ..proxy(None) }), vec![]).is_err());
+    assert!(m.set_proxy(Some(ProxyInput { port: 0, ..proxy(None) }), vec![]).is_err());
+
+    // A wrong password: it fails at once, says why, isn't tried again, and doesn't
+    // show the password.
+    m.set_proxy(Some(proxy(Some("wrong-secret"))), vec![]).unwrap();
+    let bad = add(&m, &url);
+    wait_for("refused", || job(&m, bad).state == State::Failed).await;
+    let j = job(&m, bad);
+    let e = j.error.unwrap_or_default();
+    assert!(e.contains("proxy refused the login"), "{e}");
+    assert!(!e.contains("wrong-secret"), "{e}");
+    assert!(j.retry.is_none(), "a refused login isn't tried again");
+
+    // The right one: everything comes through the proxy.
+    m.set_proxy(Some(proxy(Some("p@ss:1"))), vec![]).unwrap();
+    let v = m.view().proxy.unwrap();
+    assert!(v.has_password && v.user == "me" && v.port == port);
+    let id = add(&m, &url.replace("file.bin", "through.bin"));
+    wait_for("done through the proxy", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(d.join("through.bin")).unwrap(), srv.data);
+    let through = via.load(SeqCst);
+    assert!(through >= srv.data.len() as u64, "{through}");
+
+    // Kept across a restart; the password only where it can be sealed. A form saved
+    // without a password keeps the one there is.
+    m.set_proxy(Some(proxy(None)), vec!["net-a".into(), "net-b".into()]).unwrap();
+    m.shutdown();
+    drop(m);
+    let m = manager(&d);
+    let v = m.view();
+    let p = v.proxy.unwrap();
+    assert_eq!((p.kind.as_str(), p.host.as_str(), p.port, p.user.as_str()), ("http", "127.0.0.1", port, "me"));
+    assert_eq!(p.has_password, cfg!(windows));
+    assert_eq!(v.proxy_skip, vec!["net-a".to_string(), "net-b".to_string()]);
+    let state = std::fs::read_to_string(d.join("state.json")).unwrap();
+    assert!(!state.contains("p@ss") && !state.contains("cEBzczox"), "the password is never saved as it is");
+
+    // Both networks skip it: nothing more goes through the proxy.
+    let direct = add(&m, &url.replace("file.bin", "direct.bin"));
+    wait_for("done directly", || job(&m, direct).state == State::Done).await;
+    assert_eq!(via.load(SeqCst), through);
+
+    m.set_proxy(None, vec![]).unwrap();
+    assert!(m.view().proxy.is_none());
+}

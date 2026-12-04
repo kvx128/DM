@@ -56,6 +56,63 @@ pub type DoneFn = Arc<dyn Fn(WhenDone) + Send + Sync>;
 
 pub type NoticeFn = Arc<dyn Fn(Notice) + Send + Sync>;
 
+/// A proxy for web downloads (not torrents: their connections are librqbit's own), as
+/// the user set it. Its password is kept apart: sealed when saved, never in [`View`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxySet {
+    /// "http", "https" or "socks5".
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub user: String,
+}
+
+impl ProxySet {
+    /// The address the engine takes, with the login percent-encoded. SOCKS5 lets the
+    /// proxy look names up (socks5h), as browsers do.
+    fn url(&self, pass: Option<&str>) -> String {
+        let scheme = if self.kind == "socks5" { "socks5h" } else { self.kind.as_str() };
+        let pass = pass.filter(|p| !p.is_empty());
+        let login = if self.user.is_empty() && pass.is_none() {
+            String::new()
+        } else {
+            format!("{}{}@", url_enc(&self.user), pass.map(|p| format!(":{}", url_enc(p))).unwrap_or_default())
+        };
+        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        format!("{scheme}://{login}{host}:{}", self.port)
+    }
+}
+
+/// A proxy from the Settings dialog. `password` None keeps the one dm has.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ProxyInput {
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+/// The proxy, for the page: whether there is a password, not what it is.
+#[derive(Clone, Debug, Serialize)]
+pub struct ProxyView {
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub has_password: bool,
+}
+
+/// Percent-encode a user name or password for a URL.
+fn url_enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
 /// Where to move downloads in the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -299,6 +356,12 @@ pub struct View {
     pub notify: bool,
     /// A link to a file copied in another program is offered for download.
     pub clipboard: bool,
+    /// The proxy for web downloads, if one is set, and the networks that don't use it.
+    pub proxy: Option<ProxyView>,
+    pub proxy_skip: Vec<String>,
+    /// Passwords are kept across restarts (sealed for this user); elsewhere only until
+    /// dm closes.
+    pub secrets_kept: bool,
     pub bps: f64,
     /// Upload speed of all torrents, bits/s.
     pub up_bps: f64,
@@ -360,6 +423,13 @@ struct Saved {
     notify: Option<bool>,
     #[serde(default)]
     clipboard: Option<bool>,
+    #[serde(default)]
+    proxy: Option<ProxySet>,
+    /// Sealed (see `secret`); not saved where it can't be.
+    #[serde(default)]
+    proxy_pass: Option<String>,
+    #[serde(default)]
+    proxy_skip: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -823,9 +893,23 @@ struct Inner {
     notify: bool,
     /// Offer links to files copied elsewhere.
     clipboard: bool,
+    proxy: Option<ProxySet>,
+    proxy_pass: Option<String>,
+    /// Networks that don't use the proxy.
+    proxy_skip: BTreeSet<String>,
 }
 
 impl Inner {
+    /// The link for downloading over network `n`: through the proxy unless `n` skips it.
+    /// Every link dm makes comes from here, so lookups use the proxy too.
+    fn link(&self, n: &LinkInfo) -> Option<Link> {
+        let l = n.link()?;
+        Some(match &self.proxy {
+            Some(p) if !self.proxy_skip.contains(&n.name) => l.via_proxy(p.url(self.proxy_pass.as_deref())),
+            _ => l,
+        })
+    }
+
     /// Network `name` has used up its data cap for now.
     fn capped(&self, name: &str) -> bool {
         self.caps.get(name).is_some_and(Cap::reached)
@@ -1000,6 +1084,13 @@ impl Manager {
                 by_category: saved.by_category,
                 notify: saved.notify.unwrap_or(true),
                 clipboard: saved.clipboard.unwrap_or(true),
+                proxy: saved.proxy,
+                proxy_pass: saved
+                    .proxy_pass
+                    .as_deref()
+                    .and_then(crate::secret::unseal)
+                    .and_then(|b| String::from_utf8(b).ok()),
+                proxy_skip: saved.proxy_skip,
             }),
             rt,
             discover,
@@ -1239,9 +1330,9 @@ impl Manager {
         let ok: Vec<&LinkInfo> =
             nets.iter().filter(|n| n.usable && !g.off.contains(&n.name) && !g.capped(&n.name)).collect();
         if let Some(want) = &g.lookup_network {
-            return ok.iter().find(|n| &n.name == want).and_then(|n| n.link());
+            return ok.iter().find(|n| &n.name == want).and_then(|n| g.link(n));
         }
-        ok.iter().find(|n| !looks_mobile(n)).or(ok.first()).and_then(|n| n.link())
+        ok.iter().find(|n| !looks_mobile(n)).or(ok.first()).and_then(|n| g.link(n))
     }
 
     /// Look for mirrors and a published checksum of `url`.
@@ -1593,6 +1684,42 @@ impl Manager {
         self.save(&mut g);
     }
 
+    /// Set the proxy for web downloads (None: none), and the networks that go direct.
+    /// Downloads that are running keep their connections; new ones use it.
+    pub fn set_proxy(&self, p: Option<ProxyInput>, skip: Vec<String>) -> Result<(), String> {
+        if cfg!(mobile) && p.is_some() {
+            return Err("Proxies can't be used on phones yet".into());
+        }
+        let mut g = self.lock();
+        match p {
+            None => {
+                g.proxy = None;
+                g.proxy_pass = None;
+            }
+            Some(i) => {
+                let kind = i.kind.trim().to_ascii_lowercase();
+                if !["http", "https", "socks5"].contains(&kind.as_str()) {
+                    return Err("The proxy must be HTTP, HTTPS or SOCKS5".into());
+                }
+                let host = i.host.trim().trim_start_matches('[').trim_end_matches(']').to_string();
+                let name_ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c));
+                if !name_ok && host.parse::<std::net::IpAddr>().is_err() {
+                    return Err("The proxy's address isn't a valid name or IP address".into());
+                }
+                if i.port == 0 {
+                    return Err("The proxy needs its port".into());
+                }
+                if let Some(pw) = i.password {
+                    g.proxy_pass = (!pw.is_empty()).then_some(pw);
+                }
+                g.proxy = Some(ProxySet { kind, host, port: i.port, user: i.user.trim().to_string() });
+            }
+        }
+        g.proxy_skip = skip.into_iter().collect();
+        self.save(&mut g);
+        Ok(())
+    }
+
     /// Whether to offer links copied in other programs.
     pub fn clipboard(&self) -> bool {
         self.lock().clipboard
@@ -1884,6 +2011,15 @@ impl Manager {
             by_category: g.by_category,
             notify: g.notify,
             clipboard: g.clipboard,
+            proxy: g.proxy.as_ref().map(|p| ProxyView {
+                kind: p.kind.clone(),
+                host: p.host.clone(),
+                port: p.port,
+                user: p.user.clone(),
+                has_password: g.proxy_pass.as_deref().is_some_and(|p| !p.is_empty()),
+            }),
+            proxy_skip: g.proxy_skip.iter().cloned().collect(),
+            secrets_kept: cfg!(windows),
             lookup_network,
             lookup_mobile,
             lookup_choice: g.lookup_network.clone(),
@@ -1926,7 +2062,7 @@ impl Manager {
             let nets = self.networks(g);
             let on: Vec<&LinkInfo> = nets.iter().filter(|n| n.usable && !g.off.contains(&n.name)).collect();
             (
-                on.iter().filter(|n| !g.capped(&n.name)).filter_map(|n| n.link()).collect(),
+                on.iter().filter(|n| !g.capped(&n.name)).filter_map(|n| g.link(n)).collect(),
                 on.iter().filter(|n| g.capped(&n.name)).map(|n| n.name.clone()).collect(),
             )
         };
@@ -2604,6 +2740,9 @@ impl Manager {
             by_category: g.by_category,
             notify: Some(g.notify),
             clipboard: Some(g.clipboard),
+            proxy: g.proxy.clone(),
+            proxy_pass: g.proxy_pass.as_deref().and_then(|p| crate::secret::seal(p.as_bytes())),
+            proxy_skip: g.proxy_skip.clone(),
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {
@@ -2631,7 +2770,7 @@ fn retryable(e: &dm_core::Error) -> bool {
     match e {
         E::Status(s) => *s == 408 || *s == 425 || *s == 429 || *s >= 500,
         E::Unreachable(_) | E::AllLinksFailed(_) | E::Protocol(_) => true,
-        E::NoLinks | E::RemoteChanged | E::Checksum { .. } | E::Client(_) | E::Exists(_) | E::Io(_) => false,
+        E::NoLinks | E::RemoteChanged | E::Checksum { .. } | E::Client(_) | E::ProxyLogin | E::Exists(_) | E::Io(_) => false,
     }
 }
 

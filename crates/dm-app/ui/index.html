@@ -278,6 +278,25 @@
           </div>
           <span class="muted small">Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).</span>
         </div>
+        <div class="field" id="s-proxy-field">
+          <span>Proxy for web downloads (torrents don't use it)</span>
+          <div class="row tight proxy-row">
+            <select id="s-proxy-kind" aria-label="Kind of proxy">
+              <option value="">None</option>
+              <option value="http">HTTP</option>
+              <option value="https">HTTPS</option>
+              <option value="socks5">SOCKS5</option>
+            </select>
+            <input type="text" id="s-proxy-host" placeholder="proxy.example.com" aria-label="Proxy address" spellcheck="false" autocomplete="off">
+            <label class="limit">port <input type="number" id="s-proxy-port" min="1" max="65535" step="1"></label>
+          </div>
+          <div class="row tight proxy-row" id="s-proxy-login">
+            <label class="limit">User <input type="text" id="s-proxy-user" placeholder="if it asks for one" spellcheck="false" autocomplete="off"></label>
+            <label class="limit">Password <input type="password" id="s-proxy-pass" autocomplete="new-password"></label>
+          </div>
+          <div class="row tight checks" id="s-proxy-nets"></div>
+          <span class="muted small" id="s-proxy-note">Each network reaches the proxy over itself (a proxy on this computer, such as Tor's, is reached directly). New downloads use it; running ones once they start again.</span>
+        </div>
         <label class="field">
           <span>Mirror lookups and tests go over</span>
           <select id="s-lookup"></select>

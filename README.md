@@ -80,6 +80,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Details per download:** speed, time left, and bytes per network and per server.
 - **Your folders:** choose the download folder, and optionally a folder per category inside it, as IDM does.
 - **Speed limits:** one for all web downloads together, one per download, and download and upload limits for torrents. Changes apply at once.
+- **Proxy:** web downloads can go through an HTTP, HTTPS or SOCKS5 proxy, with a login, on every network or only some. Each network still reaches the proxy over itself.
 - **Scheduler:** allow downloads only in a daily time window (for example 23:00–06:00 for a night-time data offer), and when the queue is done, quit dm, or put the computer to sleep or shut it down (after a minute's warning you can cancel).
 - **Notifications** when a download finishes or fails.
 - **Tray:** closing the window keeps dm downloading in the tray, with pause all, resume all and quit. dm can start when you sign in, in the tray.
