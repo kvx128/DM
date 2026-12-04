@@ -214,14 +214,20 @@ async fn turning_a_network_off_moves_the_download_to_the_others() {
     m.set_network("net-b", false);
     assert!(!m.view().networks.iter().find(|n| n.name == "net-b").unwrap().on);
     let a_before = net(&job(&m, id), "net-a").unwrap().bytes;
-    let b_total = net(&job(&m, id), "net-b").unwrap().bytes;
+    let b_before = net(&job(&m, id), "net-b").unwrap().bytes;
     wait_for("restarted on net-a alone", || {
         let j = job(&m, id);
         let (a, b) = (net(&j, "net-a").unwrap(), net(&j, "net-b").unwrap());
-        // net-b keeps what it carried (totals over runs), and carries no more.
-        j.state == State::Running && a.bytes > a_before + (256 << 10) && b.connections == 0 && b.bytes == b_total
+        j.state == State::Running && a.bytes > a_before + (256 << 10) && b.connections == 0
     })
     .await;
+    // net-b keeps what it carried (totals over runs, its last report included), and
+    // carries no more while net-a goes on.
+    let b_total = net(&job(&m, id), "net-b").unwrap().bytes;
+    assert!(b_total >= b_before);
+    let a_now = net(&job(&m, id), "net-a").unwrap().bytes;
+    wait_for("net-a goes on", || net(&job(&m, id), "net-a").unwrap().bytes > a_now + (256 << 10)).await;
+    assert_eq!(net(&job(&m, id), "net-b").unwrap().bytes, b_total, "net-b carried more after it was turned off");
     srv.delay_ms.store(0, SeqCst);
     wait_for("done", || job(&m, id).state == State::Done).await;
     assert_eq!(std::fs::read(&job(&m, id).out).unwrap(), srv.data);

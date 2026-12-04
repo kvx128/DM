@@ -1747,6 +1747,20 @@ impl Drop for Reporter {
     }
 }
 
+/// Reports the counts one last time when the download ends or is dropped. The
+/// periodic report can be up to an interval old, and a dropped download (paused,
+/// restarted) gets no more: without this, the data that came in since would go
+/// uncounted by whoever adds up what each network carried.
+struct FinalReport(Arc<Shared>);
+
+impl Drop for FinalReport {
+    fn drop(&mut self) {
+        if let Some(cb) = &self.0.opts.progress {
+            cb(&self.0.snapshot(&vec![0.0; self.0.links.len()]));
+        }
+    }
+}
+
 /// Saves the journal one last time when the download stops, whether it finished,
 /// failed or was dropped, so a resume re-fetches as little as possible.
 struct SaveJournal(Arc<Shared>, PathBuf);
@@ -2315,8 +2329,9 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
     if journaled {
         sh.save_journal(&jpath);
     }
-    // Declared before the reporter and the workers, so it drops after them: the last
-    // save sees every chunk they finished.
+    // These two are declared before the reporter and the workers, so they drop after
+    // them: the last report and the last save see everything the workers did.
+    let _final_report = FinalReport(sh.clone());
     let save_journal = journaled.then(|| SaveJournal(sh.clone(), jpath.clone()));
 
     let reporter = spawn_reporter(sh.clone(), journaled.then(|| jpath.clone()));
@@ -2409,6 +2424,7 @@ async fn single_stream(
         finished: tokio::sync::Notify::new(),
         asked: Mutex::new(Vec::new()),
     });
+    let _final_report = FinalReport(sh.clone());
     let reporter = spawn_reporter(sh.clone(), None);
     let result: Result<u64, Error> = async {
         let mut offset = 0u64;

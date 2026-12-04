@@ -345,6 +345,14 @@ struct SavedTorrent {
     uploaded: u64,
 }
 
+/// A stopped run's counts, so its last report still adds what came in since.
+struct EndedRun {
+    run: u64,
+    nets: HashMap<String, u64>,
+    servers: HashMap<String, u64>,
+    urls: Vec<String>,
+}
+
 struct Job {
     id: u64,
     url: String,
@@ -367,6 +375,11 @@ struct Job {
     seen: HashMap<String, u64>,
     /// The same per server URL.
     seen_servers: HashMap<String, u64>,
+    /// The run `seen` and `seen_servers` belong to.
+    counting: u64,
+    /// The last run that was stopped, with what was counted for it: the engine's last
+    /// report of it can arrive after it was stopped.
+    ended: Option<EndedRun>,
     added: u64,
     completed: Option<u64>,
     /// Over runs that have ended.
@@ -481,6 +494,8 @@ impl Job {
             stopping: false,
             seen: HashMap::new(),
             seen_servers: HashMap::new(),
+            counting: 0,
+            ended: None,
             added: now_secs(),
             completed: None,
             active_secs: 0.0,
@@ -496,6 +511,14 @@ impl Job {
 
     /// Fold the current run's counts into the totals (it has ended or is ending).
     fn end_run(&mut self) {
+        if self.run_started.is_some() {
+            self.ended = Some(EndedRun {
+                run: self.counting,
+                nets: self.seen.clone(),
+                servers: self.seen_servers.clone(),
+                urls: self.run_urls.clone(),
+            });
+        }
         if let Some(t) = self.run_started.take() {
             self.active_secs += t.elapsed().as_secs_f64();
         }
@@ -516,6 +539,28 @@ impl Job {
             t.peers.clear();
             t.checking = false;
         }
+    }
+
+    /// A stopped run's last report: add what it carried since its last counted one.
+    /// Whether it counted anything.
+    fn count_late(&mut self, run: u64, p: &Progress, used: &mut BTreeMap<String, u64>) -> bool {
+        let Some(e) = self.ended.as_mut().filter(|e| e.run == run) else { return false };
+        let mut any = false;
+        for n in per_network(&p.links) {
+            let seen = e.nets.entry(n.name.clone()).or_insert(0);
+            let more = n.bytes.saturating_sub(*seen);
+            *seen = (*seen).max(n.bytes);
+            *self.net_bytes.entry(n.name.clone()).or_insert(0) += more;
+            *used.entry(n.name).or_insert(0) += more;
+            any |= more > 0;
+        }
+        for (i, u) in e.urls.iter().enumerate() {
+            let b: u64 = p.links.iter().filter(|l| l.source == i).map(|l| l.bytes).sum();
+            let seen = e.servers.entry(u.clone()).or_insert(0);
+            *self.server_bytes.entry(u.clone()).or_insert(0) += b.saturating_sub(*seen);
+            *seen = (*seen).max(b);
+        }
+        any
     }
 
     /// Count a run's per-network bytes so far into its totals and the networks' use.
@@ -1598,6 +1643,7 @@ impl Manager {
         j.nets.clear();
         j.links.clear();
         j.finished = None;
+        j.counting = j.run;
         j.run_started = Some(Instant::now());
         j.run_urls = std::iter::once(j.url.clone()).chain(j.mirrors.iter().cloned()).fold(Vec::new(), |mut v, u| {
             if !v.contains(&u) {
@@ -1686,9 +1732,14 @@ impl Manager {
     fn on_progress(&self, id: u64, run: u64, p: &Progress) {
         let mut g = self.lock();
         let Inner { jobs, used, .. } = &mut *g;
-        let Some(j) = jobs.iter_mut().find(|j| j.id == id && j.run == run && j.state == State::Running) else {
+        let Some(j) = jobs.iter_mut().find(|j| j.id == id) else { return };
+        if j.run != run || j.state != State::Running {
+            // Counts that came in late are saved at once: the app may be closing.
+            if j.count_late(run, p, used) {
+                self.save(&mut g);
+            }
             return;
-        };
+        }
         j.total = p.total;
         j.done = p.done_bytes;
         j.nets = per_network(&p.links);

@@ -894,6 +894,9 @@ Not built: iOS apps build only on a Mac with Xcode. `docs/platforms/ios.md` cove
   - Not yet tried: the Linux packages on a Linux desktop, and any macOS build.
 - Found on CI: removing an unfinished download could leave its journal behind. The progress reporter, stopped but not waited for, could finish a save after dm deleted the file. Saves now take a lock, and the last one closes the journal.
 
+- Published as v0.1.0 (2026-12-04), with Windows, Linux and macOS files under names without a version, so the README links to `releases/latest/download/<name>`.
+- Found by the first macOS CI run: when a run was stopped (paused, a network turned off, a server added), the data that came in after its last progress report was never counted, so the per-network and per-server totals came out short (by 32 KiB in that test), and so did the networks' data used. The engine now sends one last report when a download ends or is dropped, and the app adds a stopped run's late report to its totals and saves them. Caps weren't affected: the engine charges them as data arrives.
+
 ## 25. Next step
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
