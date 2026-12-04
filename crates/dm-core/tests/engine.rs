@@ -1,6 +1,6 @@
 //! Engine tests against a local HTTP server. Two "links" both bound to 127.0.0.1 stand
 //! in for two networks: that exercises the scheduler, work stealing, endgame, If-Range
-//! and resume paths (real multi-network routing is covered by spikes/bind-test.ps1).
+//! and resume paths (real multi-network routing is covered by scripts/dev/bind-test.ps1).
 
 use axum::{
     Router,

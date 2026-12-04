@@ -8,28 +8,32 @@
 2. On GitHub: Actions → **Release** → *Run workflow* on `main`.
 3. Check the draft under Releases, then publish it.
 
-Running it again for the same version replaces the draft's files. A version that is already published must be raised first.
+Running it again for the same version deletes that draft and makes it again. A version that is already published must be raised first.
 
 ## What it builds
 
+File names carry no version, so `https://github.com/kvx128/DM/releases/latest/download/<name>` (used in the README) always gets the newest published release.
+
 | Runner | Files |
 |---|---|
-| windows-latest | `dm-<v>-windows-x64-setup.exe` (NSIS, per user), `dm-<v>-windows-x64-portable.zip`, and the browser extension: `dm-extension-<v>-chromium.zip`, `dm-extension-<v>-firefox.xpi` |
-| ubuntu-22.04 | `dm-<v>-linux-amd64.deb`, `dm-<v>-linux-x86_64.AppImage`, `dm-<v>-linux-x86_64-portable.tar.gz` |
-| macos-latest | `dm-<v>-macos-arm64.dmg`, `dm-<v>-macos-arm64-app.zip` (Apple silicon only) |
+| windows-latest | `dm-windows-x64-setup.exe` (NSIS, per user), `dm-windows-x64-portable.zip` (with the `dm` command-line tool), and the browser extension: `dm-browser-extension.zip` (the folder as it is, for *Load unpacked*), `dm-extension-chromium-store.zip` and `dm-extension-firefox.xpi` (for the stores) |
+| ubuntu-22.04 | `dm-linux-amd64.deb`, `dm-linux-x86_64.AppImage`, `dm-linux-x86_64-portable.tar.gz` (with `dm`) |
+| macos-latest | `dm-macos-arm64.dmg`, `dm-macos-arm64-app.zip` (Apple silicon only) |
 
 Plus `SHA256SUMS`, made from the files themselves. The notes come from `.github/release-notes.md`.
 
+The extension folder keeps its `key` (the public half), which fixes its ID; dm-host accepts only that ID and the stores' IDs. The store packages have no key, so loaded by hand they get a random ID and dm-host refuses them.
+
 - Linux builds on Ubuntu 22.04 so the packages run on distributions with an older glibc.
 - macOS runners use 10 times as many free minutes as Linux while the repository is private. So macOS is built only when the repository is public, or when the *macos* box is ticked.
-- Windows builds are signed only if a certificate is set up as the secrets `DM_SIGN_PFX_BASE64` and `DM_SIGN_PFX_PASSWORD` (docs/signing.md). macOS builds are signed ad hoc (no Apple Developer ID), so Gatekeeper asks before the first run.
+- Windows builds are signed only if a certificate is set up as the secrets `DM_SIGN_PFX_BASE64` and `DM_SIGN_PFX_PASSWORD` (docs/distribution/signing.md). macOS builds are signed ad hoc (no Apple Developer ID), so Gatekeeper asks before the first run.
 
 ## Packaging settings
 
 - Windows: `crates/dm-app/installer/bundle.json`.
 - Linux: `installer/bundle-linux.json`; macOS: `installer/bundle-macos.json`.
   - `installer/sidecar.sh` builds dm-host and puts it where Tauri's `externalBin` expects it (`crates/dm-app/binaries/dm-host-<target>`, not committed). So the package installs dm-host next to dm-app.
-  - `install-native-host.sh` and the host manifest templates go in as resources. Users run it once to connect the browser extension: `.deb` in `/usr/lib/dm/`, macOS in `dm.app/Contents/Resources/`.
+  - `install-native-host.sh`, the host manifest templates and the extension folder go in as resources: `.deb` in `/usr/lib/dm/`, macOS in `dm.app/Contents/Resources/`. Users run the script once to connect the browser extension.
   - These are separate files passed with `--config`, not `tauri.linux.conf.json`, which every `cargo build` would read.
 
 ## Portable copies

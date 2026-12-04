@@ -2,7 +2,7 @@
 //!
 //! A file is split into byte ranges ("chunks"). Every network link opens its own
 //! connections, pinned to that link's source address, and pulls chunks from a shared
-//! queue, so faster links naturally take more of the work. See PLAN.md for the design.
+//! queue, so faster links naturally take more of the work. See docs/development/plan.md for the design.
 
 mod engine;
 mod fileio;

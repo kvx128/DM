@@ -35,6 +35,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential libwebkit2gtk-4.1-dev \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
 
+      # The engine tests use a second loopback address, which macOS doesn't answer on
+      # until it is added.
+      - name: Second loopback address
+        if: runner.os == 'macOS'
+        run: sudo ifconfig lo0 alias 127.0.0.2 up
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

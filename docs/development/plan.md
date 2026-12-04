@@ -195,7 +195,7 @@ These are the expected mechanisms. Each one gets confirmed in a short spike befo
 - **iOS/macOS native bits:** Swift, Network.framework.
 - **Extensions:** TypeScript, one shared codebase built for Chromium MV3, Firefox, Safari.
 
-## 9. Milestone 0 results (2026-12-01, Windows 11, `spikes/bind-test.ps1`)
+## 9. Milestone 0 results (2026-12-01, Windows 11, `scripts/dev/bind-test.ps1`)
 
 Tested with .NET sockets from PowerShell (no Rust toolchain installed yet). Same Winsock calls Rust's `socket2` will make.
 
@@ -280,7 +280,7 @@ On this single, already-full link, extra connections cost a little (more TLS han
 
 Setup: Wi-Fi from one device, an Android phone on USB tethering (shows up as "Remote NDIS based Internet Sharing Device", adapter "Ethernet 2"). The first connection attempt failed at the USB level ("Device Descriptor Request Failed", code 43); reconnecting fixed it.
 
-**Pinning proven (Milestone 0 complete).** `spikes/bind-test.ps1`: each network reached the internet from its own public IP (Wi-Fi 110.227.x, phone 152.56.x), and each adapter's byte counter rose by 102–104% of its own download only. Phone 112 Mbit/s, Wi-Fi 25 Mbit/s on Cloudflare.
+**Pinning proven (Milestone 0 complete).** `scripts/dev/bind-test.ps1`: each network reached the internet from its own public IP (Wi-Fi 110.227.x, phone 152.56.x), and each adapter's byte counter rose by 102–104% of its own download only. Phone 112 Mbit/s, Wi-Fi 25 Mbit/s on Cloudflare.
 
 **Public test mirrors rate-limit per IP.** proof.ovh.net and sin-speed.hetzner.com both answered HTTP 429 to dm's 4-connection bursts; OVH then blocked our addresses outright for a while. Hetzner allows ~1 request at a time per IP (1 → 206; 2 parallel → 206+429; 4 → all 429) and sends no Retry-After. The old engine treated 429 as a broken network and dropped it, failing the download.
 
@@ -808,12 +808,12 @@ The Schedule button (or the status bar) sets times when downloads may run: a dai
 
 ## 20. Signed installer, store packages, Firefox (2026-12-03)
 
-**Code signing** (`docs/signing.md`): `crates/dm-app/installer/sign.ps1` signs a file with signtool when a certificate is set: `DM_SIGN_PFX` (a path) or `DM_SIGN_PFX_BASE64` (for a CI secret), with `DM_SIGN_PFX_PASSWORD`, timestamped (DigiCert by default). With none set it leaves the file unsigned and the build goes on; `DM_SIGN_REQUIRED=1` makes that an error. The installer build calls it for dm-host.exe (`beforeBuildCommand`) and, through Tauri's `signCommand`, for dm-app.exe, the NSIS plugins, the uninstaller and the installer.
+**Code signing** (`docs/distribution/signing.md`): `crates/dm-app/installer/sign.ps1` signs a file with signtool when a certificate is set: `DM_SIGN_PFX` (a path) or `DM_SIGN_PFX_BASE64` (for a CI secret), with `DM_SIGN_PFX_PASSWORD`, timestamped (DigiCert by default). With none set it leaves the file unsigned and the build goes on; `DM_SIGN_REQUIRED=1` makes that an error. The installer build calls it for dm-host.exe (`beforeBuildCommand`) and, through Tauri's `signCommand`, for dm-app.exe, the NSIS plugins, the uninstaller and the installer.
 - Proved with a throwaway self-signed certificate made with openssl (CN "dm throwaway test signing", code-signing use, 7 days), passed as a file: the installer, and dm-app.exe, dm-host.exe and uninstall.exe as installed, carry its signature and a DigiCert timestamp. Windows calls them "not trusted" (the test root isn't), as expected. The Windows certificate store's counts were the same before and after.
 - Found: Tauri looks for signtool under the 64-bit Windows Kits folder, which this SDK (10.0.26100) doesn't fill, and failed with "SignTool not found" even with a custom sign command. `TAURI_WINDOWS_SIGNTOOL_PATH` fixes it. And `beforeBuildCommand` runs in `crates/`, not `crates/dm-app`.
 - Still needed: a real certificate (OV or EV, or Azure Trusted Signing). Until then SmartScreen warns.
 
-**Store packages** (`docs/store-listing.md`): `scripts/package-extension.ps1` builds `dist/dm-extension-<version>-chromium.zip` (Chrome Web Store, Edge Add-ons) and `-firefox.xpi` (AMO) from `extension/`, each with a manifest trimmed for its store (no `key`; the service worker for Chromium, the background script for Firefox; Firefox's ID kept and "collects no data" declared). The listing text, permission reasons, privacy answers and reviewer notes are written; `PRIVACY.md` is the privacy policy; `docs/store/screenshot-1280x800.png` is a store screenshot. Submitting needs the publisher's accounts.
+**Store packages** (`docs/distribution/store-listing.md`): `scripts/package-extension.ps1` builds `dist/dm-extension-<version>-chromium.zip` (Chrome Web Store, Edge Add-ons) and `-firefox.xpi` (AMO) from `extension/`, each with a manifest trimmed for its store (no `key`; the service worker for Chromium, the background script for Firefox; Firefox's ID kept and "collects no data" declared). The listing text, permission reasons, privacy answers and reviewer notes are written; `PRIVACY.md` is the privacy policy; `docs/images/screenshot.png` is a store screenshot. Submitting needs the publisher's accounts.
 - The Chrome Web Store and Edge Add-ons give the extension their own IDs. dm-host now takes the IDs it accepts from the host manifests next to it (`allowed_origins`, `allowed_extensions`), the same lists the browsers check, so adding a store's ID is one edit (`crates/dm-app/installer/app.dm.host.json`).
 
 **Firefox, tested for real** (Firefox 161.0.1, unpacked from Mozilla's signed installer into a scratch folder, not installed; driven through Marionette; the store .xpi loaded as a temporary add-on; the signed dm installer installed per-user and uninstalled afterwards):
@@ -827,7 +827,7 @@ The Schedule button (or the status bar) sets times when downloads may run: a dai
 
 ## 21. Linux and macOS (2026-12-03)
 
-The same code builds for Linux and macOS (`docs/linux-macos.md`).
+The same code builds for Linux and macOS (`docs/platforms/linux-macos.md`).
 
 - **Picking a network:** Linux and macOS route by destination, so a source address alone doesn't choose the network. Each connection is also pinned to its interface by name: reqwest's `interface()`, which uses `SO_BINDTODEVICE` on Linux and `IP_BOUND_IF` on macOS. Torrents pass the interface name to the patched dualstack-sockets (Windows still passes the index).
 - **Phone tethers:** recognised by the kernel driver on Linux (`rndis_host`, `cdc_ether`, `cdc_ncm`, `ipheth`, `qmi_wwan`, `cdc_mbim`, read from `/sys/class/net/<if>/device/driver`) or the name (`usb*`, `wwan*`, `wwp*`, `rmnet*`), and by the service name on macOS ("iPhone USB").
@@ -845,7 +845,7 @@ The same code builds for Linux and macOS (`docs/linux-macos.md`).
 
 ## 22. Android (2026-12-03)
 
-The app is now a Tauri mobile app too (`docs/android.md`). The window, queue, engine and UI are the desktop's.
+The app is now a Tauri mobile app too (`docs/platforms/android.md`). The window, queue, engine and UI are the desktop's.
 
 - **Both networks at once:** Android lets an app put a socket on a network only with `android_setsocknetwork(network, fd)` before it connects. reqwest makes its own sockets, so dm runs one SOCKS5 proxy per network on 127.0.0.1 (`dm-core/src/pinned.rs`). The proxy pins its outgoing connections to its network, and that network's clients use it (`socks5h`). The engine is unchanged.
   - Tested on Windows with a stand-in for the pin: downloads went through the proxy, by name and by address, and its outgoing socket went to the pin.
@@ -871,7 +871,7 @@ The app is now a Tauri mobile app too (`docs/android.md`). The window, queue, en
 
 ## 23. iOS (2026-12-03)
 
-Not built: iOS apps build only on a Mac with Xcode. `docs/ios.md` covers:
+Not built: iOS apps build only on a Mac with Xcode. `docs/platforms/ios.md` covers:
 - what carries over: Tauri's iOS target, and the macOS pinning (`IP_BOUND_IF`) for `en0` and `pdp_ip0`;
 - what iOS doesn't allow: long background downloads, native messaging, and likely torrents in the App Store;
 - the steps on a Mac.
@@ -882,7 +882,7 @@ Not built: iOS apps build only on a Mac with Xcode. `docs/ios.md` covers:
   - Windows: installer and portable zip;
   - Linux: `.deb`, AppImage and portable tarball;
   - macOS: `.dmg` and the app zipped, only when the repository is public or asked for.
-- It puts the files in a draft GitHub release with `SHA256SUMS`. See docs/releases.md.
+- It puts the files in a draft GitHub release with `SHA256SUMS`. See docs/distribution/releases.md.
 - Portable mode: `portable.txt` next to dm-app makes dm keep its data, and the web view's, in `data` beside it.
   - The main window is now made in code instead of from tauri.conf.json, so it can be given that folder.
   - Checked on Windows from a fresh folder: the download list landed in `data`, and nothing under `%LOCALAPPDATA%\app.dm.desktop` changed. A normal copy still opens with its existing list.

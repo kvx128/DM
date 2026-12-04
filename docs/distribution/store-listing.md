@@ -99,11 +99,11 @@ The same zip, text and privacy policy URL as the Chrome Web Store. Edge asks for
 
 ## Screenshots
 
-The stores want 1280×800 (or 640×400) images. `docs/store/screenshot-1280x800.png` is the app with sample downloads, taken from the UI preview with headless Chrome:
+The stores want 1280×800 (or 640×400) images. `docs/images/screenshot.png` is the app with sample downloads, taken from the UI preview with headless Chrome:
 
 ```
 python -m http.server 5178 --bind 127.0.0.1 --directory crates/dm-app/ui
-chrome --headless=new --hide-scrollbars --window-size=1280,800 --screenshot=docs/store/screenshot-1280x800.png --virtual-time-budget=3000 http://localhost:5178/
+chrome --headless=new --hide-scrollbars --window-size=1280,800 --screenshot=docs/images/screenshot.png --virtual-time-budget=3000 http://localhost:5178/
 ```
 
 The store icon is `extension/icons/icon128.png`.

@@ -22,7 +22,7 @@ Names are looked up with the phone's default resolver, not per network. Many mob
 
 ## Tested on a phone
 
-A realme GT 6T (Android 16, Jio mobile data) on Wi-Fi downloaded a 93.5 MB file over both networks: 24.1 MB over mobile data until its 30 MB cap was reached, the rest over Wi-Fi. The checksum matched, and Android's per-network counts agreed with dm's to within the overhead above. Details are in PLAN.md, section 22.
+A realme GT 6T (Android 16, Jio mobile data) on Wi-Fi downloaded a 93.5 MB file over both networks: 24.1 MB over mobile data until its 30 MB cap was reached, the rest over Wi-Fi. The checksum matched, and Android's per-network counts agreed with dm's to within the overhead above. Details are in docs/development/plan.md, section 22.
 
 ## Not there yet
 

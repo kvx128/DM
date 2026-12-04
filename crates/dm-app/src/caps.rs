@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 /// dm counts the file data it receives. A carrier also counts protocol overhead (TCP/IP
 /// and TLS headers, acknowledgements going up): on the phone here Windows' adapter
-/// counter rose 5.8% more than dm's count (PLAN.md section 13). So dm stops this far
+/// counter rose 5.8% more than dm's count (docs/development/plan.md section 13). So dm stops this far
 /// into a cap.
 pub const STOP_AT_PERCENT: u64 = 94;
 

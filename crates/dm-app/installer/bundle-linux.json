@@ -13,7 +13,8 @@
     "resources": {
       "../../scripts/install-native-host.sh": "install-native-host.sh",
       "installer/app.dm.host.json": "app.dm.host.json",
-      "installer/app.dm.host.firefox.json": "app.dm.host.firefox.json"
+      "installer/app.dm.host.firefox.json": "app.dm.host.firefox.json",
+      "../../extension/": "extension/"
     }
   }
 }
