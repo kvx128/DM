@@ -292,6 +292,16 @@ fn set_torrent_limits(q: State<'_, Queue>, limits: crate::torrents::SpeedLimits)
 }
 
 #[tauri::command]
+fn set_web_limit(q: State<'_, Queue>, limit: Option<u32>) -> Result<(), String> {
+    q.set_web_limit(limit)
+}
+
+#[tauri::command]
+fn set_limit(q: State<'_, Queue>, id: u64, limit: Option<u32>) -> Result<(), String> {
+    q.set_limit(id, limit)
+}
+
+#[tauri::command]
 fn set_when_done(q: State<'_, Queue>, when: crate::schedule::WhenDone) {
     q.set_when_done(when)
 }
@@ -604,6 +614,8 @@ pub fn run() {
             set_schedule,
             set_when_done,
             set_torrent_limits,
+            set_web_limit,
+            set_limit,
             set_max_active,
             reset_usage,
             reveal,

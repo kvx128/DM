@@ -12,6 +12,7 @@ pub mod mirrors;
 pub mod naming;
 #[cfg(any(target_os = "android", test))]
 pub mod pinned;
+pub mod ratelimit;
 
 pub use engine::{
     download, Budget, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn, RampMode, ServerSpeed,
@@ -19,6 +20,7 @@ pub use engine::{
 };
 pub use journal::{journal_path, part_path};
 pub use links::{discover, Link, LinkInfo};
+pub use ratelimit::RateLimit;
 
 /// Install the TLS crypto provider dm's HTTPS uses (ring). Done before any download; call
 /// it before other code in the process builds an HTTPS client on the same rustls.

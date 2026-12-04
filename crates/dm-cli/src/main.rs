@@ -55,6 +55,9 @@ enum Cmd {
         /// speed per connection every ~2 s, and connections moved between servers)
         #[arg(short, long)]
         verbose: bool,
+        /// At most this speed, over all networks together, in bytes per second: 500K, 2M
+        #[arg(long, value_name = "SPEED", value_parser = parse_size)]
+        limit: Option<u64>,
     },
 }
 
@@ -70,6 +73,7 @@ struct GetArgs {
     steady_ramp: bool,
     mirrors: Vec<String>,
     verbose: bool,
+    limit: Option<u64>,
 }
 
 #[tokio::main]
@@ -88,6 +92,7 @@ async fn main() -> Result<()> {
             steady_ramp,
             mirrors,
             verbose,
+            limit,
         } => {
             get(GetArgs {
                 url,
@@ -101,6 +106,7 @@ async fn main() -> Result<()> {
                 steady_ramp,
                 mirrors,
                 verbose,
+                limit,
             })
             .await
         }
@@ -132,6 +138,7 @@ async fn get(a: GetArgs) -> Result<()> {
         steady_ramp,
         mirrors,
         verbose,
+        limit,
     } = a;
     for m in &mirrors {
         file_name_from_url(m).with_context(|| format!("bad mirror {m:?}"))?;
@@ -166,6 +173,7 @@ async fn get(a: GetArgs) -> Result<()> {
         ramp_mode: if steady_ramp { RampMode::Steady } else { RampMode::Quick },
         link_hints: hints.clone(),
         mirrors,
+        limits: limit.map(|l| Arc::new(dm_core::RateLimit::new(l))).into_iter().collect(),
         events: verbose.then(|| {
             let t0 = std::time::Instant::now();
             Arc::new(move |e: &Event| print_event(t0.elapsed(), e)) as dm_core::EventFn

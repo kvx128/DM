@@ -7,7 +7,7 @@ use crate::torrents::{self, Info, Meter, Net, NewTorrent, PeerView, Snapshot, Sp
 use crate::schedule::{Schedule, WhenDone};
 use chrono::{NaiveDate, NaiveDateTime};
 use dm_core::mirrors::{Found, MirrorGroup, Tested};
-use dm_core::{DATA_CAP_REACHED, Link, LinkInfo, LinkProgress, Options, Progress, Summary};
+use dm_core::{DATA_CAP_REACHED, Link, LinkInfo, LinkProgress, Options, Progress, RateLimit, Summary};
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -28,6 +28,8 @@ const NETWORKS_FRESH: Duration = Duration::from_secs(2);
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 /// How often caps are checked for a new day or month.
 const TICK_EVERY: Duration = Duration::from_secs(15);
+/// The lowest speed limit for web downloads, bytes per second (as for torrents).
+pub const MIN_WEB_LIMIT: u32 = 16 * 1024;
 /// A failed download is tried again after these waits, then left failed. The count
 /// starts over whenever a try gets some of the file.
 const RETRY_WAITS: [Duration; 5] = [
@@ -182,6 +184,8 @@ pub struct JobView {
     /// A failed download that will be tried again by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetryView>,
+    /// Its own speed limit, bytes per second.
+    pub limit: Option<u32>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub torrent: Option<TorrentView>,
 }
@@ -282,6 +286,8 @@ pub struct View {
     pub schedule_next: Option<String>,
     pub when_done: WhenDone,
     pub torrent_limits: SpeedLimits,
+    /// Bytes per second for all web downloads together.
+    pub web_limit: Option<u32>,
 }
 
 /// What survives a restart.
@@ -310,10 +316,15 @@ struct Saved {
     schedule: Schedule,
     #[serde(default)]
     torrent_limits: SpeedLimits,
+    #[serde(default)]
+    web_limit: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct SavedJob {
+    /// Its own speed limit, bytes per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<u32>,
     /// Browser headers that aren't secret (Referer, User-Agent).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     headers: Vec<(String, String)>,
@@ -423,6 +434,9 @@ struct Job {
     retry: Option<(u64, Instant)>,
     /// Bytes it had when the current run started.
     run_from: u64,
+    /// Its own speed limit (bytes per second), which `limiter` keeps to.
+    limit: Option<u32>,
+    limiter: Arc<RateLimit>,
 }
 
 struct Tor {
@@ -537,6 +551,8 @@ impl Job {
             tries: 0,
             retry: None,
             run_from: 0,
+            limit: None,
+            limiter: Arc::new(RateLimit::new(0)),
         }
     }
 
@@ -751,6 +767,7 @@ struct Inner {
     sched_open: bool,
     when_done: WhenDone,
     torrent_limits: SpeedLimits,
+    web_limit: Option<u32>,
 }
 
 impl Inner {
@@ -809,6 +826,8 @@ pub struct Manager {
     on_quit: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// [`RETRY_WAITS`], shorter in tests.
     retry_waits: Mutex<Vec<Duration>>,
+    /// The limit all web downloads share.
+    web_limiter: Arc<RateLimit>,
 }
 
 impl Manager {
@@ -821,6 +840,7 @@ impl Manager {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let web_limit = saved.web_limit.filter(|&v| v >= MIN_WEB_LIMIT);
         let jobs: Vec<Job> = saved
             .jobs
             .into_iter()
@@ -876,6 +896,8 @@ impl Manager {
                     }
                     h
                 },
+                limit: s.limit,
+                limiter: Arc::new(RateLimit::new(s.limit.unwrap_or(0).into())),
                 ..Job::new(s.id, s.url, s.mirrors, s.sha256, s.out)
             })
             .collect();
@@ -915,6 +937,7 @@ impl Manager {
                 sched_open: schedule.open(now),
                 when_done: WhenDone::Nothing,
                 torrent_limits: saved.torrent_limits.check().unwrap_or_default(),
+                web_limit,
             }),
             rt,
             discover,
@@ -927,6 +950,7 @@ impl Manager {
             now: Mutex::new(None),
             on_quit: Mutex::new(None),
             retry_waits: Mutex::new(RETRY_WAITS.to_vec()),
+            web_limiter: Arc::new(RateLimit::new(web_limit.unwrap_or(0).into())),
         });
         // Caps that start again each day or month, and the schedule opening or closing,
         // are noticed within a few seconds, window open or not.
@@ -1335,6 +1359,31 @@ impl Manager {
         Ok(())
     }
 
+    /// A speed limit for all web downloads together (None: none); running ones follow
+    /// at once.
+    pub fn set_web_limit(&self, limit: Option<u32>) -> Result<(), String> {
+        check_limit(limit)?;
+        let mut g = self.lock();
+        g.web_limit = limit;
+        self.web_limiter.set_rate(limit.unwrap_or(0).into());
+        self.save(&mut g);
+        Ok(())
+    }
+
+    /// A web download's own speed limit (None: none).
+    pub fn set_limit(&self, id: u64, limit: Option<u32>) -> Result<(), String> {
+        check_limit(limit)?;
+        let mut g = self.lock();
+        let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return Err("No such download".into()) };
+        if j.t.is_some() {
+            return Err("Torrents share the torrent speed limits (in Settings)".into());
+        }
+        j.limit = limit;
+        j.limiter.set_rate(limit.unwrap_or(0).into());
+        self.save(&mut g);
+        Ok(())
+    }
+
     /// What to do once nothing is left to download (once).
     pub fn set_when_done(&self, w: WhenDone) {
         self.lock().when_done = w;
@@ -1605,6 +1654,7 @@ impl Manager {
                         next: j.tries + 1,
                         of: retry_count + 1,
                     }),
+                    limit: j.limit,
                     torrent: j.torrent_view(),
                 }
             })
@@ -1631,6 +1681,7 @@ impl Manager {
             schedule_next,
             when_done: g.when_done,
             torrent_limits: g.torrent_limits,
+            web_limit: g.web_limit,
         }
     }
 
@@ -1708,6 +1759,7 @@ impl Manager {
             headers: j.headers.clone(),
             budgets: caps.iter().map(|(n, c)| (n.clone(), c.budget.clone())).collect(),
             expected_sha256: j.sha256.clone(),
+            limits: vec![self.web_limiter.clone(), j.limiter.clone()],
             progress: Some(Arc::new(move |p: &Progress| {
                 if let Some(m) = me.upgrade() {
                     m.on_progress(id, run, p);
@@ -2250,6 +2302,7 @@ impl Manager {
                             serde_json::to_vec(&secret).ok().and_then(|b| crate::secret::seal(&b))
                         }
                     },
+                    limit: j.limit,
                     id: j.id,
                     url: j.url.clone(),
                     mirrors: j.mirrors.clone(),
@@ -2309,6 +2362,7 @@ impl Manager {
             caps: g.caps.iter().map(|(n, c)| (n.clone(), c.saved())).collect(),
             schedule: g.schedule,
             torrent_limits: g.torrent_limits,
+            web_limit: g.web_limit,
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {
@@ -2322,6 +2376,13 @@ impl Manager {
 }
 
 /// A phone's USB tether, or a mobile-broadband adapter: often metered.
+fn check_limit(limit: Option<u32>) -> Result<(), String> {
+    match limit {
+        Some(v) if v < MIN_WEB_LIMIT => Err(format!("A speed limit must be at least {} KiB/s", MIN_WEB_LIMIT / 1024)),
+        _ => Ok(()),
+    }
+}
+
 /// Worth trying again later: the network or the server had trouble. Not a missing or
 /// forbidden file, a wrong checksum or a problem on this computer.
 fn retryable(e: &dm_core::Error) -> bool {

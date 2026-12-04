@@ -411,6 +411,7 @@ function statusText(j) {
   if (j.state === "running" && j.kind === "torrent" && j.checking) return "Checking files already on disk…";
   if (j.state === "running" && j.kind === "torrent" && j.peers) return `Downloading (${j.peers.connected} peers)`;
   if (s === "seeding" && j.ratio !== undefined) return `Seeding · ratio ${j.ratio.toFixed(2)}`;
+  if (j.state === "running" && j.limit) return `Downloading · at most ${Math.round(j.limit / 1024)} KiB/s`;
   return STATE_LABEL[s] || s;
 }
 
@@ -578,6 +579,32 @@ function copy(text) {
   navigator.clipboard.writeText(text).then(() => toast("Copied"), () => toast("Couldn't copy"));
 }
 
+// A web download's own speed limit
+
+let limitIds = [];
+function openLimit(js) {
+  limitIds = js.map((j) => j.id);
+  $("limit-error").hidden = true;
+  $("limit-title").textContent = js.length === 1 ? `Speed limit: ${js[0].name}` : `Speed limit: ${js.length} downloads`;
+  const lims = [...new Set(js.map((j) => j.limit ?? null))];
+  $("limit-kib").value = lims.length === 1 && lims[0] ? String(Math.round(lims[0] / 1024)) : "";
+  $("dlg-limit").showModal();
+  $("limit-kib").focus();
+}
+
+$("limit-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const v = $("limit-kib").value.trim();
+  const limit = v === "" ? null : Math.round(Number(v) * 1024);
+  try {
+    for (const id of limitIds) await call("set_limit", { id, limit });
+    $("dlg-limit").close();
+    refresh();
+  } catch (err) {
+    showErr("limit-error", String(err));
+  }
+});
+
 // Context menu
 
 function openMenu(x, y) {
@@ -593,6 +620,7 @@ function openMenu(x, y) {
     ["Resume", "Space", canResume, () => act("resume", js.filter(resumable).map((j) => j.id))],
     ["Pause", "Space", canPause, () => act("pause", js.filter(pausable).map((j) => j.id))],
     null,
+    ["Speed limit…", "", js.some((j) => j.kind === "http" && j.state !== "done"), () => openLimit(js.filter((j) => j.kind === "http" && j.state !== "done"))],
     ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
     ["Copy link", "", one && !!one.url, () => copy(one.url)],
     ["Copy SHA-256", "", one && !!one.sha256, () => copy(one.sha256)],
@@ -650,7 +678,8 @@ function renderToolbar() {
   setText($("sp-down"), fmtBps(view.bps) === "–" ? "0 kbit/s" : fmtBps(view.bps));
   const lim = view.torrent_limits || {};
   const kibs = (v) => `${Math.round(v / 1024)} KiB/s`;
-  $("sp-down").parentElement.title = lim.down ? `Total download speed (torrents limited to ${kibs(lim.down)})` : "Total download speed";
+  const caps = [view.web_limit && `web downloads limited to ${kibs(view.web_limit)}`, lim.down && `torrents to ${kibs(lim.down)}`].filter(Boolean);
+  $("sp-down").parentElement.title = caps.length ? `Total download speed (${caps.join(", ")})` : "Total download speed";
   $("sp-up").parentElement.title = lim.up ? `Total upload speed (torrents limited to ${kibs(lim.up)})` : "Total upload speed (torrents)";
   const up = view.up_bps || 0;
   setText($("sp-up"), fmtBps(up) === "–" ? "0 kbit/s" : fmtBps(up));
@@ -1417,6 +1446,7 @@ async function openSettings() {
   sel.value = view.lookup_choice || "";
   $("s-browser-ask").checked = view.browser_ask ?? true;
   $("s-tray").checked = view.close_to_tray ?? true;
+  $("s-wdown").value = view.web_limit ? String(Math.round(view.web_limit / 1024)) : "";
   const lim = view.torrent_limits || {};
   $("s-tdown").value = lim.down ? String(Math.round(lim.down / 1024)) : "";
   $("s-tup").value = lim.up ? String(Math.round(lim.up / 1024)) : "";
@@ -1437,6 +1467,7 @@ $("settings-form").addEventListener("submit", async (e) => {
     await call("set_browser_ask", { on: $("s-browser-ask").checked });
     await call("set_close_to_tray", { on: $("s-tray").checked });
     const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
+    await call("set_web_limit", { limit: kib("s-wdown") });
     await call("set_torrent_limits", { limits: { down: kib("s-tdown"), up: kib("s-tup") } });
     $("dlg-settings").close();
     refresh();
@@ -1592,7 +1623,14 @@ function previewBackend() {
     switch (cmd) {
       case "state": return { jobs: s.jobs, networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
-        torrent_limits: s.torrent_limits };
+        torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null };
+      case "set_web_limit":
+        if (a.limit !== null && a.limit < 16384) throw "A speed limit must be at least 16 KiB/s";
+        s.web_limit = a.limit; return;
+      case "set_limit": {
+        if (a.limit !== null && a.limit < 16384) throw "A speed limit must be at least 16 KiB/s";
+        const j = s.jobs.find((x) => x.id === a.id); if (j) j.limit = a.limit; return;
+      }
       case "set_torrent_limits":
         if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         s.torrent_limits = a.limits; return;

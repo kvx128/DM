@@ -23,6 +23,7 @@
 use crate::fileio::write_all_at;
 use crate::journal::{journal_path, part_path, Journal};
 use crate::links::Link;
+use crate::ratelimit::RateLimit;
 use bytes::{Bytes, BytesMut};
 use futures_util::future::select_all;
 use reqwest::{header, Client, Response, StatusCode};
@@ -171,6 +172,9 @@ pub struct Options {
     pub budgets: Vec<(String, Arc<Budget>)>,
     /// Called with each [`Event`], for logging.
     pub events: Option<EventFn>,
+    /// Speed limits this download keeps to, all at once (its own, and one shared with
+    /// other downloads, say). Empty: as fast as the networks go.
+    pub limits: Vec<Arc<RateLimit>>,
 }
 
 /// Why a network was dropped from a download when its data cap ran out (in
@@ -242,6 +246,7 @@ impl Default for Options {
             headers: Vec::new(),
             budgets: Vec::new(),
             events: None,
+            limits: Vec::new(),
         }
     }
 }
@@ -1479,6 +1484,9 @@ impl Shared {
                 // Dropping `resp` closes the connection: nothing more comes in on it.
                 return Err(ChunkErr::Capped);
             }
+            for l in &self.opts.limits {
+                l.take(piece.len() as u64).await;
+            }
             got += piece.len() as u64;
             // This connection's speed: the link's measured per-connection speed, or until
             // there is one, this response's own pace. The latter only after 100 ms: a
@@ -2440,6 +2448,9 @@ async fn single_stream(
                 l.count_bytes(p.len() as u64);
                 if !l.spend(p.len() as u64) {
                     return Err(Error::AllLinksFailed(format!("{}: {DATA_CAP_REACHED}", l.link.name)));
+                }
+                for lim in &sh.opts.limits {
+                    lim.take(p.len() as u64).await;
                 }
                 buf.extend_from_slice(&p);
             }

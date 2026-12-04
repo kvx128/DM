@@ -77,6 +77,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
   - search, sortable columns and multi-select;
   - a context menu and keyboard shortcuts.
 - **Details per download:** speed, time left, and bytes per network and per server.
+- **Speed limits:** one for all web downloads together, one per download, and download and upload limits for torrents. Changes apply at once.
 - **Scheduler:** allow downloads only in a daily time window (for example 23:00–06:00 for a night-time data offer), and optionally quit dm when the queue is done.
 - **Tray:** closing the window keeps dm downloading in the tray, with pause all, resume all and quit.
 - **Quick to add:** paste a link with Ctrl+V, or drop a `.torrent` file on the window. File names never clash with existing files.
@@ -115,6 +116,7 @@ dm ifaces                                      # list networks and whether dm ca
 dm get https://example.com/file.iso            # download over all usable networks
 dm get URL -m MIRROR_URL --sha256 HASH         # add a mirror and check the result
 dm get URL -i Wi-Fi -i Ethernet -c 8 -v        # chosen networks, 8 connections each, show decisions
+dm get URL --limit 2M                          # at most 2 MiB/s over all networks together
 ```
 
 Run `dm get --help` for every option, including `--remember-speeds` and `--steady-ramp` (gentler on mobile data).

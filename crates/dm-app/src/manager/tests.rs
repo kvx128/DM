@@ -1141,3 +1141,34 @@ async fn tries_run_out_and_a_missing_file_is_not_tried_again() {
     assert_eq!(job(&m, id).state, State::Paused);
     assert_eq!(srv.fail_left.load(SeqCst), asked, "no try after pausing");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn speed_limits_slow_web_downloads_and_are_kept() {
+    let d = dir("limits");
+    let (url, _srv) = server(512 * 1024, 0).await;
+    let m = manager(&d);
+    assert!(m.set_web_limit(Some(1024)).is_err(), "too low");
+    m.set_web_limit(Some(256 * 1024)).unwrap();
+    let t = Instant::now();
+    let id = add(&m, &url);
+    wait_for("the limited download", || job(&m, id).state == State::Done).await;
+    let secs = t.elapsed().as_secs_f64();
+    // 512 KiB at 256 KiB/s, less the first burst.
+    assert!(secs > 1.4, "the shared limit wasn't kept: {secs} s");
+
+    // A download's own limit, lower than the shared one, wins.
+    m.set_web_limit(None).unwrap();
+    let id2 = m.add(NewDownload { url: url.clone(), paused: true, file_name: Some("own.bin".into()), ..Default::default() }).unwrap();
+    m.set_limit(id2, Some(128 * 1024)).unwrap();
+    let t = Instant::now();
+    m.resume(id2);
+    wait_for("the download with its own limit", || job(&m, id2).state == State::Done).await;
+    assert!(t.elapsed().as_secs_f64() > 3.0, "its own limit wasn't kept");
+    assert_eq!(job(&m, id2).limit, Some(128 * 1024));
+
+    m.set_web_limit(Some(300 * 1024)).unwrap();
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(m.view().web_limit, Some(300 * 1024));
+    assert_eq!(job(&m, id2).limit, Some(128 * 1024));
+}

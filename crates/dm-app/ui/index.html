@@ -258,12 +258,15 @@
           <span class="muted small">The dm extension for Chrome, Edge and Firefox hands downloads, .torrent files and magnet links to dm. It's in the <code>extension</code> folder where dm is installed.</span>
         </div>
         <div class="field">
-          <span>Torrent speed limits (all torrents together)</span>
+          <span>Speed limits</span>
           <div class="row tight">
-            <label class="limit">Download <input type="number" id="s-tdown" min="16" step="1" placeholder="no limit"> KiB/s</label>
-            <label class="limit">Upload <input type="number" id="s-tup" min="16" step="1" placeholder="no limit"> KiB/s</label>
+            <label class="limit">Web downloads, all together <input type="number" id="s-wdown" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>
-          <span class="muted small">Leave empty for no limit. At least 16 KiB/s. Web downloads aren't limited.</span>
+          <div class="row tight">
+            <label class="limit">Torrents: download <input type="number" id="s-tdown" min="16" step="1" placeholder="no limit"> KiB/s</label>
+            <label class="limit">upload <input type="number" id="s-tup" min="16" step="1" placeholder="no limit"> KiB/s</label>
+          </div>
+          <span class="muted small">Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).</span>
         </div>
         <label class="field">
           <span>Mirror lookups and tests go over</span>
@@ -316,6 +319,28 @@
       <footer class="dlg-foot">
         <button type="button" class="btn" id="cap-remove">Remove cap</button>
         <button type="button" class="btn" id="cap-reset">Reset count</button>
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-limit" class="dialog">
+    <form method="dialog" id="limit-form">
+      <header class="dlg-head">
+        <h2 id="limit-title">Speed limit</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <label class="field">
+          <span>At most</span>
+          <div class="row tight"><input type="number" id="limit-kib" min="16" step="1" placeholder="no limit"> KiB/s</div>
+        </label>
+        <p class="muted small">Leave empty for no limit; at least 16 KiB/s. The limit for all web downloads (in Settings) applies too.</p>
+        <p class="error" id="limit-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary">Save</button>
