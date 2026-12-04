@@ -172,6 +172,10 @@ pub struct Options {
     pub budgets: Vec<(String, Arc<Budget>)>,
     /// Called with each [`Event`], for logging.
     pub events: Option<EventFn>,
+    /// The address this download had before (an expired link replaced by a fresh one):
+    /// a journal made for it is resumed as this URL's, asking with its version tag
+    /// (If-Range), so a different file starts over rather than being mixed in.
+    pub previous_url: Option<String>,
     /// Speed limits this download keeps to, all at once (its own, and one shared with
     /// other downloads, say). Empty: as fast as the networks go.
     pub limits: Vec<Arc<RateLimit>>,
@@ -247,6 +251,7 @@ impl Default for Options {
             budgets: Vec::new(),
             events: None,
             limits: Vec::new(),
+            previous_url: None,
         }
     }
 }
@@ -2113,7 +2118,18 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
     let single = states.len() == 1 && conns == 1;
 
     // A previous run's journal is only trusted if it has a version to check against.
-    let prev = Journal::load(&jpath).filter(|j| j.url == url && !j.validators.is_empty() && part.exists());
+    let prev = Journal::load(&jpath)
+        .map(|mut j| {
+            if j.url != url && opts.previous_url.as_deref() == Some(j.url.as_str()) {
+                if let Some(v) = j.validators.remove(&j.url) {
+                    j.validators.insert(url.to_string(), v);
+                }
+                j.validator = j.validators.get(url).cloned();
+                j.url = url.to_string();
+            }
+            j
+        })
+        .filter(|j| j.url == url && !j.validators.is_empty() && part.exists());
     let cs = prev.as_ref().map_or(opts.chunk_size, |j| j.chunk_size).max(1);
     // Resuming, only sources whose server's version the journal knows race (with
     // If-Range): whichever answers first then proves the part file is still good. The

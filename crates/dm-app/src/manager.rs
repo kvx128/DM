@@ -360,6 +360,8 @@ struct SavedJob {
     /// Its own speed limit, bytes per second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved_from: Option<String>,
     /// Browser headers that aren't secret (Referer, User-Agent).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     headers: Vec<(String, String)>,
@@ -472,6 +474,9 @@ struct Job {
     /// Its own speed limit (bytes per second), which `limiter` keeps to.
     limit: Option<u32>,
     limiter: Arc<RateLimit>,
+    /// The address it had before the user changed it: what was downloaded from there
+    /// is kept if the new address serves the same file.
+    moved_from: Option<String>,
 }
 
 struct Tor {
@@ -588,6 +593,7 @@ impl Job {
             run_from: 0,
             limit: None,
             limiter: Arc::new(RateLimit::new(0)),
+            moved_from: None,
         }
     }
 
@@ -939,6 +945,7 @@ impl Manager {
                     h
                 },
                 limit: s.limit,
+                moved_from: s.moved_from,
                 limiter: Arc::new(RateLimit::new(s.limit.unwrap_or(0).into())),
                 ..Job::new(s.id, s.url, s.mirrors, s.sha256, s.out)
             })
@@ -1431,6 +1438,47 @@ impl Manager {
         Ok(())
     }
 
+    /// A web download in the list with this address (as its link or one of its
+    /// servers), unless it was removed: adding it again is likely a mistake.
+    pub fn duplicate(&self, url: &str) -> Option<JobView> {
+        let url = url.trim();
+        let id = self.lock().jobs.iter().find(|j| j.t.is_none() && (j.url == url || j.mirrors.iter().any(|m| m == url))).map(|j| j.id)?;
+        self.view().jobs.into_iter().find(|j| j.id == id)
+    }
+
+    /// Give a stopped web download a new address (an expired link, say). What it has
+    /// is kept if the new address serves the same file (same version tag); otherwise
+    /// it starts over when resumed.
+    pub fn set_url(&self, id: u64, url: &str) -> Result<(), String> {
+        let url = url.trim();
+        dm_core::naming::file_name_from_url(url).ok_or("The address must start with http:// or https://")?;
+        let mut g = self.lock();
+        let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return Err("No such download".into()) };
+        if j.t.is_some() {
+            return Err("A torrent's address can't be changed".into());
+        }
+        if matches!(j.state, State::Running | State::Done) || j.stopping {
+            return Err("Pause it first".into());
+        }
+        if j.url == url {
+            return Ok(());
+        }
+        // The browser's cookies belonged to the old address.
+        j.headers.clear();
+        let old = std::mem::replace(&mut j.url, url.to_string());
+        j.mirrors.retain(|m| m != url);
+        // What it has belongs to the address its journal names (the one before last,
+        // if it was changed twice without resuming in between).
+        let journal_url = std::fs::read(dm_core::journal_path(&j.out))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v.get("url")?.as_str().map(String::from));
+        j.moved_from = journal_url.or(Some(old)).filter(|u| u != url);
+        j.retry = None;
+        self.save(&mut g);
+        Ok(())
+    }
+
     /// Move downloads in the queue: the order decides which waiting one starts next.
     /// Finished ones keep their places and don't count.
     pub fn move_jobs(&self, ids: &[u64], to: Move) {
@@ -1903,6 +1951,7 @@ impl Manager {
             budgets: caps.iter().map(|(n, c)| (n.clone(), c.budget.clone())).collect(),
             expected_sha256: j.sha256.clone(),
             limits: vec![self.web_limiter.clone(), j.limiter.clone()],
+            previous_url: j.moved_from.clone(),
             progress: Some(Arc::new(move |p: &Progress| {
                 if let Some(m) = me.upgrade() {
                     m.on_progress(id, run, p);
@@ -2462,6 +2511,7 @@ impl Manager {
                         }
                     },
                     limit: j.limit,
+                    moved_from: j.moved_from.clone(),
                     id: j.id,
                     url: j.url.clone(),
                     mirrors: j.mirrors.clone(),

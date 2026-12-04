@@ -334,6 +334,28 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-url" class="dialog wide">
+    <form method="dialog" id="url-form">
+      <header class="dlg-head">
+        <h2 id="url-title">Change address</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <label class="field">
+          <span>New address of the same file</span>
+          <input id="url-in" type="text" spellcheck="false" autocomplete="off" required>
+        </label>
+        <p class="muted small">For a link that expired: get a fresh one from the site (start the download again in the browser and copy its link). What was downloaded is kept if the server says the file is the same; otherwise the download starts over when resumed.</p>
+        <p class="error" id="url-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="dlg-limit" class="dialog">
     <form method="dialog" id="limit-form">
       <header class="dlg-head">

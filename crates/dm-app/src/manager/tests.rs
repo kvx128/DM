@@ -1279,3 +1279,32 @@ async fn downloads_move_in_the_queue_and_the_first_starts_first() {
     let m = manager(&d);
     assert_eq!(m.view().jobs.iter().map(|j| j.id).collect::<Vec<_>>(), [a, c, b, dd], "the order is kept");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_address_keeps_what_was_downloaded_and_duplicates_are_found() {
+    let d = dir("new-address");
+    const SIZE: usize = 2 * 1024 * 1024;
+    let (url, srv) = server(SIZE, 2).await;
+    let m = manager(&d);
+    let id = add(&m, &url);
+    assert_eq!(m.duplicate(&url).map(|j| j.id), Some(id));
+    assert!(m.duplicate(&format!("{url}?other")).is_none());
+    wait_for("half the file", || job(&m, id).done >= SIZE as u64 / 2).await;
+    assert_eq!(m.set_url(id, &format!("{url}?token=new")), Err("Pause it first".into()));
+    m.pause(id);
+    wait_for("the pause", || m.lock().jobs.iter().all(|j| !j.stopping)).await;
+    let had = job(&m, id).done;
+    let before: u64 = job(&m, id).nets.iter().map(|n| n.bytes).sum();
+    // The same file under a fresh address (same version tag).
+    let fresh = url.replace("file.bin", "file.bin?token=fresh");
+    m.set_url(id, &fresh).unwrap();
+    assert_eq!(job(&m, id).url, fresh);
+    srv.delay_ms.store(0, SeqCst);
+    m.resume(id);
+    wait_for("the download", || job(&m, id).state == State::Done).await;
+    let after: u64 = job(&m, id).nets.iter().map(|n| n.bytes).sum::<u64>() - before;
+    println!("had {had} of {SIZE}, fetched {after} after the change");
+    assert!(after < SIZE as u64 * 3 / 4, "started over: fetched {after}");
+    assert_eq!(std::fs::read(d.join("file.bin")).unwrap().len(), SIZE);
+    assert!(m.set_url(id, &url).is_err(), "finished");
+}

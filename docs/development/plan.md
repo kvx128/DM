@@ -912,8 +912,8 @@ Downloads (links):
 - [ ] Clipboard watching: a copied link to a file offers to add it.
 - [ ] Add many links at once: a pasted list, and numbered patterns (`file[001-120].jpg`).
 - [x] Queue order: a "#" column, and move to the top, up, down and to the bottom (right-click, or Ctrl+Home, Ctrl+↑, Ctrl+↓, Ctrl+End); the first waiting download starts first.
-- [ ] Duplicate check: adding a link already in the list says so and offers to resume, keep both or replace.
-- [ ] Change a download's address (an expired link), keeping what was downloaded when the server's file is the same.
+- [x] Duplicate check: adding a link already in the list says so; a second click adds a copy.
+- [x] Change a download's address (an expired link): right-click → Change address. What was downloaded is kept when the server says the file is the same (If-Range with the old version tag), else it starts over.
 - [ ] Start with the system, in the tray.
 - [ ] When the queue is done: shut down or sleep (quitting dm is already there).
 - [ ] Proxy (HTTP and SOCKS5), per network or for all.

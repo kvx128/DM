@@ -593,6 +593,29 @@ async function moveSel(to) {
   refresh();
 }
 
+// A new address for a download (an expired link)
+
+let urlId = null;
+function openUrl(j) {
+  urlId = j.id;
+  $("url-error").hidden = true;
+  $("url-title").textContent = `Change address: ${j.name}`;
+  $("url-in").value = j.url;
+  $("dlg-url").showModal();
+  $("url-in").select();
+}
+
+$("url-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await call("set_url", { id: urlId, url: $("url-in").value.trim() });
+    $("dlg-url").close();
+    refresh();
+  } catch (err) {
+    showErr("url-error", String(err));
+  }
+});
+
 // A web download's own speed limit
 
 let limitIds = [];
@@ -639,6 +662,7 @@ function openMenu(x, y) {
     ["Move down", "Ctrl+↓", js.some((j) => j.queue), () => moveSel("down")],
     ["Move to bottom", "Ctrl+End", js.some((j) => j.queue), () => moveSel("bottom")],
     null,
+    ["Change address…", "", one && one.kind === "http" && one.state !== "done" && one.state !== "running", () => openUrl(one)],
     ["Speed limit…", "", js.some((j) => j.kind === "http" && j.state !== "done"), () => openLimit(js.filter((j) => j.kind === "http" && j.state !== "done"))],
     ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
     ["Copy link", "", one && !!one.url, () => copy(one.url)],
@@ -1128,6 +1152,7 @@ function openAdd(url, caught) {
   $("a-folder").value = view.folder || "";
   $("a-folder-note").hidden = !view.by_category;
   $("a-error").hidden = true;
+  add.dupOk = null;
   $("a-mirror-in").value = "";
   $("a-paused").checked = false;
   $("a-notes").replaceChildren();
@@ -1303,6 +1328,15 @@ $("add-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const url = $("a-url").value.trim();
   if (!fileNameOf(url)) { showErr("a-error", "The link must start with http:// or https://"); return; }
+  // Already in the list: say so once; a second click adds it anyway.
+  if (add.dupOk !== url) {
+    const dup = await call("duplicate", { url }).catch(() => null);
+    if (dup) {
+      add.dupOk = url;
+      showErr("a-error", `"${dup.name}" is already in the list (${statusText(dup).toLowerCase()}). Choose Download again to add a second copy, or Cancel.`);
+      return;
+    }
+  }
   const download = {
     url,
     mirrors: [...add.servers.values()].filter((s) => s.checked).map((s) => s.url),
@@ -1659,6 +1693,13 @@ function previewBackend() {
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
         torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true };
       case "set_notify": s.notify = a.on; return;
+      case "duplicate": return s.jobs.find((j) => j.kind === "http" && (j.url === a.url || (j.mirrors || []).includes(a.url))) || null;
+      case "set_url": {
+        if (!/^https?:\/\//.test(a.url)) throw "The address must start with http:// or https://";
+        const j = s.jobs.find((x) => x.id === a.id);
+        if (j.state === "running") throw "Pause it first";
+        j.url = a.url; return;
+      }
       case "move_jobs": {
         const open = s.jobs.filter((j) => j.state !== "done"), picked = (j) => a.ids.includes(j.id);
         let order = open.slice();

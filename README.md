@@ -52,6 +52,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 ### Safe and resumable
 
 - **Resume after anything:** a pause, a crash, a restart or a lost network. Progress is kept in a journal next to the partial file.
+- **Expired links:** give a download a fresh address and it carries on from where it was, if the server's file is the same.
 - **Tries again by itself:** a download that fails on a server or network error is tried again five times, from 10 seconds to 5 minutes apart, from where it got to.
 - **Never mixes two versions of a file:** every request carries `If-Range` with the server's version tag. If the file changes on the server, dm starts over instead of stitching old and new together.
 - **SHA-256 checking:** dm finds published checksums by itself, or you paste one, and checks the finished file against it.
