@@ -1602,6 +1602,7 @@ async function openSettings() {
   $("s-tray").checked = view.close_to_tray ?? true;
   $("s-notify").checked = view.notify ?? true;
   $("s-clipboard").checked = view.clipboard ?? true;
+  try { $("s-autostart").checked = settingsAutostart = !!await call("autostart"); } catch (e) { $("s-autostart").checked = settingsAutostart = false; }
   $("s-folder").value = view.folder || "";
   $("s-bycat").checked = !!view.by_category;
   $("s-wdown").value = view.web_limit ? String(Math.round(view.web_limit / 1024)) : "";
@@ -1611,6 +1612,9 @@ async function openSettings() {
   try { $("s-groups").value = groupsToText(await call("mirror_groups")); } catch (e) { $("s-groups").value = ""; }
   $("dlg-settings").showModal();
 }
+
+// Whether dm starts with the system, as the system said when Settings opened.
+let settingsAutostart = false;
 
 $("s-folder-reset").addEventListener("click", () => { $("s-folder").value = view.system_folder || ""; });
 
@@ -1628,6 +1632,7 @@ $("settings-form").addEventListener("submit", async (e) => {
     await call("set_close_to_tray", { on: $("s-tray").checked });
     await call("set_notify", { on: $("s-notify").checked });
     await call("set_clipboard", { on: $("s-clipboard").checked });
+    if ($("s-autostart").checked !== settingsAutostart) await call("set_autostart", { on: $("s-autostart").checked });
     const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
     const folder = $("s-folder").value.trim();
     await call("set_folder", { folder: folder && folder !== view.system_folder ? folder : null, byCategory: $("s-bycat").checked });
@@ -1792,6 +1797,8 @@ function previewBackend() {
         torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true };
       case "set_notify": s.notify = a.on; return;
       case "set_clipboard": s.clipboard = a.on; return;
+      case "autostart": return !!s.autostart;
+      case "set_autostart": s.autostart = a.on; return;
       case "duplicate": return s.jobs.find((j) => j.kind === "http" && (j.url === a.url || (j.mirrors || []).includes(a.url))) || null;
       case "set_url": {
         if (!/^https?:\/\//.test(a.url)) throw "The address must start with http:// or https://";

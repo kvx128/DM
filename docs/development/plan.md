@@ -914,7 +914,7 @@ Downloads (links):
 - [x] Queue order: a "#" column, and move to the top, up, down and to the bottom (right-click, or Ctrl+Home, Ctrl+↑, Ctrl+↓, Ctrl+End); the first waiting download starts first.
 - [x] Duplicate check: adding a link already in the list says so; a second click adds a copy.
 - [x] Change a download's address (an expired link): right-click → Change address. What was downloaded is kept when the server says the file is the same (If-Range with the old version tag), else it starts over.
-- [ ] Start with the system, in the tray.
+- [x] Start with the system, in the tray: a setting (off by default) that adds dm to this user's sign-in programs with `--tray` (Run key, launch agent, XDG autostart; never for all users). Uninstalling removes it.
 - [ ] When the queue is done: shut down or sleep (quitting dm is already there).
 - [ ] Proxy (HTTP and SOCKS5), per network or for all.
 - [ ] Server logins (HTTP basic authentication) for a site, kept like the browser's cookies.

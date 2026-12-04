@@ -5,6 +5,9 @@
 ; - magnet: links open in dm. Whatever opened them before (for this user: its command
 ;   and icon) is kept and put back on uninstall. (.torrent files are Tauri's own
 ;   fileAssociations, which keep and restore the previous owner the same way.)
+;
+; Uninstalling also removes dm's "start with the system" entry (Settings) when it
+; names this copy of dm.
 
 !define DM_HOST_KEY "NativeMessagingHosts\app.dm.host"
 !define DM_MAGNET_CMD '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
@@ -73,6 +76,12 @@
       ReadRegStr $1 HKCU "Software\dm\Before" "magnet_name"
       WriteRegStr HKCU "${DM_MAGNET}" "" "$1"
   dm_magnet_done:
+  ; Starting with the system, if it was this dm's (Settings): it would run nothing now.
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dm"
+  StrCmp $0 '"$INSTDIR\${MAINBINARYNAME}.exe" --tray' 0 dm_run_done
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dm"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "dm"
+  dm_run_done:
   ; Only dm's own note (Tauri keeps the install folder under Software\dm\dm).
   DeleteRegKey HKCU "Software\dm\Before"
   DeleteRegKey /ifempty HKCU "Software\dm"

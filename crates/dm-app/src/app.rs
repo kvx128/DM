@@ -158,7 +158,10 @@ fn on_message(app: &AppHandle, req: Request) -> Reply {
         Request::Magnet { .. } => Reply::err("That isn't a magnet link"),
         Request::Open { args } => {
             open_args(app, &args);
-            show_main(app);
+            // Started with the system while dm already runs: leave the window be.
+            if !args.iter().any(|a| a == TRAY_ARG) {
+                show_main(app);
+            }
             Reply::ok()
         }
     }
@@ -185,6 +188,57 @@ fn set_browser_ask(q: State<'_, Queue>, on: bool) {
 #[tauri::command]
 fn set_close_to_tray(q: State<'_, Queue>, on: bool) {
     q.set_close_to_tray(on)
+}
+
+/// Started with the system: the window stays in the tray until opened.
+#[cfg(desktop)]
+const TRAY_ARG: &str = "--tray";
+
+/// How dm starts with the system: this copy of it (the AppImage, not its mount, on
+/// Linux), with `--tray`, for this user only (never all users, even when run as admin).
+#[cfg(desktop)]
+fn launcher() -> Result<auto_launch::AutoLaunch, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    let exe = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).unwrap_or(exe);
+    #[cfg(target_os = "macos")]
+    let exe = exe.canonicalize().unwrap_or(exe);
+    auto_launch::AutoLaunchBuilder::new()
+        .set_app_name("dm")
+        .set_app_path(&exe.display().to_string())
+        .set_args(&[TRAY_ARG])
+        .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Whether dm starts when the user signs in.
+#[cfg(desktop)]
+#[tauri::command]
+fn autostart() -> bool {
+    launcher().and_then(|l| l.is_enabled().map_err(|e| e.to_string())).unwrap_or(false)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn set_autostart(on: bool) -> Result<(), String> {
+    let l = launcher()?;
+    if l.is_enabled().unwrap_or(false) == on {
+        return Ok(());
+    }
+    if on { l.enable() } else { l.disable() }.map_err(|e| format!("Couldn't change starting with the system: {e}"))
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn autostart() -> bool {
+    false
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn set_autostart(_on: bool) -> Result<(), String> {
+    Err("Not on phones".into())
 }
 
 #[tauri::command]
@@ -601,7 +655,17 @@ pub fn run() {
             if let Some(d) = &portable {
                 window = window.data_directory(d.join("webview"));
             }
+            #[cfg(desktop)]
+            let in_tray = args.iter().any(|a| a == TRAY_ARG);
+            #[cfg(desktop)]
+            if in_tray {
+                window = window.visible(false);
+            }
             window.build()?;
+            #[cfg(desktop)]
+            if in_tray {
+                note_shown(app.handle(), false);
+            }
             #[cfg(not(target_os = "android"))]
             let discover: crate::manager::Discover = Arc::new(dm_core::discover);
             #[cfg(target_os = "android")]
@@ -705,6 +769,8 @@ pub fn run() {
             set_browser_ask,
             set_close_to_tray,
             set_clipboard,
+            autostart,
+            set_autostart,
             quit_app
         ])
         .build(tauri::generate_context!())
@@ -722,4 +788,52 @@ pub fn run() {
         RunEvent::Exit => app.state::<Queue>().shutdown(),
         _ => {}
     });
+}
+
+#[cfg(all(test, desktop))]
+mod tests {
+    /// Starting with the system, turned on and off for real: on CI only, since it
+    /// changes the user's sign-in programs.
+    #[test]
+    fn starting_with_the_system_is_turned_on_and_off() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            eprintln!("skipped: changes this user's sign-in programs (runs on CI)");
+            return;
+        }
+        let entry = || -> String {
+            #[cfg(windows)]
+            {
+                let o = std::process::Command::new("reg")
+                    .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "dm"])
+                    .output()
+                    .unwrap();
+                String::from_utf8_lossy(&o.stdout).into_owned()
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let home = std::env::var("HOME").unwrap();
+                std::fs::read_to_string(format!("{home}/Library/LaunchAgents/dm.plist")).unwrap_or_default()
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let home = std::env::var("HOME").unwrap();
+                std::fs::read_to_string(format!("{home}/.config/autostart/dm.desktop")).unwrap_or_default()
+            }
+        };
+        let exe = std::env::current_exe().unwrap();
+        let exe_name = exe.file_name().unwrap().to_str().unwrap();
+
+        super::set_autostart(true).unwrap();
+        assert!(super::autostart());
+        let e = entry();
+        println!("{e}");
+        assert!(e.contains(exe_name) && e.contains(super::TRAY_ARG), "{e}");
+        // Turning it on again changes nothing.
+        super::set_autostart(true).unwrap();
+
+        super::set_autostart(false).unwrap();
+        assert!(!super::autostart());
+        assert!(!entry().contains(exe_name));
+        super::set_autostart(false).unwrap();
+    }
 }

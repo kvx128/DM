@@ -7,9 +7,11 @@
 # 1. Portable zip: dm starts from dm-host, downloads, keeps its data beside itself and
 #    writes nothing to the user's profile.
 # 2. Its command-line tool downloads the file.
+#    Started with the system (--tray), dm keeps its window hidden until opened.
 # 3. Installer (silent): files, the browsers' native-messaging keys, magnet links.
 # 4. The installed dm starts from dm-host and downloads.
-# 5. Uninstaller (silent): files and keys are gone, magnet links are left as they were.
+# 5. Uninstaller (silent): files and keys are gone (starting with the system too), magnet
+#    links are left as they were.
 param(
   [Parameter(Mandatory)] [string] $Dir,
   [Parameter(Mandatory)] [string] $Url,
@@ -56,6 +58,26 @@ if ($LASTEXITCODE -ne 0) { Fail 'dm get failed' }
 if ((Get-FileHash $cli -Algorithm SHA256).Hash -ne $Sha256.ToUpper()) { Fail "the CLI's file is damaged" }
 Write-Host 'ok'
 
+Step '2b. Started with the system: the window stays in the tray'
+# A process's MainWindowHandle is 0 while none of its windows can be seen.
+$app = Start-Process (Join-Path $p 'dm-app.exe') -ArgumentList '--tray' -PassThru
+Start-Sleep 10
+$app.Refresh()
+if ($app.HasExited) { Fail "dm-app --tray exited ($($app.ExitCode))" }
+if ($app.MainWindowHandle -ne 0) { Fail 'dm-app --tray showed its window' }
+# Started with the system again while it runs: still hidden.
+Start-Process (Join-Path $p 'dm-app.exe') -ArgumentList '--tray' -Wait
+Start-Sleep 2
+$app.Refresh()
+if ($app.MainWindowHandle -ne 0) { Fail 'a second --tray start showed the window' }
+# Opened by the user: the window comes up.
+Start-Process (Join-Path $p 'dm-app.exe') -Wait
+for ($i = 0; $i -lt 20 -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 500; $app.Refresh() }
+if ($app.MainWindowHandle -eq 0) { Fail 'opening dm again did not show its window' }
+Stop-Process -Id $app.Id -Force
+$app.WaitForExit()
+Write-Host 'ok'
+
 Step '3. Installer'
 $magnetBefore = (Get-ItemProperty 'HKCU:\Software\Classes\magnet\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
 $setup = Start-Process (Join-Path $Dir 'dm-windows-x64-setup.exe') -ArgumentList '/S' -Wait -PassThru
@@ -85,6 +107,9 @@ Step '4. Installed dm'
 Smoke (Join-Path $installDir 'dm-host.exe') $profileData 'installed-test.bin'
 
 Step '5. Uninstaller'
+# "Start dm when I sign in" turned on, as dm writes it; uninstalling takes it away.
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+New-ItemProperty $run -Name 'dm' -Value "`"$installDir\dm-app.exe`" --tray" -Force | Out-Null
 # _?= runs it in place (otherwise it copies itself away and returns at once).
 $un = Start-Process (Join-Path $installDir 'uninstall.exe') -ArgumentList '/S', "_?=$installDir" -Wait -PassThru
 if ($un.ExitCode -ne 0) { Fail "the uninstaller exited with $($un.ExitCode)" }
@@ -94,7 +119,8 @@ foreach ($b in $keys.Keys) {
 }
 $magnetAfter = (Get-ItemProperty 'HKCU:\Software\Classes\magnet\shell\open\command' -ErrorAction SilentlyContinue).'(default)'
 if ($magnetAfter -ne $magnetBefore) { Fail "magnet links weren't put back (before: '$magnetBefore', after: '$magnetAfter')" }
-Write-Host 'ok: files and keys removed, magnet links as before'
+if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).dm) { Fail 'dm still starts with the system' }
+Write-Host 'ok: files and keys removed, magnet links as before, no start with the system'
 
 Write-Host ''
 Write-Host 'PASS'

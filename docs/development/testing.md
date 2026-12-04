@@ -27,9 +27,12 @@ Every test downloads one file (a release's `dm-linux-x86_64-portable.tar.gz`, a 
 |---|---|
 | Portable zip | dm starts and downloads; its list and the web view's files are in the `data` folder beside it; nothing is written to `%LOCALAPPDATA%\app.dm.desktop` |
 | Command line | `dm get` from the zip downloads the file intact |
+| Started with the system | `dm-app --tray` keeps its window hidden, also when started that way again; opening dm shows it |
 | Installer (`/S`) | the files in `%LOCALAPPDATA%\dm`; the native-messaging keys for Chrome, Edge, Chromium, Brave and Firefox point at a manifest whose `dm-host.exe` exists; magnet links open in dm |
 | Installed dm | started from the installed `dm-host.exe`, downloads |
-| Uninstaller (`/S`) | the files and keys are gone; magnet links open in what opened them before |
+| Uninstaller (`/S`) | the files and keys are gone, and the "start with the system" entry; magnet links open in what opened them before |
+
+Turning "start with the system" on and off (the Run key, the macOS launch agent, the Linux autostart entry) is a unit test in `dm-app` (`app::tests`) that only runs on CI, as it changes the user's sign-in programs.
 
 ### Linux ([linux-packages.sh](../../scripts/test/linux-packages.sh))
 
