@@ -86,6 +86,12 @@ pub enum WhenDone {
     Nothing,
     /// Quit dm (journals and the queue are saved first).
     Quit,
+    /// Put the computer to sleep (after a minute's warning that can be cancelled).
+    Sleep,
+    /// Shut the computer down (after a minute's warning that can be cancelled; dm
+    /// saves and quits first).
+    #[serde(rename = "shutdown")]
+    ShutDown,
 }
 
 #[cfg(test)]

@@ -414,6 +414,22 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-power" class="dialog">
+    <form method="dialog" id="power-form">
+      <header class="dlg-head">
+        <h2 id="pw-title">The downloads are done</h2>
+      </header>
+      <div class="dlg-body">
+        <p id="pw-text"></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" id="pw-now"></button>
+        <button type="submit" class="btn primary" id="pw-cancel">Cancel</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="dlg-schedule" class="dialog">
     <form method="dialog" id="sch-form">
       <header class="dlg-head">
@@ -442,7 +458,10 @@
           <select id="sch-done">
             <option value="nothing">Do nothing</option>
             <option value="quit">Quit dm (this once)</option>
+            <option value="sleep" data-power>Put the computer to sleep (this once)</option>
+            <option value="shutdown" data-power>Shut the computer down (this once)</option>
           </select>
+          <span class="muted small" id="sch-done-note" hidden>dm warns you a minute before, and you can cancel.</span>
         </label>
         <p class="error" id="sch-error" hidden></p>
       </div>

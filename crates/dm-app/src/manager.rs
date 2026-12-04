@@ -51,6 +51,9 @@ pub enum State {
 }
 
 /// Receives [`Notice`]s.
+/// What the app does when the queue is done: see [`Manager::on_done`].
+pub type DoneFn = Arc<dyn Fn(WhenDone) + Send + Sync>;
+
 pub type NoticeFn = Arc<dyn Fn(Notice) + Send + Sync>;
 
 /// Where to move downloads in the queue.
@@ -874,8 +877,8 @@ pub struct Manager {
     swarm: tokio::sync::Mutex<Option<(Net, Arc<Session>)>>,
     /// The time for data caps and the schedule, if set (tests); else the local time.
     now: Mutex<Option<NaiveDateTime>>,
-    /// Called (on the runtime) when the queue is done and `when_done` says to quit.
-    on_quit: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Called (on the runtime) when the queue is done and `when_done` says to do something.
+    on_done: Mutex<Option<DoneFn>>,
     /// [`RETRY_WAITS`], shorter in tests.
     retry_waits: Mutex<Vec<Duration>>,
     /// Told when a download finishes or fails, if notifications are on.
@@ -1007,7 +1010,7 @@ impl Manager {
             torrent_opts: Mutex::new(TorrentOptions::default()),
             swarm: tokio::sync::Mutex::new(None),
             now: Mutex::new(None),
-            on_quit: Mutex::new(None),
+            on_done: Mutex::new(None),
             retry_waits: Mutex::new(RETRY_WAITS.to_vec()),
             on_notice: Mutex::new(None),
             web_limiter: Arc::new(RateLimit::new(web_limit.unwrap_or(0).into())),
@@ -1558,9 +1561,9 @@ impl Manager {
         self.lock().when_done = w;
     }
 
-    /// What "quit" means for [`WhenDone::Quit`] (the app closes itself).
-    pub fn on_quit(&self, f: Arc<dyn Fn() + Send + Sync>) {
-        *self.on_quit.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    /// What the app does for [`WhenDone`] (quit, sleep, shut down) when the queue is done.
+    pub fn on_done(&self, f: DoneFn) {
+        *self.on_done.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
     /// Called (on the runtime, not under the queue's lock) for each [`Notice`].
@@ -1623,18 +1626,18 @@ impl Manager {
     }
 
     /// After a download finished or failed: if nothing is left to do and the user asked
-    /// dm to quit then, it does.
+    /// for something then (quit, sleep, shut down), it happens.
     fn check_done(&self, g: &mut Inner) {
         if g.when_done == WhenDone::Nothing
             || g.jobs.iter().any(|j| matches!(j.state, State::Queued | State::Running) || j.retry.is_some())
         {
             return;
         }
-        g.when_done = WhenDone::Nothing;
-        let quit = self.on_quit.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(quit) = quit {
+        let w = std::mem::take(&mut g.when_done);
+        let done = self.on_done.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(done) = done {
             // Not under the queue's lock: quitting saves the queue.
-            self.rt.spawn(async move { quit() });
+            self.rt.spawn(async move { done(w) });
         }
     }
 

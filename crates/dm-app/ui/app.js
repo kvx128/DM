@@ -1144,7 +1144,8 @@ function renderStatus() {
   setText($("st-lookup"), view.lookup_network ? `Lookups over ${view.lookup_network}` : "");
   const sch = view.schedule, bits = [];
   if (sch?.on) bits.push(view.schedule_open ? `Scheduled ${schWindow(sch)}: running now` : `Scheduled: starts ${view.schedule_next}`);
-  if (view.when_done === "quit") bits.push("dm quits when the queue is done");
+  const done = { quit: "dm quits", sleep: "the computer sleeps", shutdown: "the computer shuts down" }[view.when_done];
+  if (done) bits.push(`${done} when the queue is done`);
   $("st-schedule").hidden = !bits.length;
   setText($("st-schedule"), bits.join(" · "));
   const used = view.networks.filter((x) => x.used > 0).map((x) => `${x.name} ${fmtBytes(x.used)}`).join(" · ");
@@ -1183,6 +1184,59 @@ function schWindow(s) {
 function syncSchedule() { $("sch-times").disabled = !$("sch-on").checked; }
 $("sch-on").addEventListener("change", syncSchedule);
 
+function syncDoneNote() {
+  $("sch-done-note").hidden = !["sleep", "shutdown"].includes($("sch-done").value);
+}
+$("sch-done").addEventListener("change", syncDoneNote);
+// A phone can't be put to sleep or shut down by dm.
+if (tauri) call("can_power").then((can) => {
+  if (!can) for (const o of $("sch-done").querySelectorAll("[data-power]")) o.remove();
+}, () => {});
+
+// ---------------------------------------------------------------------------
+// Sleep or shut down when the queue is done: a minute's warning, with Cancel.
+// ---------------------------------------------------------------------------
+
+const power = { timer: 0 };
+
+async function showPower() {
+  let p = null;
+  try { p = await call("power_pending"); } catch (e) { console.error(e); }
+  clearInterval(power.timer);
+  const d = $("dlg-power");
+  if (!p) { if (d.open) d.close(); return; }
+  const sleep = p.action === "sleep";
+  setText($("pw-now"), sleep ? "Sleep now" : "Shut down now");
+  const end = Date.now() + p.in_secs * 1000;
+  const tick = () => {
+    const s = Math.max(0, Math.round((end - Date.now()) / 1000));
+    setText($("pw-text"), `${sleep ? "The computer goes to sleep" : "The computer shuts down"} in ${s} s.` +
+      (sleep ? "" : " dm saves its list and quits first; save your work in other programs."));
+    if (s === 0) { clearInterval(power.timer); if (d.open) d.close(); }
+  };
+  tick();
+  power.timer = setInterval(tick, 1000);
+  if (!d.open) d.showModal();
+}
+
+$("power-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  clearInterval(power.timer);
+  await call("cancel_power");
+  $("dlg-power").close();
+  toast("Cancelled");
+  refresh();
+});
+$("pw-now").addEventListener("click", async () => {
+  clearInterval(power.timer);
+  $("dlg-power").close();
+  await call("power_now");
+});
+// Escape is Cancel too.
+$("dlg-power").addEventListener("cancel", (e) => { e.preventDefault(); $("power-form").requestSubmit(); });
+if (tauri?.event) tauri.event.listen("dm://power", showPower);
+if (tauri) showPower();
+
 function openSchedule() {
   const s = view.schedule || { on: false, days: 0x7f, start: 0, stop: 360 };
   $("sch-on").checked = s.on;
@@ -1190,6 +1244,7 @@ function openSchedule() {
   $("sch-start").value = hhmm(s.start);
   $("sch-stop").value = hhmm(s.stop);
   $("sch-done").value = view.when_done || "nothing";
+  syncDoneNote();
   $("sch-error").hidden = true;
   syncSchedule();
   $("dlg-schedule").showModal();
@@ -1832,6 +1887,11 @@ function previewBackend() {
         if (a.schedule.on && !a.schedule.days) throw "Pick at least one day";
         s.schedule = a.schedule; return;
       case "set_when_done": s.when_done = a.when; return;
+      case "can_power": return true;
+      case "power_pending": return s.power || null;
+      case "cancel_power": s.power = null; return;
+      case "power_now": s.power = null; return;
+      case "preview_power": s.power = a; return; // to look at the countdown
       case "pause": { const j = job(a.id); if (j) { j.state = "paused"; j.bps = 0; } return; }
       case "resume": { const j = job(a.id); if (j) j.state = "running"; return; }
       case "remove": s.jobs = s.jobs.filter((j) => j.id !== a.id); return;

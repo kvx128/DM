@@ -1,6 +1,7 @@
 //! The app's window, commands and (on the desktop) tray and browser bridge.
 
 use crate::manager::{CaughtView, Manager, NewDownload, View};
+use crate::schedule::WhenDone;
 use dm_core::mirrors::MirrorGroup;
 #[cfg(desktop)]
 use dm_host::{Reply, Request};
@@ -10,7 +11,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(desktop)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 #[cfg(desktop)]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 #[cfg(desktop)]
@@ -95,6 +96,150 @@ fn quit(app: &AppHandle) {
     QUITTING.store(true, Ordering::SeqCst);
     app.state::<Queue>().shutdown();
     app.exit(0);
+}
+
+/// The queue is done and the user asked for `w` then. Sleeping and shutting down wait
+/// a minute first, with the window up to say so and a button to cancel.
+#[cfg(desktop)]
+fn when_done(app: &AppHandle, w: WhenDone) {
+    match w {
+        WhenDone::Nothing => {}
+        WhenDone::Quit => quit(app),
+        WhenDone::Sleep | WhenDone::ShutDown => {
+            let at = Instant::now() + POWER_WARNING;
+            *POWER.lock().unwrap_or_else(|e| e.into_inner()) = Some((w, at));
+            let _ = app.emit("dm://power", ());
+            show_main(app);
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(POWER_WARNING);
+                // Unless it was cancelled (or done at once) meanwhile.
+                let mut g = POWER.lock().unwrap_or_else(|e| e.into_inner());
+                let due = if g.is_some_and(|(_, a)| a == at) { g.take() } else { None };
+                drop(g);
+                if let Some((w, _)) = due {
+                    power(&app, w);
+                }
+            });
+        }
+    }
+}
+
+#[cfg(mobile)]
+fn when_done(app: &AppHandle, w: WhenDone) {
+    if w == WhenDone::Quit {
+        quit(app)
+    }
+}
+
+/// How long dm warns before it puts the computer to sleep or shuts it down.
+#[cfg(desktop)]
+const POWER_WARNING: Duration = Duration::from_secs(60);
+
+/// A sleep or shutdown waiting out its warning: which, and when it happens.
+#[cfg(desktop)]
+static POWER: Mutex<Option<(WhenDone, Instant)>> = Mutex::new(None);
+
+#[derive(Serialize)]
+struct PowerView {
+    action: WhenDone,
+    in_secs: u64,
+}
+
+/// The sleep or shutdown coming up, if any (for the window's countdown).
+#[tauri::command]
+fn power_pending() -> Option<PowerView> {
+    #[cfg(desktop)]
+    {
+        let g = POWER.lock().unwrap_or_else(|e| e.into_inner());
+        g.map(|(action, at)| PowerView { action, in_secs: at.saturating_duration_since(Instant::now()).as_secs() })
+    }
+    #[cfg(mobile)]
+    None
+}
+
+#[tauri::command]
+fn cancel_power() {
+    #[cfg(desktop)]
+    POWER.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+/// Don't wait out the minute.
+#[tauri::command]
+fn power_now(app: AppHandle) {
+    #[cfg(desktop)]
+    {
+        let due = POWER.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((w, _)) = due {
+            std::thread::spawn(move || power(&app, w));
+        }
+    }
+    #[cfg(mobile)]
+    let _ = app;
+}
+
+/// Whether dm can put this device to sleep or shut it down (not a phone).
+#[tauri::command]
+fn can_power() -> bool {
+    cfg!(desktop)
+}
+
+/// Sleep or shut down now. Shutting down quits dm too (saving the queue) once the
+/// system has taken the request.
+#[cfg(desktop)]
+fn power(app: &AppHandle, w: WhenDone) {
+    let (r, what) = match w {
+        WhenDone::Sleep => (sleep_now(), "put the computer to sleep"),
+        WhenDone::ShutDown => (shut_down_now(), "shut the computer down"),
+        _ => return,
+    };
+    match r {
+        Ok(()) if w == WhenDone::ShutDown => quit(app),
+        Ok(()) => {}
+        Err(e) => {
+            use tauri_plugin_notification::NotificationExt;
+            let _ = app.notification().builder().title("dm").body(format!("Couldn't {what}: {e}")).show();
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn run_system(program: &str, args: &[&str]) -> Result<(), String> {
+    let s = std::process::Command::new(program).args(args).status().map_err(|e| format!("{program}: {e}"))?;
+    if s.success() { Ok(()) } else { Err(format!("{program} failed ({s})")) }
+}
+
+/// Windows' own programs by their full path, not whatever is first on the PATH.
+#[cfg(windows)]
+fn system32(exe: &str) -> String {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    format!(r"{root}\System32\{exe}")
+}
+
+#[cfg(desktop)]
+fn sleep_now() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        // Sleep, not hibernate; programs may object. It returns once the computer wakes.
+        // SAFETY: plain arguments, no pointers.
+        let ok = unsafe { windows_sys::Win32::System::Power::SetSuspendState(false, false, false) };
+        if ok { Ok(()) } else { Err(std::io::Error::last_os_error().to_string()) }
+    }
+    #[cfg(target_os = "macos")]
+    return run_system("/usr/bin/pmset", &["sleepnow"]);
+    #[cfg(target_os = "linux")]
+    return run_system("systemctl", &["suspend"]);
+}
+
+#[cfg(desktop)]
+fn shut_down_now() -> Result<(), String> {
+    // Not forced: a program with unsaved work can still ask the user.
+    #[cfg(windows)]
+    return run_system(&system32("shutdown.exe"), &["/s", "/t", "0"]);
+    #[cfg(target_os = "macos")]
+    return run_system("/usr/bin/osascript", &["-e", "tell application \"System Events\" to shut down"]);
+    #[cfg(target_os = "linux")]
+    return run_system("systemctl", &["poweroff"]);
 }
 
 /// A system notification for a finished or failed download.
@@ -674,7 +819,7 @@ pub fn run() {
             app.manage(q.clone());
             app.manage(Intents::default());
             let handle = app.handle().clone();
-            q.on_quit(Arc::new(move || quit(&handle)));
+            q.on_done(Arc::new(move |w| when_done(&handle, w)));
             open_args(app.handle(), &args);
 
             #[cfg(desktop)]
@@ -744,6 +889,10 @@ pub fn run() {
             reset_cap,
             set_schedule,
             set_when_done,
+            power_pending,
+            cancel_power,
+            power_now,
+            can_power,
             set_torrent_limits,
             set_web_limit,
             set_limit,

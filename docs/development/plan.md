@@ -915,7 +915,7 @@ Downloads (links):
 - [x] Duplicate check: adding a link already in the list says so; a second click adds a copy.
 - [x] Change a download's address (an expired link): right-click → Change address. What was downloaded is kept when the server says the file is the same (If-Range with the old version tag), else it starts over.
 - [x] Start with the system, in the tray: a setting (off by default) that adds dm to this user's sign-in programs with `--tray` (Run key, launch agent, XDG autostart; never for all users). Uninstalling removes it.
-- [ ] When the queue is done: shut down or sleep (quitting dm is already there).
+- [x] When the queue is done: sleep or shut down, next to quitting dm (Schedule dialog; once). A minute's warning with the window up, Cancel (or Escape) and "now"; shutting down saves and quits dm first and isn't forced. Desktop only. Not tried for real (on CI it would end the runner).
 - [ ] Proxy (HTTP and SOCKS5), per network or for all.
 - [ ] Server logins (HTTP basic authentication) for a site, kept like the browser's cookies.
 

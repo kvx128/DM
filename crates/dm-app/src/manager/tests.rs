@@ -975,21 +975,24 @@ async fn downloads_wait_for_the_schedule_and_go_back_to_the_queue_when_it_closes
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn quits_once_when_the_queue_is_done() {
+async fn does_what_was_asked_once_when_the_queue_is_done() {
     let (url, _srv) = server(512 * 1024, 0).await;
     let d = dir("when-done");
     let m = manager(&d);
     let quits = Arc::new(AtomicU64::new(0));
-    let q = quits.clone();
-    m.on_quit(Arc::new(move || {
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (q, a2) = (quits.clone(), asked.clone());
+    m.on_done(Arc::new(move |w| {
+        a2.lock().unwrap().push(w);
         q.fetch_add(1, SeqCst);
     }));
-    m.set_when_done(WhenDone::Quit);
-    assert_eq!(m.view().when_done, WhenDone::Quit);
+    m.set_when_done(WhenDone::ShutDown);
+    assert_eq!(m.view().when_done, WhenDone::ShutDown);
     let a = add(&m, &url);
     let b = m.add(NewDownload { url: url.replace("file.bin", "other.bin"), ..Default::default() }).unwrap();
     wait_for("both done", || job(&m, a).state == State::Done && job(&m, b).state == State::Done).await;
     wait_for("quit", || quits.load(SeqCst) == 1).await;
+    assert_eq!(*asked.lock().unwrap(), [WhenDone::ShutDown]);
     assert_eq!(m.view().when_done, WhenDone::Nothing, "once only");
 
     // Without it, finishing doesn't quit.
