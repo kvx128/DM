@@ -297,6 +297,12 @@
           <div class="row tight checks" id="s-proxy-nets"></div>
           <span class="muted small" id="s-proxy-note">Each network reaches the proxy over itself (a proxy on this computer, such as Tor's, is reached directly). New downloads use it; running ones once they start again.</span>
         </div>
+        <div class="field" id="s-logins-field">
+          <span>Site logins</span>
+          <div id="s-logins" class="logins"></div>
+          <div class="row tight"><button type="button" class="link small" id="s-login-add">Add a login for a site…</button></div>
+          <span class="muted small">For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors. (For a site you sign in to on a web page, start the download in the browser: the extension brings its cookies.)</span>
+        </div>
         <label class="field">
           <span>Mirror lookups and tests go over</span>
           <select id="s-lookup"></select>
@@ -407,6 +413,32 @@
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-login" class="dialog">
+    <form method="dialog" id="login-form">
+      <header class="dlg-head">
+        <h2 id="login-title">Log in to a site</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <label class="field">
+          <span>Site</span>
+          <input type="text" id="lg-site" placeholder="files.example.com" spellcheck="false" autocomplete="off" required>
+        </label>
+        <div class="row">
+          <label class="field grow"><span>User name</span><input type="text" id="lg-user" spellcheck="false" autocomplete="off" required></label>
+          <label class="field grow"><span>Password</span><input type="password" id="lg-pass" autocomplete="new-password"></label>
+        </div>
+        <p class="muted small" id="lg-note"></p>
+        <p class="error" id="lg-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary" id="lg-save">Save</button>
       </footer>
     </form>
   </dialog>

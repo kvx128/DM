@@ -106,6 +106,65 @@ pub struct ProxyView {
     pub has_password: bool,
 }
 
+/// A site's login (HTTP basic authentication), sent to that site only.
+#[derive(Clone, Debug)]
+struct Login {
+    user: String,
+    pass: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedLogin {
+    site: String,
+    user: String,
+    /// The password, sealed (see `secret`). A login whose password can't be kept
+    /// isn't saved.
+    sealed: String,
+}
+
+/// A site's login, for the page: never the password.
+#[derive(Clone, Debug, Serialize)]
+pub struct LoginView {
+    pub site: String,
+    pub user: String,
+}
+
+/// The site a link or a typed site name is on: its host, lowercased, and its port
+/// unless it is the usual one (as browsers keep logins apart by port), without a login:
+/// "https://User@Files.Example.com/a" and "files.example.com" give "files.example.com";
+/// "http://10.0.0.5:8080/x" gives "10.0.0.5:8080".
+pub fn site_of(s: &str) -> Option<String> {
+    let s = s.trim();
+    let rest = s.split_once("://").map_or(s, |(_, r)| r);
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let hostport = auth.rsplit_once('@').map_or(auth, |(_, h)| h).to_ascii_lowercase();
+    let (host, port) = if let Some(v6) = hostport.strip_prefix('[') {
+        let (h, after) = v6.split_once(']')?;
+        (format!("[{h}]"), after.strip_prefix(':'))
+    } else {
+        match hostport.split_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (hostport.clone(), None),
+        }
+    };
+    let host = host.trim_end_matches('.').to_string();
+    let host_ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "-._:[]".contains(c));
+    match port.filter(|p| !p.is_empty()) {
+        _ if !host_ok => None,
+        None | Some("80") | Some("443") => Some(host),
+        Some(p) if p.parse::<u16>().is_ok_and(|n| n > 0) => Some(format!("{host}:{p}")),
+        Some(_) => None,
+    }
+}
+
+/// See [`Inner::login_header`] (apart, for when a job of `Inner` is borrowed).
+fn login_header(logins: &BTreeMap<String, Login>, url: &str) -> Option<(String, String)> {
+    use base64::Engine as _;
+    let l = logins.get(&site_of(url)?)?;
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", l.user, l.pass));
+    Some(("Authorization".into(), format!("Basic {token}")))
+}
+
 /// Percent-encode a user name or password for a URL.
 fn url_enc(s: &str) -> String {
     s.bytes()
@@ -359,6 +418,8 @@ pub struct View {
     /// The proxy for web downloads, if one is set, and the networks that don't use it.
     pub proxy: Option<ProxyView>,
     pub proxy_skip: Vec<String>,
+    /// Sites dm has a login for.
+    pub logins: Vec<LoginView>,
     /// Passwords are kept across restarts (sealed for this user); elsewhere only until
     /// dm closes.
     pub secrets_kept: bool,
@@ -430,6 +491,8 @@ struct Saved {
     proxy_pass: Option<String>,
     #[serde(default)]
     proxy_skip: BTreeSet<String>,
+    #[serde(default)]
+    logins: Vec<SavedLogin>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -897,9 +960,28 @@ struct Inner {
     proxy_pass: Option<String>,
     /// Networks that don't use the proxy.
     proxy_skip: BTreeSet<String>,
+    /// Site logins, by host.
+    logins: BTreeMap<String, Login>,
 }
 
 impl Inner {
+    /// The Authorization header for `url`'s site, if dm has a login for it. Only for
+    /// that URL (Options::headers never go to mirrors; reqwest drops it when a redirect
+    /// leaves the host).
+    fn login_header(&self, url: &str) -> Option<(String, String)> {
+        login_header(&self.logins, url)
+    }
+
+    /// `headers` for `url`, with the site's login unless they already carry one.
+    fn with_login(&self, mut headers: Vec<(String, String)>, url: &str) -> Vec<(String, String)> {
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            && let Some(h) = self.login_header(url)
+        {
+            headers.push(h);
+        }
+        headers
+    }
+
     /// The link for downloading over network `n`: through the proxy unless `n` skips it.
     /// Every link dm makes comes from here, so lookups use the proxy too.
     fn link(&self, n: &LinkInfo) -> Option<Link> {
@@ -1091,6 +1173,14 @@ impl Manager {
                     .and_then(crate::secret::unseal)
                     .and_then(|b| String::from_utf8(b).ok()),
                 proxy_skip: saved.proxy_skip,
+                logins: saved
+                    .logins
+                    .into_iter()
+                    .filter_map(|l| {
+                        let pass = String::from_utf8(crate::secret::unseal(&l.sealed)?).ok()?;
+                        Some((l.site, Login { user: l.user, pass }))
+                    })
+                    .collect(),
             }),
             rt,
             discover,
@@ -1368,12 +1458,14 @@ impl Manager {
     }
 
     /// The browser's headers for `url`, if it is the link caught under `token`.
+    /// With the site's login, if dm has one.
     fn caught_headers(&self, g: &Inner, token: Option<u64>, url: &str) -> Vec<(String, String)> {
-        token
+        let caught = token
             .and_then(|t| g.caught.get(&t))
             .filter(|(u, _)| u == url.trim())
             .map(|(_, h)| h.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        g.with_login(caught, url)
     }
 
     /// Keep a link the browser caught, with its headers, until the user adds it.
@@ -1720,6 +1812,35 @@ impl Manager {
         Ok(())
     }
 
+    /// Keep a login for `site` (a host, or any link on it). `password` None keeps the
+    /// one dm has. Downloads from the site use it from their next start.
+    pub fn set_login(&self, site: &str, user: &str, password: Option<String>) -> Result<String, String> {
+        let site = site_of(site).ok_or("Type the site's name, such as files.example.com")?;
+        let user = user.trim();
+        if user.is_empty() {
+            return Err("The login needs a user name".into());
+        }
+        if user.contains(':') {
+            return Err("A user name can't contain \":\"".into());
+        }
+        let mut g = self.lock();
+        let pass = match password {
+            Some(p) => p,
+            None => g.logins.get(&site).map(|l| l.pass.clone()).ok_or("Type the password")?,
+        };
+        g.logins.insert(site.clone(), Login { user: user.to_string(), pass });
+        self.save(&mut g);
+        Ok(site)
+    }
+
+    pub fn remove_login(&self, site: &str) {
+        let mut g = self.lock();
+        if let Some(site) = site_of(site) {
+            g.logins.remove(&site);
+        }
+        self.save(&mut g);
+    }
+
     /// Whether to offer links copied in other programs.
     pub fn clipboard(&self) -> bool {
         self.lock().clipboard
@@ -2019,6 +2140,7 @@ impl Manager {
                 has_password: g.proxy_pass.as_deref().is_some_and(|p| !p.is_empty()),
             }),
             proxy_skip: g.proxy_skip.iter().cloned().collect(),
+            logins: g.logins.iter().map(|(site, l)| LoginView { site: site.clone(), user: l.user.clone() }).collect(),
             secrets_kept: cfg!(windows),
             lookup_network,
             lookup_mobile,
@@ -2078,12 +2200,15 @@ impl Manager {
                 });
                 continue;
             }
-            self.start(j, links.clone(), &g.caps);
+            let login = login_header(&g.logins, &j.url);
+            self.start(j, links.clone(), &g.caps, login);
             active += 1;
         }
     }
 
-    fn start(&self, j: &mut Job, links: Vec<dm_core::Link>, caps: &BTreeMap<String, Cap>) {
+    /// `login`: the site's Authorization header, sent unless the job's own headers
+    /// (a browser's) have one.
+    fn start(&self, j: &mut Job, links: Vec<dm_core::Link>, caps: &BTreeMap<String, Cap>, login: Option<(String, String)>) {
         j.state = State::Running;
         j.error = None;
         j.run += 1;
@@ -2105,7 +2230,13 @@ impl Manager {
         let me = self.me.clone();
         let opts = Options {
             mirrors: j.mirrors.clone(),
-            headers: j.headers.clone(),
+            headers: {
+                let mut h = j.headers.clone();
+                if let Some(l) = login.filter(|_| !h.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization"))) {
+                    h.push(l);
+                }
+                h
+            },
             budgets: caps.iter().map(|(n, c)| (n.clone(), c.budget.clone())).collect(),
             expected_sha256: j.sha256.clone(),
             limits: vec![self.web_limiter.clone(), j.limiter.clone()],
@@ -2209,7 +2340,8 @@ impl Manager {
 
     fn on_finished(&self, id: u64, run: u64, r: Result<Summary, dm_core::Error>) {
         let mut g = self.lock();
-        let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return };
+        let Inner { jobs, logins, .. } = &mut *g;
+        let Some(j) = jobs.iter_mut().find(|j| j.id == id) else { return };
         // A run that was stopped (paused, restarted) as it ended: its failure doesn't
         // count, but a finished file does, or resuming would find it already there.
         if j.run != run && r.is_err() {
@@ -2261,7 +2393,15 @@ impl Manager {
                     j.error = None;
                 } else {
                     j.state = State::Failed;
-                    j.error = Some(e.to_string());
+                    j.error = Some(match &e {
+                        dm_core::Error::Status(401) if login_header(logins, &j.url).is_some() => {
+                            "The server turned the login down: right-click → Log in to this site to change it".into()
+                        }
+                        dm_core::Error::Status(401) => {
+                            "The server wants a user name and password: right-click → Log in to this site".into()
+                        }
+                        _ => e.to_string(),
+                    });
                     if retryable(&e) {
                         if j.done > j.run_from {
                             j.tries = 0;
@@ -2743,6 +2883,14 @@ impl Manager {
             proxy: g.proxy.clone(),
             proxy_pass: g.proxy_pass.as_deref().and_then(|p| crate::secret::seal(p.as_bytes())),
             proxy_skip: g.proxy_skip.clone(),
+            logins: g
+                .logins
+                .iter()
+                .filter_map(|(site, l)| {
+                    let sealed = crate::secret::seal(l.pass.as_bytes())?;
+                    Some(SavedLogin { site: site.clone(), user: l.user.clone(), sealed })
+                })
+                .collect(),
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {

@@ -709,6 +709,71 @@ $("url-form").addEventListener("submit", async (e) => {
   }
 });
 
+// A site's login (HTTP basic authentication). The page never has the password.
+
+const login = { job: null, had: false };
+
+// The site of a link as dm keeps it: host, and the port unless it is the usual one.
+function siteOf(u) {
+  try {
+    const x = new URL(u.includes("://") ? u : `http://${u}`);
+    const usual = !x.port || x.port === "80" || x.port === "443";
+    return usual ? x.hostname : `${x.hostname}:${x.port}`;
+  } catch { return ""; }
+}
+
+// From a download (its site, fixed) or from Settings (any site).
+function openLogin(j) {
+  login.job = j || null;
+  const site = j ? siteOf(j.url) : "";
+  const known = (view.logins || []).find((l) => l.site === site);
+  login.had = !!known;
+  $("lg-site").value = site;
+  $("lg-site").readOnly = !!j;
+  $("lg-user").value = known?.user || "";
+  $("lg-pass").value = "";
+  $("lg-pass").placeholder = known ? "unchanged" : "";
+  setText($("login-title"), j ? `Log in to ${site}` : "Log in to a site");
+  setText($("lg-note"), "dm sends it to this site only, never to mirrors." +
+    (view.secrets_kept === false ? " The password is kept until dm closes." : " The password is kept sealed for your account."));
+  $("lg-error").hidden = true;
+  $("dlg-login").showModal();
+  (j ? (known ? $("lg-pass") : $("lg-user")) : $("lg-site")).focus();
+}
+
+$("login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const typed = $("lg-pass").value;
+  try {
+    await call("set_login", { site: $("lg-site").value.trim(), user: $("lg-user").value.trim(), password: typed !== "" || !login.had ? typed : null });
+    $("dlg-login").close();
+    // A download that stopped for want of a login starts again with it.
+    if (login.job?.state === "failed") await call("resume", { id: login.job.id });
+    await refresh();
+    if ($("dlg-settings").open) fillLogins();
+    toast("Login saved");
+  } catch (err) {
+    showErr("lg-error", String(err));
+  }
+});
+
+function fillLogins() {
+  const list = view.logins || [];
+  $("s-logins").replaceChildren(...list.map((l) => {
+    const row = el("div", "login-row");
+    const edit = el("button", "link small", "Change…");
+    edit.type = "button";
+    edit.addEventListener("click", () => openLogin({ url: `http://${l.site}/`, state: "" }));
+    const rm = el("button", "link small", "Remove");
+    rm.type = "button";
+    rm.addEventListener("click", async () => { await call("remove_login", { site: l.site }); await refresh(); fillLogins(); });
+    row.append(el("span", "grow", `${l.site} — ${l.user}`), edit, rm);
+    return row;
+  }));
+  if (!list.length) $("s-logins").append(el("span", "muted small", "None yet."));
+}
+$("s-login-add").addEventListener("click", () => openLogin(null));
+
 // A web download's own speed limit
 
 let limitIds = [];
@@ -756,6 +821,7 @@ function openMenu(x, y) {
     ["Move to bottom", "Ctrl+End", js.some((j) => j.queue), () => moveSel("bottom")],
     null,
     ["Change address…", "", one && one.kind === "http" && one.state !== "done" && one.state !== "running", () => openUrl(one)],
+    ["Log in to this site…", "", one && one.kind === "http" && one.state !== "done", () => openLogin(one)],
     ["Speed limit…", "", js.some((j) => j.kind === "http" && j.state !== "done"), () => openLimit(js.filter((j) => j.kind === "http" && j.state !== "done"))],
     ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
     ["Copy link", "", one && !!one.url, () => copy(one.url)],
@@ -1660,6 +1726,7 @@ async function openSettings() {
   $("s-notify").checked = view.notify ?? true;
   $("s-clipboard").checked = view.clipboard ?? true;
   fillProxy();
+  fillLogins();
   try { $("s-autostart").checked = settingsAutostart = !!await call("autostart"); } catch (e) { $("s-autostart").checked = settingsAutostart = false; }
   $("s-folder").value = view.folder || "";
   $("s-bycat").checked = !!view.by_category;
@@ -1901,9 +1968,17 @@ function previewBackend() {
       case "state": return { jobs: (() => { let q = 0; return s.jobs.map((j) => ({ ...j, queue: j.state === "done" ? null : ++q })); })(), networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
         torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
-        proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true };
+        proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [] };
       case "set_notify": s.notify = a.on; return;
       case "set_clipboard": s.clipboard = a.on; return;
+      case "set_login": {
+        const site = siteOf(a.site);
+        if (!site) throw "Type the site's name, such as files.example.com";
+        if (!a.user) throw "The login needs a user name";
+        s.logins = (s.logins || []).filter((l) => l.site !== site).concat([{ site, user: a.user }]);
+        return site;
+      }
+      case "remove_login": s.logins = (s.logins || []).filter((l) => l.site !== a.site); return;
       case "set_proxy": {
         if (a.proxy && !a.proxy.host) throw "The proxy's address isn't a valid name or IP address";
         const had = s.proxy?.has_password && a.proxy?.password === null;

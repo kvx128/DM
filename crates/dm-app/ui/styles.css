@@ -311,6 +311,8 @@ input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var
 .row.tight.proxy-row .limit input#s-proxy-user, .row.tight.proxy-row .limit input#s-proxy-pass { width: 11em; }
 .checks { flex-wrap: wrap; gap: 4px 16px; }
 .row.tight.checks input[type="checkbox"] { width: auto; }
+.logins { display: flex; flex-direction: column; gap: 2px; }
+.login-row { display: flex; align-items: center; gap: 12px; padding: 3px 0; border-bottom: 1px solid var(--line); }
 
 /* Context menu ---------------------------------------------------------------------- */
 

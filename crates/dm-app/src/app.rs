@@ -386,6 +386,17 @@ fn set_autostart(_on: bool) -> Result<(), String> {
     Err("Not on phones".into())
 }
 
+/// Keep a login for a site; returns the site's name as dm keeps it.
+#[tauri::command]
+fn set_login(q: State<'_, Queue>, site: String, user: String, password: Option<String>) -> Result<String, String> {
+    q.set_login(&site, &user, password)
+}
+
+#[tauri::command]
+fn remove_login(q: State<'_, Queue>, site: String) {
+    q.remove_login(&site)
+}
+
 #[tauri::command]
 fn set_proxy(q: State<'_, Queue>, proxy: Option<crate::manager::ProxyInput>, skip: Vec<String>) -> Result<(), String> {
     q.set_proxy(proxy, skip)
@@ -924,6 +935,8 @@ pub fn run() {
             set_close_to_tray,
             set_clipboard,
             set_proxy,
+            set_login,
+            remove_login,
             autostart,
             set_autostart,
             quit_app

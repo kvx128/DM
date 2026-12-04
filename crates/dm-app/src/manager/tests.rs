@@ -24,6 +24,10 @@ struct Srv {
     /// Answer the next this many requests with `fail_status` (a server in trouble).
     fail_left: AtomicU64,
     fail_status: AtomicU64,
+    /// Answer only requests with this Authorization header (401 otherwise).
+    need_auth: std::sync::Mutex<Option<String>>,
+    /// Requests that came with an Authorization header.
+    saw_auth: AtomicU64,
 }
 
 async fn serve(AxState(s): AxState<Arc<Srv>>, headers: HeaderMap) -> Response {
@@ -31,6 +35,18 @@ async fn serve(AxState(s): AxState<Arc<Srv>>, headers: HeaderMap) -> Response {
         s.fail_left.fetch_sub(1, SeqCst);
         let code = StatusCode::from_u16(s.fail_status.load(SeqCst) as u16).unwrap();
         return Response::builder().status(code).body(Body::empty()).unwrap();
+    }
+    let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    if auth.is_some() {
+        s.saw_auth.fetch_add(1, SeqCst);
+    }
+    let need = s.need_auth.lock().unwrap().clone();
+    if need.is_some_and(|n| auth != Some(n.as_str())) {
+        return Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header(header::WWW_AUTHENTICATE, "Basic realm=\"test\"")
+            .body(Body::empty())
+            .unwrap();
     }
     let need = s.need_cookie.lock().unwrap().clone();
     if need.is_some_and(|c| headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) != Some(c.as_str())) {
@@ -78,6 +94,8 @@ async fn server(len: usize, delay_ms: u64) -> (String, Arc<Srv>) {
         need_cookie: Default::default(),
         fail_left: AtomicU64::new(0),
         fail_status: AtomicU64::new(500),
+        need_auth: Default::default(),
+        saw_auth: AtomicU64::new(0),
     });
     let app = Router::new().route("/{name}", get(serve)).with_state(srv.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1427,4 +1445,88 @@ async fn downloads_go_through_the_proxy_set_and_it_is_kept() {
 
     m.set_proxy(None, vec![]).unwrap();
     assert!(m.view().proxy.is_none());
+}
+
+#[test]
+fn sites_are_told_apart_by_host_and_port() {
+    for (s, want) in [
+        ("https://User:pw@Files.Example.com/a/b.zip?x=1", Some("files.example.com")),
+        ("files.example.com", Some("files.example.com")),
+        ("http://files.example.com:80/x", Some("files.example.com")),
+        ("https://files.example.com:443", Some("files.example.com")),
+        ("http://10.0.0.5:8080/x", Some("10.0.0.5:8080")),
+        ("http://[::1]:8080/x", Some("[::1]:8080")),
+        ("example.com.", Some("example.com")),
+        ("", None),
+        ("http://", None),
+        ("http://a b/", None),
+        ("http://host:99999/", None),
+    ] {
+        assert_eq!(site_of(s).as_deref(), want, "{s}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_site_login_is_sent_to_that_site_only_and_kept() {
+    use base64::Engine as _;
+    let (url, srv) = server(1024 * 1024, 0).await;
+    let (mirror, msrv) = server(1024 * 1024, 0).await;
+    let basic = |u: &str, p: &str| format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}")));
+    *srv.need_auth.lock().unwrap() = Some(basic("me", "pw:1"));
+    let d = dir("login");
+    let m = manager(&d);
+
+    // No login: it fails at once and says what it needs.
+    let id = add(&m, &url);
+    wait_for("refused", || job(&m, id).state == State::Failed).await;
+    let j = job(&m, id);
+    assert!(j.error.as_deref().unwrap_or("").contains("wants a user name and password"), "{:?}", j.error);
+    assert!(j.retry.is_none());
+
+    // A wrong password: it says the login was turned down.
+    let site = m.set_login(&url, "me", Some("nope".into())).unwrap();
+    assert_eq!(site, site_of(&url).unwrap());
+    assert!(site.starts_with("127.0.0.1:"), "{site}");
+    m.resume(id);
+    wait_for("refused again", || job(&m, id).state == State::Failed && job(&m, id).error.as_deref().unwrap_or("").contains("turned the login down")).await;
+
+    // The right one, with a mirror on another port of the same host: the file comes,
+    // and the mirror never sees the login.
+    assert!(m.set_login("", "me", Some("x".into())).is_err());
+    assert!(m.set_login(&site, "", Some("x".into())).is_err());
+    m.set_login(&site, "me", Some("pw:1".into())).unwrap();
+    m.resume(id);
+    wait_for("done with the login", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(d.join("file.bin")).unwrap(), srv.data);
+    let with = m
+        .add(NewDownload {
+            url: url.replace("file.bin", "with.bin"),
+            mirrors: vec![mirror.replace("file.bin", "with.bin")],
+            ..Default::default()
+        })
+        .unwrap();
+    wait_for("done with a mirror", || job(&m, with).state == State::Done).await;
+    assert_eq!(std::fs::read(d.join("with.bin")).unwrap(), srv.data);
+    let sources = job(&m, with).sources;
+    println!("{:?}", sources.iter().map(|s| (s.primary, s.bytes)).collect::<Vec<_>>());
+    assert!(sources.iter().any(|s| !s.primary && s.bytes > 0), "the mirror sent part of the file");
+    assert_eq!(msrv.saw_auth.load(SeqCst), 0, "the mirror got the login");
+    assert!(srv.saw_auth.load(SeqCst) > 0);
+
+    // Listed without the password; a form saved without one keeps it.
+    let v = m.view();
+    assert_eq!(v.logins.len(), 1);
+    assert_eq!((v.logins[0].site.as_str(), v.logins[0].user.as_str()), (site.as_str(), "me"));
+    m.set_login(&site, "me", None).unwrap();
+    assert!(m.set_login("other.example", "me", None).is_err(), "a new login needs a password");
+
+    // Kept across a restart where it can be sealed, and never saved as it is.
+    m.shutdown();
+    drop(m);
+    let state = std::fs::read_to_string(d.join("state.json")).unwrap();
+    assert!(!state.contains("pw:1") && !state.contains(&basic("me", "pw:1")[6..]), "the password is saved as it is");
+    let m = manager(&d);
+    assert_eq!(m.view().logins.len(), usize::from(cfg!(windows)));
+    m.remove_login(&url);
+    assert!(m.view().logins.is_empty());
 }

@@ -919,7 +919,7 @@ Downloads (links):
 - [x] Start with the system, in the tray: a setting (off by default) that adds dm to this user's sign-in programs with `--tray` (Run key, launch agent, XDG autostart; never for all users). Uninstalling removes it.
 - [x] When the queue is done: sleep or shut down, next to quitting dm (Schedule dialog; once). A minute's warning with the window up, Cancel (or Escape) and "now"; shutting down saves and quits dm first and isn't forced. Desktop only. Not tried for real (on CI it would end the runner).
 - [x] Proxy (HTTP, HTTPS and SOCKS5, with a login) for web downloads: one proxy, used on every network or only the ones ticked; each network reaches it over itself, and one on this computer is reached directly. The password is sealed (Windows) and never sent to the page; a refused login is its own error, not tried again. `dm get --proxy`. Not for torrents (librqbit's SOCKS option would need checking that peers still stay on their network), nor on Android (its connections already go through dm's own per-network proxies).
-- [ ] Server logins (HTTP basic authentication) for a site, kept like the browser's cookies.
+- [x] Site logins (HTTP basic authentication): a login per site (host, and port unless the usual one), kept like the browser's cookies (sealed; never sent to the page), added as an Authorization header for that site's own URL only (never mirrors; reqwest drops it when a redirect leaves the host), lookups included. A 401 says whether a login is needed or was turned down; right-click → Log in to this site saves one and starts the download again. Settings lists them.
 
 Torrents:
 
