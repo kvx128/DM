@@ -887,6 +887,11 @@ Not built: iOS apps build only on a Mac with Xcode. `docs/ios.md` covers:
   - The main window is now made in code instead of from tauri.conf.json, so it can be given that folder.
   - Checked on Windows from a fresh folder: the download list landed in `data`, and nothing under `%LOCALAPPDATA%\app.dm.desktop` changed. A normal copy still opens with its existing list.
 - `install-native-host.sh` now works from a package too: it finds the templates next to itself, and writes copies next to dm-host only where it can (not in `/usr/bin`, not inside a macOS app).
+- First run (Windows and Linux; macOS skipped while the repository is private): a draft release v0.1.0 with the installer, portable zip, `.deb`, AppImage, portable tarball, both extension packages and `SHA256SUMS`.
+  - The first try failed on Linux: Tauri has no "Network" category; it's "Utility" now.
+  - The Windows files downloaded from the draft matched `SHA256SUMS`, and the portable zip ran from a fresh folder with everything in its `data` folder.
+  - The `.deb` installs dm-app and dm-host in `/usr/bin` and the registration script in `/usr/lib/dm`.
+  - Not yet tried: the Linux packages on a Linux desktop, and any macOS build.
 - Found on CI: removing an unfinished download could leave its journal behind. The progress reporter, stopped but not waited for, could finish a save after dm deleted the file. Saves now take a lock, and the last one closes the journal.
 
 ## 25. Next step
