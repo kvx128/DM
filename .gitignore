@@ -5,3 +5,4 @@
 /keys/
 /dist/
 /crates/dm-app/binaries/
+__pycache__/
