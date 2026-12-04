@@ -183,6 +183,7 @@ table.jobs { width: 100%; border-collapse: separate; border-spacing: 0; table-la
 }
 .jobs tbody tr { cursor: default; }
 .jobs th.c-name { min-width: 180px; }
+.jobs td.c-queue { color: var(--muted); }
 .jobs.hide-added .c-added, .jobs.hide-up .c-up, .jobs.hide-nets .c-nets, .jobs.hide-eta .c-eta, .jobs.hide-size .c-size { display: none; }
 .jobs tbody tr:hover td { background: var(--hover); }
 .jobs tbody tr.sel td { background: var(--sel); }

@@ -333,6 +333,7 @@ function renderNetworks() {
 // ---------------------------------------------------------------------------
 
 const COLUMNS = [
+  { key: "queue", label: "#", width: "38px", cls: "num", sort: (j) => j.queue ?? Infinity, title: "Place in the queue: the first waiting download starts first" },
   { key: "name", label: "Name", width: "", sort: (j) => j.name.toLowerCase() },
   { key: "size", label: "Size", width: "86px", cls: "num", sort: (j) => j.total ?? -1 },
   { key: "progress", label: "Progress", width: "150px", sort: (j) => (j.total ? j.done / j.total : 0) },
@@ -350,10 +351,11 @@ function buildHead() {
     const th = el("th", `${c.cls || ""} c-${c.key}`);
     if (c.key !== "name") th.style.width = c.width;
     th.dataset.key = c.key;
+    if (c.title) th.title = c.title;
     th.append(el("span", null, c.label), el("span", "dir"));
     th.addEventListener("click", () => {
       if (prefs.sort === c.key) prefs.dir = -prefs.dir;
-      else { prefs.sort = c.key; prefs.dir = c.key === "name" || c.key === "status" ? 1 : -1; }
+      else { prefs.sort = c.key; prefs.dir = ["name", "status", "queue"].includes(c.key) ? 1 : -1; }
       savePrefs();
       render();
     });
@@ -420,7 +422,7 @@ const rows = new Map();
 function makeRow(j) {
   const tr = el("tr");
   tr.dataset.id = j.id;
-  tr.innerHTML = `<td class="c-name"><div class="name-cell"><span class="cat"></span><span class="nm"></span><span class="tag" hidden>torrent</span></div></td>
+  tr.innerHTML = `<td class="num c-queue"></td><td class="c-name"><div class="name-cell"><span class="cat"></span><span class="nm"></span><span class="tag" hidden>torrent</span></div></td>
     <td class="num c-size"></td><td class="c-progress"></td><td class="c-status"><span class="status"><span class="dot"></span><span class="st"></span></span></td>
     <td class="num c-down"></td><td class="num c-up"></td><td class="num c-eta"></td><td class="c-nets"><span class="netdots"></span></td><td class="num c-added"></td>`;
   tr.querySelector(".c-progress").append(progressBar(j));
@@ -460,6 +462,7 @@ function updateRow(tr, j) {
   }
   tr.querySelector(".c-nets").title = active.map((n) => `${n.name}: ${fmtBps(n.bps)}`).join("\n");
   setText(tr.querySelector(".c-added"), fmtWhen(j.added));
+  setText(tr.querySelector(".c-queue"), j.queue ? String(j.queue) : "");
 }
 
 function renderTable() {
@@ -579,6 +582,17 @@ function copy(text) {
   navigator.clipboard.writeText(text).then(() => toast("Copied"), () => toast("Couldn't copy"));
 }
 
+// Queue order
+
+async function moveSel(to) {
+  const ids = sel().filter((j) => j.queue).map((j) => j.id);
+  if (!ids.length) return;
+  // Show the queue's order, so the move can be seen.
+  if (prefs.sort !== "queue") { prefs.sort = "queue"; prefs.dir = 1; savePrefs(); }
+  await call("move_jobs", { ids, to }).catch((e) => toast(String(e)));
+  refresh();
+}
+
 // A web download's own speed limit
 
 let limitIds = [];
@@ -619,6 +633,11 @@ function openMenu(x, y) {
     null,
     ["Resume", "Space", canResume, () => act("resume", js.filter(resumable).map((j) => j.id))],
     ["Pause", "Space", canPause, () => act("pause", js.filter(pausable).map((j) => j.id))],
+    null,
+    ["Move to top", "Ctrl+Home", js.some((j) => j.queue), () => moveSel("top")],
+    ["Move up", "Ctrl+↑", js.some((j) => j.queue), () => moveSel("up")],
+    ["Move down", "Ctrl+↓", js.some((j) => j.queue), () => moveSel("down")],
+    ["Move to bottom", "Ctrl+End", js.some((j) => j.queue), () => moveSel("bottom")],
     null,
     ["Speed limit…", "", js.some((j) => j.kind === "http" && j.state !== "done"), () => openLimit(js.filter((j) => j.kind === "http" && j.state !== "done"))],
     ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
@@ -694,6 +713,11 @@ document.addEventListener("keydown", (e) => {
   if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); openTorrent(); return; }
   if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("search").focus(); return; }
   if (typing) return;
+  if (e.ctrlKey && (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "Home" || e.key === "End")) {
+    e.preventDefault();
+    moveSel({ ArrowUp: "up", ArrowDown: "down", Home: "top", End: "bottom" }[e.key]);
+    return;
+  }
   if (e.key === "Delete") { e.preventDefault(); removeSelected(); }
   else if (e.key === " ") { e.preventDefault(); pauseOrResumeSelected(); }
   else if (e.key === "Enter" && focusId !== null) { e.preventDefault(); onRowDouble(focusId); }
@@ -1631,10 +1655,20 @@ function previewBackend() {
   const job = (id) => s.jobs.find((j) => j.id === id);
   return async (cmd, a) => {
     switch (cmd) {
-      case "state": return { jobs: s.jobs, networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
+      case "state": return { jobs: (() => { let q = 0; return s.jobs.map((j) => ({ ...j, queue: j.state === "done" ? null : ++q })); })(), networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
         torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true };
       case "set_notify": s.notify = a.on; return;
+      case "move_jobs": {
+        const open = s.jobs.filter((j) => j.state !== "done"), picked = (j) => a.ids.includes(j.id);
+        let order = open.slice();
+        if (a.to === "top") order = [...order.filter(picked), ...order.filter((j) => !picked(j))];
+        if (a.to === "bottom") order = [...order.filter((j) => !picked(j)), ...order.filter(picked)];
+        if (a.to === "up") for (let k = 1; k < order.length; k++) if (picked(order[k]) && !picked(order[k - 1])) [order[k - 1], order[k]] = [order[k], order[k - 1]];
+        if (a.to === "down") for (let k = order.length - 2; k >= 0; k--) if (picked(order[k]) && !picked(order[k + 1])) [order[k + 1], order[k]] = [order[k], order[k + 1]];
+        let n = 0; s.jobs = s.jobs.map((j) => (j.state === "done" ? j : order[n++]));
+        return;
+      }
       case "set_folder":
         s.folder = a.folder || s.system_folder; s.by_category = a.byCategory; return;
       case "set_web_limit":

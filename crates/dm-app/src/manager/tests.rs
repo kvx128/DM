@@ -1239,3 +1239,43 @@ async fn finished_and_failed_downloads_are_announced_once() {
     assert_eq!(seen.lock().unwrap().len(), 2);
     assert!(!m.view().notify);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn downloads_move_in_the_queue_and_the_first_starts_first() {
+    let d = dir("order");
+    let (url, _srv) = server(64 * 1024, 0).await;
+    let m = manager(&d);
+    let ids: Vec<u64> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|n| m.add(NewDownload { url: url.clone(), file_name: Some(format!("{n}.bin")), paused: true, ..Default::default() }).unwrap())
+        .collect();
+    let (a, b, c, dd) = (ids[0], ids[1], ids[2], ids[3]);
+    let order = |m: &Manager| {
+        let mut v: Vec<(usize, u64)> = m.view().jobs.iter().filter_map(|j| j.queue.map(|q| (q, j.id))).collect();
+        v.sort();
+        v.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
+    };
+    assert_eq!(order(&m), [a, b, c, dd]);
+    m.move_jobs(&[c], Move::Top);
+    assert_eq!(order(&m), [c, a, b, dd]);
+    m.move_jobs(&[c], Move::Down);
+    assert_eq!(order(&m), [a, c, b, dd]);
+    m.move_jobs(&[a, dd], Move::Bottom);
+    assert_eq!(order(&m), [c, b, a, dd]);
+    m.move_jobs(&[dd], Move::Up);
+    assert_eq!(order(&m), [c, b, dd, a]);
+    m.move_jobs(&[c], Move::Up);
+    assert_eq!(order(&m), [c, b, dd, a], "already first");
+
+    // One at a time: the first in the queue starts first.
+    m.move_jobs(&[a], Move::Top);
+    m.resume_all();
+    assert_eq!(job(&m, a).state, State::Running);
+    assert_eq!(job(&m, b).state, State::Queued);
+    wait_for("all four", || ids.iter().all(|&id| job(&m, id).state == State::Done)).await;
+    assert!(job(&m, a).queue.is_none(), "finished ones have no place");
+
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(m.view().jobs.iter().map(|j| j.id).collect::<Vec<_>>(), [a, c, b, dd], "the order is kept");
+}

@@ -53,6 +53,16 @@ pub enum State {
 /// Receives [`Notice`]s.
 pub type NoticeFn = Arc<dyn Fn(Notice) + Send + Sync>;
 
+/// Where to move downloads in the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Move {
+    Top,
+    Up,
+    Down,
+    Bottom,
+}
+
 /// Something worth telling the user about outside the window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Notice {
@@ -197,6 +207,8 @@ pub struct JobView {
     pub retry: Option<RetryView>,
     /// Its own speed limit, bytes per second.
     pub limit: Option<u32>,
+    /// Its place in the queue (1 starts first), unless it has finished.
+    pub queue: Option<usize>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub torrent: Option<TorrentView>,
 }
@@ -1419,6 +1431,48 @@ impl Manager {
         Ok(())
     }
 
+    /// Move downloads in the queue: the order decides which waiting one starts next.
+    /// Finished ones keep their places and don't count.
+    pub fn move_jobs(&self, ids: &[u64], to: Move) {
+        let mut g = self.lock();
+        let slots: Vec<usize> = (0..g.jobs.len()).filter(|&i| g.jobs[i].state != State::Done).collect();
+        let mut order: Vec<usize> = slots.clone();
+        let picked = |i: &usize, g: &Inner| ids.contains(&g.jobs[*i].id);
+        match to {
+            Move::Top | Move::Bottom => {
+                let (mut sel, rest): (Vec<usize>, Vec<usize>) = order.iter().partition(|i| picked(i, &g));
+                order = if to == Move::Top {
+                    sel.extend(rest);
+                    sel
+                } else {
+                    rest.into_iter().chain(sel).collect()
+                };
+            }
+            Move::Up => {
+                for k in 1..order.len() {
+                    if picked(&order[k], &g) && !picked(&order[k - 1], &g) {
+                        order.swap(k, k - 1);
+                    }
+                }
+            }
+            Move::Down => {
+                for k in (0..order.len().saturating_sub(1)).rev() {
+                    if picked(&order[k], &g) && !picked(&order[k + 1], &g) {
+                        order.swap(k, k + 1);
+                    }
+                }
+            }
+        }
+        let mut old: Vec<Option<Job>> = std::mem::take(&mut g.jobs).into_iter().map(Some).collect();
+        let moved: Vec<Job> = order.iter().map(|&i| old[i].take().expect("each once")).collect();
+        let mut moved = moved.into_iter();
+        g.jobs = (0..old.len())
+            .map(|i| if slots.contains(&i) { moved.next().expect("as many") } else { old[i].take().expect("finished") })
+            .collect();
+        self.pump(&mut g);
+        self.save(&mut g);
+    }
+
     /// A speed limit for all web downloads together (None: none); running ones follow
     /// at once.
     pub fn set_web_limit(&self, limit: Option<u32>) -> Result<(), String> {
@@ -1648,6 +1702,7 @@ impl Manager {
     pub fn view(&self) -> View {
         let today = self.today();
         let retry_count = self.retry_waits.lock().unwrap_or_else(|e| e.into_inner()).len() as u32;
+        let mut place = 0;
         let mut g = self.lock();
         let networks = self.networks(&mut g);
         let mut live: HashMap<&str, (f64, usize)> = HashMap::new();
@@ -1737,6 +1792,10 @@ impl Manager {
                     }),
                     limit: j.limit,
                     torrent: j.torrent_view(),
+                    queue: (j.state != State::Done).then(|| {
+                        place += 1;
+                        place
+                    }),
                 }
             })
             .collect();

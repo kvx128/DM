@@ -911,7 +911,7 @@ Downloads (links):
 - [x] System notifications when a download finishes or fails for good (not while it waits to be tried again); a switch in Settings.
 - [ ] Clipboard watching: a copied link to a file offers to add it.
 - [ ] Add many links at once: a pasted list, and numbered patterns (`file[001-120].jpg`).
-- [ ] Queue order: move up, down, to the top and to the bottom; the order decides what starts next.
+- [x] Queue order: a "#" column, and move to the top, up, down and to the bottom (right-click, or Ctrl+Home, Ctrl+↑, Ctrl+↓, Ctrl+End); the first waiting download starts first.
 - [ ] Duplicate check: adding a link already in the list says so and offers to resume, keep both or replace.
 - [ ] Change a download's address (an expired link), keeping what was downloaded when the server's file is the same.
 - [ ] Start with the system, in the tray.

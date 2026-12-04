@@ -305,6 +305,11 @@ fn set_torrent_limits(q: State<'_, Queue>, limits: crate::torrents::SpeedLimits)
 }
 
 #[tauri::command]
+fn move_jobs(q: State<'_, Queue>, ids: Vec<u64>, to: crate::manager::Move) {
+    q.move_jobs(&ids, to)
+}
+
+#[tauri::command]
 fn set_notify(q: State<'_, Queue>, on: bool) {
     q.set_notify(on)
 }
@@ -644,6 +649,7 @@ pub fn run() {
             set_limit,
             set_folder,
             set_notify,
+            move_jobs,
             set_max_active,
             reset_usage,
             reveal,
