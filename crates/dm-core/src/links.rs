@@ -14,11 +14,21 @@ pub struct Link {
     /// there a source address alone doesn't choose the route). Windows routes by source
     /// address, so it isn't needed there.
     pub device: Option<String>,
+    /// A proxy for this link's connections: `http://`, `https://`, `socks5://` or
+    /// `socks5h://` (the proxy resolves names), with `user:password@` if it needs a
+    /// login. The connection to the proxy still goes out on this link. Not on Android.
+    pub proxy: Option<String>,
 }
 
 impl Link {
     pub fn new(name: impl Into<String>, local_ip: IpAddr) -> Self {
-        Self { name: name.into(), local_ip, device: None }
+        Self { name: name.into(), local_ip, device: None, proxy: None }
+    }
+
+    /// Send this link's connections through a proxy (see [`Link::proxy`]).
+    pub fn via_proxy(mut self, proxy: impl Into<String>) -> Self {
+        self.proxy = Some(proxy.into());
+        self
     }
 
     /// Also pin connections to the interface named `device` (see [`Link::device`]).

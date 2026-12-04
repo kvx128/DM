@@ -120,6 +120,7 @@ dm get https://example.com/file.iso            # download over all usable networ
 dm get URL -m MIRROR_URL --sha256 HASH         # add a mirror and check the result
 dm get URL -i Wi-Fi -i Ethernet -c 8 -v        # chosen networks, 8 connections each, show decisions
 dm get URL --limit 2M                          # at most 2 MiB/s over all networks together
+dm get URL --proxy socks5h://127.0.0.1:9050    # through a proxy (http, https, socks5), user:pass@ if needed
 ```
 
 Run `dm get --help` for every option, including `--remember-speeds` and `--steady-ramp` (gentler on mobile data).

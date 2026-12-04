@@ -30,7 +30,7 @@ use reqwest::{header, Client, Response, StatusCode};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, Once};
@@ -347,6 +347,8 @@ pub enum Error {
     Checksum { expected: String, actual: String },
     #[error("HTTP client setup failed: {0}")]
     Client(String),
+    #[error("the proxy refused the login: check its user name and password")]
+    ProxyLogin,
     #[error("{} already exists", .0.display())]
     Exists(PathBuf),
     #[error(transparent)]
@@ -366,13 +368,35 @@ pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options) -> R
         return Err(Error::Exists(out.to_path_buf()));
     }
     install_crypto();
-    match download_once(url, out, links, &opts).await {
+    let r = match download_once(url, out, links, &opts).await {
         Err(Error::RemoteChanged) => {
             let _ = std::fs::remove_file(journal_path(out));
             let _ = std::fs::remove_file(part_path(out));
             download_once(url, out, links, &opts).await
         }
         r => r,
+    };
+    r.map_err(proxy_login)
+}
+
+/// A proxy turning the login down shows up as a 407, a failed tunnel or a SOCKS
+/// error, depending on the proxy: all of them become [`Error::ProxyLogin`] (trying
+/// again won't help).
+fn proxy_login(e: Error) -> Error {
+    let refused = |m: &str| {
+        let m = m.to_ascii_lowercase();
+        [
+            "proxy authorization required",
+            "credentials not accepted",
+            "server does not support user/pass authentication",
+            "password auth failure",
+            "no acceptable auth methods",
+        ].iter().any(|p| m.contains(p))
+    };
+    match &e {
+        Error::Status(407) => Error::ProxyLogin,
+        Error::Unreachable(m) | Error::AllLinksFailed(m) | Error::Protocol(m) if refused(m) => Error::ProxyLogin,
+        _ => e,
     }
 }
 
@@ -412,6 +436,13 @@ impl reqwest::dns::Resolve for FamilyResolver {
     }
 }
 
+/// Whether a proxy's address is this computer (`localhost`, 127.x.x.x, `[::1]`).
+pub fn proxy_on_this_computer(proxy: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(proxy) else { return false };
+    let host = u.host_str().unwrap_or("").trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback())
+}
+
 /// Turn (name, value) pairs into headers; a pair that isn't a valid header is an error.
 pub(crate) fn header_map(headers: &[(String, String)]) -> Result<header::HeaderMap, Error> {
     let mut map = header::HeaderMap::new();
@@ -429,12 +460,30 @@ pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, S
     let extra = header_map(headers)?;
     let ua = extra.get(header::USER_AGENT).cloned().unwrap_or(header::HeaderValue::from_static(USER_AGENT));
     let builder = Client::builder();
+    // A proxy on this computer (Tor, a VPN program's) picks the route itself, and a
+    // connection pinned to a network can't reach 127.0.0.1: connect to it unpinned.
+    // (A link that is itself on the loopback, as in tests, can reach it pinned.)
+    let pin = link.local_ip.is_loopback() || !link.proxy.as_deref().is_some_and(proxy_on_this_computer);
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
     let builder = match &link.device {
-        Some(d) => builder.interface(d),
+        Some(d) if pin => builder.interface(d),
+        _ => builder,
+    };
+    // Only the proxy the user chose, never one from the environment (it would apply
+    // to every network alike).
+    let builder = builder.no_proxy().local_address(pin.then_some(link.local_ip));
+    #[cfg(not(target_os = "android"))]
+    let builder = match &link.proxy {
+        // Not the address in the message: it may hold a password.
+        Some(p) => builder.proxy(reqwest::Proxy::all(p).map_err(|_| Error::Client(format!("{}: the proxy's address isn't valid", link.name)))?),
         None => builder,
     };
-    let builder = builder.no_proxy().local_address(link.local_ip);
+    // Android's connections already go through a proxy of dm's own, which puts them on
+    // the right network; another can't be put in front of it.
+    #[cfg(target_os = "android")]
+    if link.proxy.is_some() {
+        return Err(Error::Client("proxies can't be used on Android".into()));
+    }
     // Android: through the network's own proxy (see `pinned`). Without one, a
     // connection would go out on Android's default network, which may be mobile data
     // whatever this link is called: refuse instead.

@@ -1256,6 +1256,7 @@ name = "dm-core"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "futures-util",
  "hex 0.4.3",

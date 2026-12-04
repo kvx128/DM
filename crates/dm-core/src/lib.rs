@@ -15,8 +15,8 @@ pub mod pinned;
 pub mod ratelimit;
 
 pub use engine::{
-    download, Budget, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn, RampMode, ServerSpeed,
-    Summary, DATA_CAP_REACHED,
+    download, proxy_on_this_computer, Budget, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn,
+    RampMode, ServerSpeed, Summary, DATA_CAP_REACHED,
 };
 pub use journal::{journal_path, part_path};
 pub use links::{discover, Link, LinkInfo};

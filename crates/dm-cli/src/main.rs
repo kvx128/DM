@@ -58,6 +58,11 @@ enum Cmd {
         /// At most this speed, over all networks together, in bytes per second: 500K, 2M
         #[arg(long, value_name = "SPEED", value_parser = parse_size)]
         limit: Option<u64>,
+        /// Go through a proxy on every network: http://, https://, socks5:// or socks5h://
+        /// (the proxy looks names up), with user:password@ if it needs a login. Each
+        /// network still reaches the proxy over itself.
+        #[arg(long, value_name = "URL")]
+        proxy: Option<String>,
     },
 }
 
@@ -74,6 +79,7 @@ struct GetArgs {
     mirrors: Vec<String>,
     verbose: bool,
     limit: Option<u64>,
+    proxy: Option<String>,
 }
 
 #[tokio::main]
@@ -93,6 +99,7 @@ async fn main() -> Result<()> {
             mirrors,
             verbose,
             limit,
+            proxy,
         } => {
             get(GetArgs {
                 url,
@@ -107,6 +114,7 @@ async fn main() -> Result<()> {
                 mirrors,
                 verbose,
                 limit,
+                proxy,
             })
             .await
         }
@@ -139,11 +147,19 @@ async fn get(a: GetArgs) -> Result<()> {
         mirrors,
         verbose,
         limit,
+        proxy,
     } = a;
     for m in &mirrors {
         file_name_from_url(m).with_context(|| format!("bad mirror {m:?}"))?;
     }
-    let links = pick_links(&wanted)?;
+    let mut links = pick_links(&wanted)?;
+    if let Some(p) = &proxy {
+        let scheme = p.split_once("://").map(|(s, _)| s.to_ascii_lowercase()).unwrap_or_default();
+        if !["http", "https", "socks5", "socks5h"].contains(&scheme.as_str()) {
+            bail!("--proxy must start with http://, https://, socks5:// or socks5h://");
+        }
+        links = links.into_iter().map(|l| l.via_proxy(p.clone())).collect();
+    }
     let wanted_out = match output {
         Some(p) => p,
         None => PathBuf::from(file_name_from_url(&url)?),
