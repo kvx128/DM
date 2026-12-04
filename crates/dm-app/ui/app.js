@@ -593,6 +593,99 @@ async function moveSel(to) {
   refresh();
 }
 
+// Many links at once
+
+const MAX_BATCH = 2000;
+const BATCH_RANGE = /\[(\d+)-(\d+)\]|\[([a-z])-([a-z])\]|\[([A-Z])-([A-Z])\]/;
+
+/** One link per number or letter of the first range, then the next range, and so on. */
+function expandRanges(u, out = []) {
+  const m = u.match(BATCH_RANGE);
+  if (!m) { out.push(u); return out; }
+  const items = [];
+  if (m[1] !== undefined) {
+    const a = Number(m[1]), b = Number(m[2]);
+    const width = m[1].length === m[2].length && /^0\d/.test(m[1]) ? m[1].length : 0;
+    const step = a <= b ? 1 : -1;
+    for (let i = a; step > 0 ? i <= b : i >= b; i += step) {
+      items.push(String(i).padStart(width, "0"));
+      if (items.length > MAX_BATCH) break;
+    }
+  } else {
+    const [x, y] = m[3] !== undefined ? [m[3], m[4]] : [m[5], m[6]];
+    for (let c = x.charCodeAt(0); c <= y.charCodeAt(0); c++) items.push(String.fromCharCode(c));
+  }
+  for (const it of items) {
+    if (out.length > MAX_BATCH) break;
+    expandRanges(u.slice(0, m.index) + it + u.slice(m.index + m[0].length), out);
+  }
+  return out;
+}
+
+/** The http(s) links in a text, ranges expanded, each once. */
+function linksIn(text) {
+  const found = (text.match(/https?:\/\/[^\s"'<>]+/gi) || []).flatMap((u) => expandRanges(u));
+  return [...new Set(found)];
+}
+
+function openBatch(text) {
+  $("b-error").hidden = true;
+  $("b-links").value = text || "";
+  $("b-folder").value = view.folder || "";
+  $("b-paused").checked = false;
+  batchCount();
+  $("dlg-batch").showModal();
+  $("b-links").focus();
+}
+
+function batchCount() {
+  const links = linksIn($("b-links").value);
+  const dup = new Set(view.jobs.filter((j) => j.kind === "http").map((j) => j.url));
+  const known = links.filter((u) => dup.has(u)).length;
+  setText($("b-count"), !links.length ? "No links yet."
+    : links.length > MAX_BATCH ? `Over ${MAX_BATCH} links: split them up.`
+    : `${links.length} link${links.length === 1 ? "" : "s"}: ${links[0]}${links.length > 1 ? ` … ${links[links.length - 1]}` : ""}${known ? ` (${known} already in the list)` : ""}`);
+  $("b-start").disabled = !links.length || links.length > MAX_BATCH;
+}
+$("b-links").addEventListener("input", batchCount);
+$("a-many").addEventListener("click", () => { const t = $("a-url").value.trim(); add.dlg.close(); openBatch(t); });
+// Several links pasted into the add dialog's one-link field: the many-links dialog.
+$("a-url").addEventListener("paste", (e) => {
+  const text = e.clipboardData?.getData("text") || "";
+  if (linksIn(text).length > 1) { e.preventDefault(); add.dlg.close(); openBatch(text); }
+});
+
+$("batch-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const links = linksIn($("b-links").value);
+  if (!links.length || links.length > MAX_BATCH) return;
+  const known = new Set(view.jobs.filter((j) => j.kind === "http").map((j) => j.url));
+  const todo = $("b-skip").checked ? links.filter((u) => !known.has(u)) : links;
+  const typed = $("b-folder").value.trim();
+  const folder = typed && typed !== (view.folder || "") ? typed : null;
+  $("b-start").disabled = true;
+  let added = 0;
+  const failed = [];
+  for (const url of todo) {
+    try {
+      await call("add", { download: { url, mirrors: [], sha256: null, folder, paused: $("b-paused").checked } });
+      added++;
+    } catch (err) {
+      failed.push(`${url}: ${err}`);
+    }
+  }
+  $("b-start").disabled = false;
+  refresh();
+  const skipped = links.length - todo.length;
+  if (failed.length) {
+    const more = failed.length > 5 ? `; and ${failed.length - 5} more` : "";
+    showErr("b-error", `Added ${added}. Not added: ${failed.slice(0, 5).join("; ")}${more}`);
+    return;
+  }
+  $("dlg-batch").close();
+  toast(`Added ${added} download${added === 1 ? "" : "s"}${skipped ? `, skipped ${skipped} already in the list` : ""}`);
+});
+
 // A new address for a download (an expired link)
 
 let urlId = null;
@@ -733,6 +826,7 @@ function renderToolbar() {
 document.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]")) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); openBatch(""); return; }
   if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); openAdd(""); return; }
   if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); openTorrent(); return; }
   if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("search").focus(); return; }
@@ -767,7 +861,8 @@ document.addEventListener("paste", (e) => {
   if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
   const text = (e.clipboardData?.getData("text") || "").trim();
   if (/^magnet:\?/i.test(text)) { e.preventDefault(); openTorrent(text); }
-  else if (/^https?:\/\/\S+$/i.test(text)) { e.preventDefault(); openAdd(text); }
+  else if (/^https?:\/\/\S+$/i.test(text) && !BATCH_RANGE.test(text)) { e.preventDefault(); openAdd(text); }
+  else if (linksIn(text).length) { e.preventDefault(); openBatch(text); }
 });
 
 // Clicking empty table space clears the selection.

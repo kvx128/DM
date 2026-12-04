@@ -141,7 +141,7 @@
       </header>
       <div class="dlg-body">
         <label class="field">
-          <span>Link</span>
+          <span>Link <button type="button" class="link small" id="a-many" title="A list of links, or numbered ones (Ctrl+Shift+N)">Add many links…</button></span>
           <input id="a-url" type="url" placeholder="https://example.com/file.iso" autocomplete="off" spellcheck="false" required>
         </label>
         <div class="file-line">
@@ -330,6 +330,40 @@
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-batch" class="dialog wide">
+    <form method="dialog" id="batch-form">
+      <header class="dlg-head">
+        <h2>Add many links</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <label class="field">
+          <span>Links, one per line (or any text with links in it)</span>
+          <textarea id="b-links" rows="9" spellcheck="false" placeholder="https://example.com/photos/img[001-120].jpg&#10;https://example.com/part[a-f].zip&#10;https://example.com/other-file.iso"></textarea>
+          <span class="muted small">A number range in brackets, <code>[001-120]</code>, makes one link per number (keeping the zeros); a letter range, <code>[a-f]</code>, one per letter.</span>
+        </label>
+        <p class="small" id="b-count"></p>
+        <div class="grid2">
+          <label class="field">
+            <span>Save to</span>
+            <input id="b-folder" type="text" spellcheck="false">
+          </label>
+          <div class="field">
+            <span>&nbsp;</span>
+            <label class="check"><input type="checkbox" id="b-skip" checked> Skip links already in the list</label>
+            <label class="check"><input type="checkbox" id="b-paused"> Add paused</label>
+          </div>
+        </div>
+        <p class="error" id="b-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary" id="b-start">Add</button>
       </footer>
     </form>
   </dialog>

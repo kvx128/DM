@@ -910,7 +910,7 @@ Downloads (links):
 - [x] A download folder chosen in Settings, and optionally a folder per category inside it (Video, Music, Documents, Compressed, Programs, Disk images, Pictures), as IDM does. A folder typed in the add dialog still wins.
 - [x] System notifications when a download finishes or fails for good (not while it waits to be tried again); a switch in Settings.
 - [ ] Clipboard watching: a copied link to a file offers to add it.
-- [ ] Add many links at once: a pasted list, and numbered patterns (`file[001-120].jpg`).
+- [x] Add many links at once (Ctrl+Shift+N, or paste several): a list or any text with links, and number and letter ranges (`file[001-120].jpg`, `part[a-f].zip`); links already in the list are skipped.
 - [x] Queue order: a "#" column, and move to the top, up, down and to the bottom (right-click, or Ctrl+Home, Ctrl+↑, Ctrl+↓, Ctrl+End); the first waiting download starts first.
 - [x] Duplicate check: adding a link already in the list says so; a second click adds a copy.
 - [x] Change a download's address (an expired link): right-click → Change address. What was downloaded is kept when the server says the file is the same (If-Range with the old version tag), else it starts over.
