@@ -897,7 +897,63 @@ Not built: iOS apps build only on a Mac with Xcode. `docs/platforms/ios.md` cove
 - Published as v0.1.0 (2026-12-04), with Windows, Linux and macOS files under names without a version, so the README links to `releases/latest/download/<name>`.
 - Found by the first macOS CI run: when a run was stopped (paused, a network turned off, a server added), the data that came in after its last progress report was never counted, so the per-network and per-server totals came out short (by 32 KiB in that test), and so did the networks' data used. The engine now sends one last report when a download ends or is dropped, and the app adds a stopped run's late report to its totals and saves them. Caps weren't affected: the engine charges them as data arrives.
 
-## 25. Next step
+## 25. Matching IDM and the torrent clients (2026-12-04)
+
+What dm still lacks next to IDM, Free Download Manager and JDownloader for links, and qBittorrent, Transmission and Deluge for torrents. Tier 1 is what nearly all of them have and users expect; it is built first, in this order. Each item is ticked here when it ships.
+
+### Tier 1: common features
+
+Downloads (links):
+
+- [ ] Automatic retry of failed downloads: a few tries with a growing wait; network errors only, not "file not found".
+- [ ] Speed limit for all downloads (links and torrents together), from the toolbar, and per download.
+- [ ] A default download folder chosen in settings, and a folder per category (videos, music, documents, compressed, programs, disk images, pictures), as IDM does.
+- [ ] System notifications when a download finishes or fails.
+- [ ] Clipboard watching: a copied link to a file offers to add it.
+- [ ] Add many links at once: a pasted list, and numbered patterns (`file[001-120].jpg`).
+- [ ] Queue order: move up, down, to the top and to the bottom; the order decides what starts next.
+- [ ] Duplicate check: adding a link already in the list says so and offers to resume, keep both or replace.
+- [ ] Change a download's address (an expired link), keeping what was downloaded when the server's file is the same.
+- [ ] Start with the system, in the tray.
+- [ ] When the queue is done: shut down or sleep (quitting dm is already there).
+- [ ] Proxy (HTTP and SOCKS5), per network or for all.
+- [ ] Server logins (HTTP basic authentication) for a site, kept like the browser's cookies.
+
+Torrents:
+
+- [ ] A fixed listening port, opened on the router with UPnP / NAT-PMP.
+- [ ] Fast resume: no full re-check of the files after a restart; DHT state kept between runs.
+- [ ] Change which files download after adding, file priorities, and sequential download (watch while it downloads).
+- [ ] Seeding rules: change the ratio after adding, a seeding-time limit, and a default for new torrents.
+- [ ] Force re-check and force re-announce.
+- [ ] Details: the peers, trackers (add and remove) and pieces of a torrent.
+- [ ] Move a finished or running download to another folder.
+- [ ] A watch folder: .torrent files saved there are added.
+- [ ] Per-torrent speed limits.
+- [ ] IPv6 peers and local peer discovery.
+
+### Tier 2: less common, or large
+
+- [ ] RSS feeds with filters that add matching torrents.
+- [ ] Torrent search (search plugins).
+- [ ] Creating a torrent from files.
+- [ ] Remote control: a web interface and an API.
+- [ ] IP block lists; protocol-encryption settings; super-seeding.
+- [ ] A second set of speed limits ("slow mode"), switched by the scheduler.
+- [ ] Labels and tags on downloads and torrents.
+- [ ] Video and audio from web pages: the extension finds media and HLS/DASH streams; dm downloads the segments and joins them.
+- [ ] FTP and SFTP downloads, with ranges.
+- [ ] Site grabber: download the files a page links to, by type.
+- [ ] Unpack archives when they finish; a virus scan of finished files with the system's scanner.
+- [ ] Import and export of the download list; a history of removed downloads.
+- [ ] Translations of the interface.
+- [ ] File-hosting sites with waits and captchas (JDownloader's plugins): probably never, as each site needs its own code.
+
+dm's own additions stay ahead of all of them: every network at once, mirrors, per-network caps and mobile data kept for what needs it.
+
+## 26. Next step
+
+0. Tier 1 of section 25, in its order.
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
 2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Two similar mirrors on the phone didn't add up, because the per-network connection budget is the limit (section 12). Next:
