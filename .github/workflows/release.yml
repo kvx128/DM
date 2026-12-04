@@ -1,0 +1,166 @@
+# Builds dm's installers and portable copies and puts them in a draft GitHub release.
+# Run it from the Actions tab (Release → Run workflow). Nothing is public until
+# someone publishes the draft; publishing creates the tag v<version>.
+#
+# The version comes from crates/dm-app/tauri.conf.json. Running again for the same
+# version replaces the files in its draft; a published version must be raised first.
+#
+# macOS runners cost 10 times as many of the free minutes as Linux while the
+# repository is private, so macOS is built only when the repository is public, or
+# when asked for with the "macos" box.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Build for macOS too, while the repository is private (uses 10x minutes)
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TAURI_CLI: "@tauri-apps/cli@2.13.0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ubuntu 22.04: an older glibc, so the .deb and AppImage run on more distributions.
+        os: ${{ fromJSON(format('["windows-latest","ubuntu-22.04"{0}]', (inputs.macos || !github.event.repository.private) && ',"macos-latest"' || '')) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages for Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential libwebkit2gtk-4.1-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf file
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Version
+        run: echo "VERSION=$(python3 -c "import json;print(json.load(open('crates/dm-app/tauri.conf.json'))['version'])" 2>/dev/null || python -c "import json;print(json.load(open('crates/dm-app/tauri.conf.json'))['version'])")" >> "$GITHUB_ENV"
+
+      # Tauri looks for signtool even when nothing is signed, and not where recent
+      # Windows SDKs put it (docs/signing.md).
+      - name: Find signtool
+        if: runner.os == 'Windows'
+        run: |
+          st=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/signtool.exe | sort -V | tail -1)
+          echo "TAURI_WINDOWS_SIGNTOOL_PATH=$(cygpath -w "$st")" >> "$GITHUB_ENV"
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        working-directory: crates/dm-app
+        env:
+          # Signed only if a certificate is set up as a secret (docs/signing.md).
+          DM_SIGN_PFX_BASE64: ${{ secrets.DM_SIGN_PFX_BASE64 }}
+          DM_SIGN_PFX_PASSWORD: ${{ secrets.DM_SIGN_PFX_PASSWORD }}
+        run: npx --yes "$TAURI_CLI" build --config installer/bundle.json
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        working-directory: crates/dm-app
+        run: npx --yes "$TAURI_CLI" build --config installer/bundle-linux.json
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        working-directory: crates/dm-app
+        run: npx --yes "$TAURI_CLI" build --config installer/bundle-macos.json
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p out portable
+          cp target/release/bundle/nsis/*-setup.exe "out/dm-$VERSION-windows-x64-setup.exe"
+          cp target/release/dm-app.exe target/release/dm-host.exe crates/dm-app/installer/portable.txt portable/
+          (cd portable && 7z a -tzip "../out/dm-$VERSION-windows-x64-portable.zip" .)
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-extension.ps1
+          cp dist/dm-extension-*.zip dist/dm-extension-*.xpi out/
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p out "portable/dm-$VERSION"
+          cp target/release/bundle/deb/*.deb "out/dm-$VERSION-linux-amd64.deb"
+          cp target/release/bundle/appimage/*.AppImage "out/dm-$VERSION-linux-x86_64.AppImage"
+          p="portable/dm-$VERSION"
+          cp target/release/dm-app target/release/dm-host crates/dm-app/installer/portable.txt \
+            scripts/install-native-host.sh crates/dm-app/installer/app.dm.host.json \
+            crates/dm-app/installer/app.dm.host.firefox.json "$p/"
+          tar -C portable -czf "out/dm-$VERSION-linux-x86_64-portable.tar.gz" "dm-$VERSION"
+          echo "What the .deb installs:"
+          dpkg-deb -c out/*.deb
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p out
+          cp target/release/bundle/dmg/*.dmg "out/dm-$VERSION-macos-arm64.dmg"
+          ditto -c -k --keepParent target/release/bundle/macos/dm.app "out/dm-$VERSION-macos-arm64-app.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dm-${{ matrix.os }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd out
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c "import json;print(json.load(open('crates/dm-app/tauri.conf.json'))['version'])")
+          tag="v$version"
+          sed -e "s/{version}/$version/g" -e "s/{commit}/${GITHUB_SHA::7}/g" .github/release-notes.md > notes.md
+          if draft=$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::$tag is already published. Raise the version in crates/dm-app/tauri.conf.json first."
+              exit 1
+            fi
+            gh release upload "$tag" out/* --clobber
+            gh release edit "$tag" --notes-file notes.md --target "$GITHUB_SHA"
+          else
+            gh release create "$tag" out/* --draft --title "dm $version" --notes-file notes.md --target "$GITHUB_SHA"
+          fi

@@ -443,6 +443,14 @@ fn opener() -> &'static str {
     }
 }
 
+/// A portable copy has `portable.txt` next to the program: dm then keeps its queue,
+/// settings and torrent state in `data` beside it, not in the user's app-data folder.
+#[cfg(desktop)]
+fn portable_data() -> Option<std::path::PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    dir.join("portable.txt").is_file().then(|| dir.join("data"))
+}
+
 /// Whether dm can create files in `dir`.
 #[cfg(mobile)]
 fn writable(dir: &std::path::Path) -> bool {
@@ -503,7 +511,24 @@ pub fn run() {
                 let _ = std::fs::create_dir_all(&own);
                 app.path().download_dir().ok().filter(|d| writable(d)).unwrap_or(own)
             };
-            let store = app.path().app_local_data_dir().ok().map(|d| d.join("queue.json"));
+            // A portable copy keeps everything next to itself; an installed one in the
+            // user's app-data folder.
+            #[cfg(desktop)]
+            let portable = portable_data();
+            #[cfg(mobile)]
+            let portable: Option<std::path::PathBuf> = None;
+            let data = portable.clone().or_else(|| app.path().app_local_data_dir().ok());
+            let store = data.map(|d| d.join("queue.json"));
+            // The window is made here rather than from tauri.conf.json, so a portable copy
+            // can keep the web view's own files (cache, local storage) next to it too.
+            let window = app.config().app.windows.first().cloned().ok_or("no window in tauri.conf.json")?;
+            #[cfg_attr(mobile, allow(unused_mut))]
+            let mut window = tauri::WebviewWindowBuilder::from_config(app.handle(), &window)?;
+            #[cfg(desktop)]
+            if let Some(d) = &portable {
+                window = window.data_directory(d.join("webview"));
+            }
+            window.build()?;
             #[cfg(not(target_os = "android"))]
             let discover: crate::manager::Discover = Arc::new(dm_core::discover);
             #[cfg(target_os = "android")]

@@ -1,0 +1,19 @@
+{
+  "mainBinaryName": "dm-app",
+  "build": {
+    "beforeBuildCommand": "sh dm-app/installer/sidecar.sh"
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage"],
+    "publisher": "dm",
+    "category": "Network",
+    "shortDescription": "Download manager that uses every network at once",
+    "externalBin": ["binaries/dm-host"],
+    "resources": {
+      "../../scripts/install-native-host.sh": "install-native-host.sh",
+      "installer/app.dm.host.json": "app.dm.host.json",
+      "installer/app.dm.host.firefox.json": "app.dm.host.firefox.json"
+    }
+  }
+}

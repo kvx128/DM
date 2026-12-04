@@ -52,6 +52,6 @@ The app and `dm-host` talk over a socket only you can use: `$XDG_RUNTIME_DIR/dm-
 
 ## Not there yet
 
-- Installers: no `.deb`, `.AppImage` or `.dmg` yet. The Tauri bundler can make them (`bundle.targets`) once there is a signing identity for macOS (an Apple Developer account).
+- Installers: the release workflow builds a `.deb`, an AppImage and a portable tarball for Linux, and a `.dmg` for macOS (docs/releases.md). The macOS build is signed ad hoc, not with an Apple Developer ID, so Gatekeeper asks before the first run.
 - .torrent files and magnet links aren't registered with the system, so opening one doesn't start dm.
 - Cookies a browser hands over for a download aren't kept across restarts. Windows seals them with DPAPI; the Linux and macOS equivalents (Secret Service, Keychain) aren't wired up, so they last until dm closes.

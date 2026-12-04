@@ -1,0 +1,13 @@
+This is a portable copy of dm.
+
+While this file sits next to dm-app, dm keeps its download list, settings and
+torrent state in the "data" folder here, not in your user profile. Move the whole
+folder to take dm with you. Delete this file and dm uses your profile's folder
+instead.
+
+What a portable copy doesn't do (the installer does):
+- the browser extension can't hand downloads to it;
+- .torrent files and magnet links don't open in it.
+
+Only one dm runs at a time: if an installed dm is already running, starting this
+copy brings that one to the front instead.

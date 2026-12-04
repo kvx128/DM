@@ -876,7 +876,20 @@ Not built: iOS apps build only on a Mac with Xcode. `docs/ios.md` covers:
 - what iOS doesn't allow: long background downloads, native messaging, and likely torrents in the App Store;
 - the steps on a Mac.
 
-## 24. Next step
+## 24. Release builds (2026-12-04)
+
+- `.github/workflows/release.yml`, run by hand, builds:
+  - Windows: installer and portable zip;
+  - Linux: `.deb`, AppImage and portable tarball;
+  - macOS: `.dmg` and the app zipped, only when the repository is public or asked for.
+- It puts the files in a draft GitHub release with `SHA256SUMS`. See docs/releases.md.
+- Portable mode: `portable.txt` next to dm-app makes dm keep its data, and the web view's, in `data` beside it.
+  - The main window is now made in code instead of from tauri.conf.json, so it can be given that folder.
+  - Checked on Windows from a fresh folder: the download list landed in `data`, and nothing under `%LOCALAPPDATA%pp.dm.desktop` changed. A normal copy still opens with its existing list.
+- `install-native-host.sh` now works from a package too: it finds the templates next to itself, and writes copies next to dm-host only where it can (not in `/usr/bin`, not inside a macOS app).
+- Found on CI: removing an unfinished download could leave its journal behind. The progress reporter, stopped but not waited for, could finish a save after dm deleted the file. Saves now take a lock, and the last one closes the journal.
+
+## 25. Next step
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
 2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Two similar mirrors on the phone didn't add up, because the per-network connection budget is the limit (section 12). Next:
@@ -887,4 +900,4 @@ Not built: iOS apps build only on a Mac with Xcode. `docs/ios.md` covers:
 5. Desktop app (sections 13–14, 16–20): a real code-signing certificate, and submitting the extension to the Chrome, Edge and Firefox stores (both need the publisher's accounts). Caps could also learn from the adapter's own counter instead of a fixed 94%.
 6. BitTorrent (sections 15, 19): peers spread over several networks, with uploads kept off mobile ones; a per-torrent network choice.
 7. Android (section 22): run it on a phone; then a foreground service for downloads in the background, share-to-dm for links, and torrents once their sockets can be pinned.
-8. Linux and macOS (section 21): installers, and a run on real machines with two networks.
+8. Linux and macOS (section 21): a run on real machines with two networks, and the packages from the release workflow tried on them.
