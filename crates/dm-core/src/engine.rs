@@ -762,6 +762,10 @@ struct Shared {
     /// Per worker: the request it is waiting on response headers for (sent at, first
     /// and last chunk). A request silent for too long has its chunks taken over.
     asked: Mutex<Vec<Option<(Instant, usize, usize)>>>,
+    /// Held while the journal is saved; true once the last save is done. The reporter
+    /// can still be running when a download is dropped, and a save of its that lands
+    /// after the caller deletes the journal would bring it back.
+    journal_closed: Mutex<bool>,
 }
 
 /// Runs of consecutive chunks reserved by one worker other than `me`: (first, last, wid).
@@ -784,6 +788,23 @@ fn foreign_runs(slots: &[Slot], me: usize) -> Vec<(usize, usize, usize)> {
 }
 
 impl Shared {
+    /// Save the journal, unless the last save has been made.
+    fn save_journal(&self, path: &Path) {
+        let closed = self.journal_closed.lock().unwrap_or_else(|e| e.into_inner());
+        if !*closed {
+            let _ = self.journal().save(path);
+        }
+    }
+
+    /// The last save: none after it, so the caller may delete the journal.
+    fn close_journal(&self, path: &Path) {
+        let mut closed = self.journal_closed.lock().unwrap_or_else(|e| e.into_inner());
+        if !*closed {
+            let _ = self.journal().save(path);
+            *closed = true;
+        }
+    }
+
     fn total(&self) -> u64 {
         self.total.unwrap_or(0)
     }
@@ -1732,7 +1753,7 @@ struct SaveJournal(Arc<Shared>, PathBuf);
 
 impl Drop for SaveJournal {
     fn drop(&mut self) {
-        let _ = self.0.journal().save(&self.1);
+        self.0.close_journal(&self.1);
     }
 }
 
@@ -1870,7 +1891,7 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> Reporter {
             if let Some(p) = &journal
                 && sh.dirty.swap(false, Relaxed)
             {
-                let _ = sh.journal().save(p);
+                sh.save_journal(p);
             }
         }
     })))
@@ -2275,6 +2296,7 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
         done_bytes: AtomicU64::new(resumed_bytes),
         dirty: AtomicBool::new(true),
         stop: AtomicBool::new(false),
+        journal_closed: Mutex::new(false),
         fatal: Mutex::new(None),
         opts: opts.clone(),
         conns,
@@ -2291,7 +2313,7 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
         ),
     });
     if journaled {
-        let _ = sh.journal().save(&jpath);
+        sh.save_journal(&jpath);
     }
     // Declared before the reporter and the workers, so it drops after them: the last
     // save sees every chunk they finished.
@@ -2379,6 +2401,7 @@ async fn single_stream(
         done_bytes: AtomicU64::new(0),
         dirty: AtomicBool::new(false),
         stop: AtomicBool::new(false),
+        journal_closed: Mutex::new(false),
         fatal: Mutex::new(None),
         opts: opts.clone(),
         conns: 1,
