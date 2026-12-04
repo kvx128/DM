@@ -2315,17 +2315,23 @@ impl Manager {
         opts: AddTorrentOptions,
     ) -> Result<(), String> {
         let session = me.upgrade().ok_or("closing")?.swarm_for(&net).await?;
-        let handle = match session.add_torrent(add, Some(opts)).await.map_err(|e| format!("{e:#}"))? {
-            AddTorrentResponse::Added(_, h) => h,
+        // What this run fetches and uploads counts from 0, except for a torrent still
+        // live from before, whose counters go on from where they are now. (Taken at the
+        // first reading instead, data that came before it would never be counted.)
+        let (handle, meter) = match session.add_torrent(add, Some(opts)).await.map_err(|e| format!("{e:#}"))? {
+            AddTorrentResponse::Added(_, h) => (h, Meter::default()),
             AddTorrentResponse::AlreadyManaged(_, h) => {
                 if h.is_paused() {
                     session.unpause(&h).await.map_err(|e| format!("{e:#}"))?;
+                    (h, Meter::default())
+                } else {
+                    let m = Meter::from_now(&h);
+                    (h, m)
                 }
-                h
             }
             AddTorrentResponse::ListOnly(_) => return Err("librqbit only listed the torrent".into()),
         };
-        let mut meter = Meter::default();
+        let mut meter = meter;
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tick.tick().await;

@@ -288,10 +288,21 @@ pub struct Meter {
     last: Option<(Instant, u64, u64)>,
     down: f64,
     up: f64,
-    /// Fetched/uploaded counters at the start of the run (a torrent that was still live
-    /// keeps counting from where it was).
-    base: Option<(u64, u64)>,
+    /// Fetched/uploaded counters at the start of the run: 0, or where a torrent that
+    /// was still live had got to ([`Meter::from_now`]).
+    base: (u64, u64),
     peers: HashMap<String, (u64, u64)>,
+}
+
+impl Meter {
+    /// For a torrent that is live already: only what comes from now on counts.
+    pub fn from_now(h: &ManagedTorrent) -> Self {
+        let base = h.live().map(|l| {
+            let s = l.stats_snapshot();
+            (s.fetched_bytes, s.uploaded_bytes)
+        });
+        Self { base: base.unwrap_or_default(), ..Default::default() }
+    }
 }
 
 pub fn snapshot(h: &ManagedTorrent, m: &mut Meter, net: &str) -> Snapshot {
@@ -308,7 +319,7 @@ pub fn snapshot(h: &ManagedTorrent, m: &mut Meter, net: &str) -> Snapshot {
     let now = Instant::now();
     if let Some(live) = h.live() {
         let snap = live.stats_snapshot();
-        let (base_f, base_u) = *m.base.get_or_insert((snap.fetched_bytes, snap.uploaded_bytes));
+        let (base_f, base_u) = m.base;
         s.fetched = snap.fetched_bytes.saturating_sub(base_f);
         s.uploaded = snap.uploaded_bytes.saturating_sub(base_u);
         s.connected = snap.peer_stats.live as usize;

@@ -897,6 +897,8 @@ Not built: iOS apps build only on a Mac with Xcode. `docs/platforms/ios.md` cove
 - Published as v0.1.0 (2026-12-04), with Windows, Linux and macOS files under names without a version, so the README links to `releases/latest/download/<name>`.
 - Found by the first macOS CI run: when a run was stopped (paused, a network turned off, a server added), the data that came in after its last progress report was never counted, so the per-network and per-server totals came out short (by 32 KiB in that test), and so did the networks' data used. The engine now sends one last report when a download ends or is dropped, and the app adds a stopped run's late report to its totals and saves them. Caps weren't affected: the engine charges them as data arrives.
 
+- Found by CI (a test that failed now and then on macOS and Linux): a torrent's data was counted from dm's first reading of its counters, so what arrived before that (on a fast swarm, up to a second's worth) was never counted as data used, nor against a network's cap. A run now counts from 0, or, for a torrent still live from before, from where its counters were when the run began.
+
 ## 25. Matching IDM and the torrent clients (2026-12-04)
 
 What dm still lacks next to IDM, Free Download Manager and JDownloader for links, and qBittorrent, Transmission and Deluge for torrents. Tier 1 is what nearly all of them have and users expect; it is built first, in this order. Each item is ticked here when it ships.
