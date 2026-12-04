@@ -95,6 +95,19 @@ fn quit(app: &AppHandle) {
     app.exit(0);
 }
 
+/// A system notification for a finished or failed download.
+#[cfg(desktop)]
+fn notify(app: &AppHandle, n: crate::manager::Notice) {
+    use tauri_plugin_notification::NotificationExt;
+    let (title, body) = match n {
+        crate::manager::Notice::Finished { name, .. } => ("Download finished".to_string(), name),
+        crate::manager::Notice::Failed { name, error, .. } => ("Download failed".to_string(), format!("{name}: {error}")),
+    };
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        eprintln!("couldn't show a notification: {e}");
+    }
+}
+
 /// A message from the browser extension (through dm-host) or from a second launch.
 #[cfg(desktop)]
 fn on_message(app: &AppHandle, req: Request) -> Reply {
@@ -289,6 +302,11 @@ fn set_schedule(q: State<'_, Queue>, schedule: crate::schedule::Schedule) -> Res
 #[tauri::command]
 fn set_torrent_limits(q: State<'_, Queue>, limits: crate::torrents::SpeedLimits) -> Result<(), String> {
     q.set_torrent_limits(limits)
+}
+
+#[tauri::command]
+fn set_notify(q: State<'_, Queue>, on: bool) {
+    q.set_notify(on)
 }
 
 #[tauri::command]
@@ -515,6 +533,7 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             #[cfg(desktop)]
             let folder = app.path().download_dir().unwrap_or_else(|_| std::env::temp_dir());
@@ -561,6 +580,8 @@ pub fn run() {
             rt.spawn(crate::bridge::serve(pipe, server, Arc::new(move |req| on_message(&handle, req))));
 
             tray(app)?;
+            let handle = app.handle().clone();
+            q.on_notice(Arc::new(move |n| notify(&handle, n)));
             let handle = app.handle().clone();
             rt.spawn(async move {
                 let mut last = String::new();
@@ -622,6 +643,7 @@ pub fn run() {
             set_web_limit,
             set_limit,
             set_folder,
+            set_notify,
             set_max_active,
             reset_usage,
             reveal,

@@ -50,6 +50,17 @@ pub enum State {
     Failed,
 }
 
+/// Receives [`Notice`]s.
+pub type NoticeFn = Arc<dyn Fn(Notice) + Send + Sync>;
+
+/// Something worth telling the user about outside the window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    Finished { id: u64, name: String },
+    /// Failed for good (not while it waits to be tried again).
+    Failed { id: u64, name: String, error: String },
+}
+
 /// A download the user asked for.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct NewDownload {
@@ -270,6 +281,7 @@ pub struct View {
     pub system_folder: String,
     /// Web downloads go into a folder per category (Video, Music…) inside `folder`.
     pub by_category: bool,
+    pub notify: bool,
     pub bps: f64,
     /// Upload speed of all torrents, bits/s.
     pub up_bps: f64,
@@ -327,6 +339,8 @@ struct Saved {
     folder: Option<PathBuf>,
     #[serde(default)]
     by_category: bool,
+    #[serde(default)]
+    notify: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -780,6 +794,8 @@ struct Inner {
     /// The chosen download folder (None: the system's).
     folder: Option<PathBuf>,
     by_category: bool,
+    /// System notifications when downloads finish or fail.
+    notify: bool,
 }
 
 impl Inner {
@@ -838,6 +854,8 @@ pub struct Manager {
     on_quit: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// [`RETRY_WAITS`], shorter in tests.
     retry_waits: Mutex<Vec<Duration>>,
+    /// Told when a download finishes or fails, if notifications are on.
+    on_notice: Mutex<Option<NoticeFn>>,
     /// The limit all web downloads share.
     web_limiter: Arc<RateLimit>,
 }
@@ -952,6 +970,7 @@ impl Manager {
                 web_limit,
                 folder: saved.folder,
                 by_category: saved.by_category,
+                notify: saved.notify.unwrap_or(true),
             }),
             rt,
             discover,
@@ -964,6 +983,7 @@ impl Manager {
             now: Mutex::new(None),
             on_quit: Mutex::new(None),
             retry_waits: Mutex::new(RETRY_WAITS.to_vec()),
+            on_notice: Mutex::new(None),
             web_limiter: Arc::new(RateLimit::new(web_limit.unwrap_or(0).into())),
         });
         // Caps that start again each day or month, and the schedule opening or closing,
@@ -1434,6 +1454,27 @@ impl Manager {
         *self.on_quit.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
+    /// Called (on the runtime, not under the queue's lock) for each [`Notice`].
+    pub fn on_notice(&self, f: NoticeFn) {
+        *self.on_notice.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    fn notice(&self, notify: bool, n: Notice) {
+        if !notify {
+            return;
+        }
+        let f = self.on_notice.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(f) = f {
+            self.rt.spawn(async move { f(n) });
+        }
+    }
+
+    pub fn set_notify(&self, on: bool) {
+        let mut g = self.lock();
+        g.notify = on;
+        self.save(&mut g);
+    }
+
     /// The schedule opened or closed: start what waits, or send what runs back to the
     /// queue (it resumes from its journal next time).
     fn check_schedule(&self) {
@@ -1713,6 +1754,7 @@ impl Manager {
             folder: g.folder.as_ref().unwrap_or(&self.folder).display().to_string(),
             system_folder: self.folder.display().to_string(),
             by_category: g.by_category,
+            notify: g.notify,
             lookup_network,
             lookup_mobile,
             lookup_choice: g.lookup_network.clone(),
@@ -1974,6 +2016,17 @@ impl Manager {
                 }
             }
         }
+        let name = || j.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let notice = match j.state {
+            State::Done if j.run == run => Some(Notice::Finished { id, name: name() }),
+            State::Failed if j.retry.is_none() => {
+                Some(Notice::Failed { id, name: name(), error: j.error.clone().unwrap_or_default() })
+            }
+            _ => None,
+        };
+        if let Some(n) = notice {
+            self.notice(g.notify, n);
+        }
         self.pump(&mut g);
         self.save(&mut g);
         self.check_done(&mut g);
@@ -2225,6 +2278,7 @@ impl Manager {
     /// until they are known).
     fn on_torrent(&self, id: u64, run: u64, s: Snapshot, meta: impl FnOnce() -> Option<Vec<u8>>) -> Next {
         let mut g = self.lock();
+        let notify = g.notify;
         let Inner { jobs, used, caps, .. } = &mut *g;
         let Some(j) = jobs.iter_mut().find(|j| j.id == id && j.run == run) else { return Next::Gone };
         if !matches!(j.state, State::Running | State::Done) || j.t.is_none() {
@@ -2289,6 +2343,8 @@ impl Manager {
                 bps: fetched.min(size) as f64 * 8.0 / secs,
                 resumed: size.saturating_sub(fetched),
             });
+            let name = j.t.as_ref().map(|t| t.name.clone()).unwrap_or_default();
+            self.notice(notify, Notice::Finished { id, name });
         }
         let mut next = Next::Go;
         if j.state == State::Done {
@@ -2321,7 +2377,9 @@ impl Manager {
         j.nets.clear();
         j.task = None;
         j.state = State::Failed;
-        j.error = Some(e);
+        j.error = Some(e.clone());
+        let name = j.t.as_ref().map(|t| t.name.clone()).unwrap_or_default();
+        self.notice(g.notify, Notice::Failed { id, name, error: e });
         self.save(&mut g);
         self.check_done(&mut g);
     }
@@ -2407,6 +2465,7 @@ impl Manager {
             web_limit: g.web_limit,
             folder: g.folder.clone(),
             by_category: g.by_category,
+            notify: Some(g.notify),
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {

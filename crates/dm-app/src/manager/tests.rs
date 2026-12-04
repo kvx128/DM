@@ -1203,3 +1203,39 @@ async fn the_chosen_folder_and_category_folders_are_used_and_kept() {
     m.set_folder(None, false).unwrap();
     assert_eq!(m.view().folder, m.view().system_folder);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn finished_and_failed_downloads_are_announced_once() {
+    let d = dir("notices");
+    let (url, srv) = server(64 * 1024, 0).await;
+    let m = manager(&d);
+    let seen: Arc<std::sync::Mutex<Vec<Notice>>> = Default::default();
+    let s2 = seen.clone();
+    m.on_notice(Arc::new(move |n| s2.lock().unwrap().push(n)));
+    m.set_retry_waits(vec![Duration::from_millis(100)]);
+
+    let ok = add(&m, &url);
+    wait_for("the download", || job(&m, ok).state == State::Done).await;
+    // Fails, waits (no notice), fails again for good (one notice).
+    srv.fail_left.store(u64::MAX / 2, SeqCst);
+    let bad = m.add(NewDownload { url: url.clone(), file_name: Some("bad.bin".into()), ..Default::default() }).unwrap();
+    wait_for("the failure for good", || {
+        let j = job(&m, bad);
+        j.state == State::Failed && j.retry.is_none()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let got = seen.lock().unwrap().clone();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], Notice::Finished { id: ok, name: "file.bin".into() });
+    assert!(matches!(&got[1], Notice::Failed { id, name, error } if *id == bad && name == "bad.bin" && error.contains("500")));
+
+    // Turned off: nothing more.
+    m.set_notify(false);
+    srv.fail_left.store(0, SeqCst);
+    m.resume(bad);
+    wait_for("the retried download", || job(&m, bad).state == State::Done).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(!m.view().notify);
+}
