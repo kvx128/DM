@@ -21,9 +21,17 @@ struct Srv {
     /// Answer only requests with this Cookie header (403 otherwise), like a site
     /// behind a login.
     need_cookie: std::sync::Mutex<Option<String>>,
+    /// Answer the next this many requests with `fail_status` (a server in trouble).
+    fail_left: AtomicU64,
+    fail_status: AtomicU64,
 }
 
 async fn serve(AxState(s): AxState<Arc<Srv>>, headers: HeaderMap) -> Response {
+    if s.fail_left.load(SeqCst) > 0 {
+        s.fail_left.fetch_sub(1, SeqCst);
+        let code = StatusCode::from_u16(s.fail_status.load(SeqCst) as u16).unwrap();
+        return Response::builder().status(code).body(Body::empty()).unwrap();
+    }
     let need = s.need_cookie.lock().unwrap().clone();
     if need.is_some_and(|c| headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) != Some(c.as_str())) {
         return Response::builder().status(StatusCode::FORBIDDEN).body(Body::empty()).unwrap();
@@ -64,7 +72,13 @@ async fn serve(AxState(s): AxState<Arc<Srv>>, headers: HeaderMap) -> Response {
 
 async fn server(len: usize, delay_ms: u64) -> (String, Arc<Srv>) {
     let data: Bytes = (0..len).map(|i| (i * 31 % 251) as u8).collect::<Vec<u8>>().into();
-    let srv = Arc::new(Srv { data, delay_ms: AtomicU64::new(delay_ms), need_cookie: Default::default() });
+    let srv = Arc::new(Srv {
+        data,
+        delay_ms: AtomicU64::new(delay_ms),
+        need_cookie: Default::default(),
+        fail_left: AtomicU64::new(0),
+        fail_status: AtomicU64::new(500),
+    });
     let app = Router::new().route("/{name}", get(serve)).with_state(srv.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1064,4 +1078,66 @@ fn phone_tethers_are_recognised_on_every_system() {
     assert!(!looks_mobile(&info("Wi-Fi", "{GUID}", Some("Intel(R) Wi-Fi 6 AX201 160MHz"))));
     assert!(!looks_mobile(&info("wlp2s0", "wlp2s0", Some("driver iwlwifi"))));
     assert!(!looks_mobile(&info("Wi-Fi", "en0", None)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_in_trouble_is_tried_again_until_the_download_finishes() {
+    let d = dir("retry");
+    let (url, srv) = server(300 * 1024, 0).await;
+    srv.fail_left.store(2, SeqCst);
+    let m = manager(&d);
+    m.set_retry_waits(vec![Duration::from_millis(300); 3]);
+    let id = add(&m, &url);
+    wait_for("the first failure", || job(&m, id).state == State::Failed).await;
+    let j = job(&m, id);
+    let r = j.retry.expect("a retry is planned");
+    assert_eq!((r.next, r.of), (2, 4));
+    assert!(j.error.unwrap().contains("500"));
+    wait_for("the download to finish by itself", || job(&m, id).state == State::Done).await;
+    assert!(job(&m, id).retry.is_none());
+    assert_eq!(std::fs::read(d.join("file.bin")).unwrap().len(), 300 * 1024);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tries_run_out_and_a_missing_file_is_not_tried_again() {
+    let d = dir("retry-out");
+    let (url, srv) = server(64 * 1024, 0).await;
+    let m = manager(&d);
+    m.set_retry_waits(vec![Duration::from_millis(100); 2]);
+    // The server stays in trouble: the first try and both retries fail.
+    srv.fail_left.store(u64::MAX / 2, SeqCst);
+    let id = add(&m, &url);
+    wait_for("the second retry", || job(&m, id).retry.is_some_and(|r| r.next == 3)).await;
+    wait_for("the tries to run out", || {
+        let j = job(&m, id);
+        j.state == State::Failed && j.retry.is_none()
+    })
+    .await;
+    let asked = srv.fail_left.load(SeqCst);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(srv.fail_left.load(SeqCst), asked, "no fourth try");
+    // Resuming by hand starts over.
+    srv.fail_left.store(0, SeqCst);
+    m.resume(id);
+    wait_for("the download to finish once resumed", || job(&m, id).state == State::Done).await;
+
+    // 404: nothing to wait for.
+    let (url, srv) = server(64 * 1024, 0).await;
+    srv.fail_status.store(404, SeqCst);
+    srv.fail_left.store(u64::MAX / 2, SeqCst);
+    let id = m.add(NewDownload { url, file_name: Some("missing.bin".into()), ..Default::default() }).unwrap();
+    wait_for("the 404", || job(&m, id).state == State::Failed).await;
+    assert!(job(&m, id).retry.is_none());
+
+    // Pausing a download that waits for its next try cancels the try.
+    let (url, srv) = server(64 * 1024, 0).await;
+    srv.fail_left.store(u64::MAX / 2, SeqCst);
+    m.set_retry_waits(vec![Duration::from_millis(300)]);
+    let id = m.add(NewDownload { url, file_name: Some("paused.bin".into()), ..Default::default() }).unwrap();
+    wait_for("the failure", || job(&m, id).retry.is_some()).await;
+    let asked = srv.fail_left.load(SeqCst);
+    m.pause(id);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(job(&m, id).state, State::Paused);
+    assert_eq!(srv.fail_left.load(SeqCst), asked, "no try after pausing");
 }

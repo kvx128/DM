@@ -905,7 +905,7 @@ What dm still lacks next to IDM, Free Download Manager and JDownloader for links
 
 Downloads (links):
 
-- [ ] Automatic retry of failed downloads: a few tries with a growing wait; network errors only, not "file not found".
+- [x] Automatic retry of failed downloads: five more tries, 10 s to 5 min apart, counted afresh whenever a try gets some of the file; server and network errors only, not "file not found" or a wrong checksum. The window counts down to the next try; pausing cancels it.
 - [ ] Speed limit for all downloads (links and torrents together), from the toolbar, and per download.
 - [ ] A default download folder chosen in settings, and a folder per category (videos, music, documents, compressed, programs, disk images, pictures), as IDM does.
 - [ ] System notifications when a download finishes or fails.

@@ -28,6 +28,15 @@ const NETWORKS_FRESH: Duration = Duration::from_secs(2);
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 /// How often caps are checked for a new day or month.
 const TICK_EVERY: Duration = Duration::from_secs(15);
+/// A failed download is tried again after these waits, then left failed. The count
+/// starts over whenever a try gets some of the file.
+const RETRY_WAITS: [Duration; 5] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -170,8 +179,20 @@ pub struct JobView {
     pub finished: Option<Finished>,
     /// Seconds spent downloading so far, over every run.
     pub active_secs: f64,
+    /// A failed download that will be tried again by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RetryView>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub torrent: Option<TorrentView>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RetryView {
+    /// Seconds until the next try.
+    pub in_secs: f64,
+    /// The try that comes next (2 = the first retry), of `of`.
+    pub next: u32,
+    pub of: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -395,6 +416,13 @@ struct Job {
     t: Option<Tor>,
     /// Sent to `url` only (not to mirrors): the browser's, for a link caught there.
     headers: Vec<(String, String)>,
+    /// Failed tries in a row that got none of the file.
+    tries: u32,
+    /// A try is due at this time, for the run that failed (dropped by anything that
+    /// changes the download's state).
+    retry: Option<(u64, Instant)>,
+    /// Bytes it had when the current run started.
+    run_from: u64,
 }
 
 struct Tor {
@@ -506,6 +534,9 @@ impl Job {
             links: Vec::new(),
             t: None,
             headers: Vec::new(),
+            tries: 0,
+            retry: None,
+            run_from: 0,
         }
     }
 
@@ -776,6 +807,8 @@ pub struct Manager {
     now: Mutex<Option<NaiveDateTime>>,
     /// Called (on the runtime) when the queue is done and `when_done` says to quit.
     on_quit: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// [`RETRY_WAITS`], shorter in tests.
+    retry_waits: Mutex<Vec<Duration>>,
 }
 
 impl Manager {
@@ -893,6 +926,7 @@ impl Manager {
             swarm: tokio::sync::Mutex::new(None),
             now: Mutex::new(None),
             on_quit: Mutex::new(None),
+            retry_waits: Mutex::new(RETRY_WAITS.to_vec()),
         });
         // Caps that start again each day or month, and the schedule opening or closing,
         // are noticed within a few seconds, window open or not.
@@ -969,6 +1003,10 @@ impl Manager {
                 self.stop(&mut g.jobs[i], AfterStop::Nothing);
             }
             State::Queued => g.jobs[i].state = State::Paused,
+            State::Failed if g.jobs[i].retry.is_some() => {
+                g.jobs[i].state = State::Paused;
+                g.jobs[i].retry = None;
+            }
             // A finished torrent that is sharing: stop sharing.
             State::Done if g.jobs[i].task.is_some() => {
                 if let Some(t) = &mut g.jobs[i].t {
@@ -991,6 +1029,8 @@ impl Manager {
         if matches!(j.state, State::Paused | State::Failed) || reseed {
             j.state = State::Queued;
             j.error = None;
+            j.retry = None;
+            j.tries = 0;
             self.pump(&mut g);
             self.save(&mut g);
         }
@@ -1335,7 +1375,9 @@ impl Manager {
     /// After a download finished or failed: if nothing is left to do and the user asked
     /// dm to quit then, it does.
     fn check_done(&self, g: &mut Inner) {
-        if g.when_done == WhenDone::Nothing || g.jobs.iter().any(|j| matches!(j.state, State::Queued | State::Running)) {
+        if g.when_done == WhenDone::Nothing
+            || g.jobs.iter().any(|j| matches!(j.state, State::Queued | State::Running) || j.retry.is_some())
+        {
             return;
         }
         g.when_done = WhenDone::Nothing;
@@ -1475,6 +1517,7 @@ impl Manager {
 
     pub fn view(&self) -> View {
         let today = self.today();
+        let retry_count = self.retry_waits.lock().unwrap_or_else(|e| e.into_inner()).len() as u32;
         let mut g = self.lock();
         let networks = self.networks(&mut g);
         let mut live: HashMap<&str, (f64, usize)> = HashMap::new();
@@ -1557,6 +1600,11 @@ impl Manager {
                     nets: j.nets_total(),
                     finished: j.finished.clone(),
                     active_secs: j.active_secs(),
+                    retry: j.retry.map(|(_, at)| RetryView {
+                        in_secs: at.saturating_duration_since(Instant::now()).as_secs_f64(),
+                        next: j.tries + 1,
+                        of: retry_count + 1,
+                    }),
                     torrent: j.torrent_view(),
                 }
             })
@@ -1644,6 +1692,8 @@ impl Manager {
         j.links.clear();
         j.finished = None;
         j.counting = j.run;
+        j.retry = None;
+        j.run_from = j.done;
         j.run_started = Some(Instant::now());
         j.run_urls = std::iter::once(j.url.clone()).chain(j.mirrors.iter().cloned()).fold(Vec::new(), |mut v, u| {
             if !v.contains(&u) {
@@ -1787,6 +1837,7 @@ impl Manager {
                 let secs = j.active_secs.max(1e-3);
                 let fetched: u64 = j.net_bytes.values().sum();
                 j.state = State::Done;
+                j.tries = 0;
                 j.total = Some(s.bytes);
                 j.done = s.bytes;
                 j.completed = Some(now_secs());
@@ -1809,12 +1860,48 @@ impl Manager {
                 } else {
                     j.state = State::Failed;
                     j.error = Some(e.to_string());
+                    if retryable(&e) {
+                        if j.done > j.run_from {
+                            j.tries = 0;
+                        }
+                        j.tries += 1;
+                        let waits = self.retry_waits.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if let Some(&wait) = waits.get(j.tries as usize - 1) {
+                            j.retry = Some((j.run, Instant::now() + wait));
+                            let me = self.me.clone();
+                            self.rt.spawn(async move {
+                                tokio::time::sleep(wait).await;
+                                if let Some(m) = me.upgrade() {
+                                    m.retry_due(id, run);
+                                }
+                            });
+                        }
+                    }
                 }
             }
         }
         self.pump(&mut g);
         self.save(&mut g);
         self.check_done(&mut g);
+    }
+
+    /// A failed download's wait is over: try it again, unless something changed it.
+    fn retry_due(&self, id: u64, run: u64) {
+        let mut g = self.lock();
+        let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return };
+        if j.state != State::Failed || j.retry.map(|(r, _)| r) != Some(run) {
+            return;
+        }
+        j.retry = None;
+        j.state = State::Queued;
+        j.error = None;
+        self.pump(&mut g);
+        self.save(&mut g);
+    }
+
+    /// Waits between tries of a failed download (tests make them short).
+    pub fn set_retry_waits(&self, waits: Vec<Duration>) {
+        *self.retry_waits.lock().unwrap_or_else(|e| e.into_inner()) = waits;
     }
 
     /// Settings for BitTorrent sessions made from now on (tests use loopback peers).
@@ -2235,6 +2322,17 @@ impl Manager {
 }
 
 /// A phone's USB tether, or a mobile-broadband adapter: often metered.
+/// Worth trying again later: the network or the server had trouble. Not a missing or
+/// forbidden file, a wrong checksum or a problem on this computer.
+fn retryable(e: &dm_core::Error) -> bool {
+    use dm_core::Error as E;
+    match e {
+        E::Status(s) => *s == 408 || *s == 425 || *s == 429 || *s >= 500,
+        E::Unreachable(_) | E::AllLinksFailed(_) | E::Protocol(_) => true,
+        E::NoLinks | E::RemoteChanged | E::Checksum { .. } | E::Client(_) | E::Exists(_) | E::Io(_) => false,
+    }
+}
+
 fn looks_mobile(n: &LinkInfo) -> bool {
     // On a phone Android says which networks are cellular. The words below are for a
     // phone tethered to a computer, and "android" would match the phone's own Wi-Fi.

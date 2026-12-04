@@ -205,6 +205,8 @@ table.jobs { width: 100%; border-collapse: separate; border-spacing: 0; table-la
 .st-paused .dot { background: var(--warn); }
 .st-seeding .dot { background: #8a63e6; }
 .st-failed { color: var(--bad); }
+.st-retrying .dot { background: var(--warn); }
+.st-retrying { color: var(--warn); }
 .netdots { display: inline-flex; gap: 3px; }
 .netdots i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 

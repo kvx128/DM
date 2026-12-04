@@ -123,7 +123,7 @@ let visible = [];    // jobs shown, in order
 
 const stateOf = (j) => (j.kind === "torrent" && j.state === "done" && j.seeding ? "seeding" : j.state);
 // Pause also stops a finished torrent sharing; resume shares again while it is below its ratio.
-const pausable = (j) => j.state === "running" || j.state === "queued" || stateOf(j) === "seeding";
+const pausable = (j) => j.state === "running" || j.state === "queued" || stateOf(j) === "seeding" || !!j.retry;
 const resumable = (j) => j.state === "paused" || j.state === "failed" ||
   (j.kind === "torrent" && j.state === "done" && !j.seeding && j.seed_ratio > 0 && (j.ratio ?? 0) < j.seed_ratio);
 const STATE_LABEL = {
@@ -401,6 +401,11 @@ function updateBar(bar, j) {
 
 function statusText(j) {
   const s = stateOf(j);
+  if (j.state === "failed" && j.retry) {
+    const secs = Math.max(1, Math.ceil(j.retry.in_secs));
+    const wait = secs >= 60 ? `${Math.ceil(secs / 60)} min` : `${secs} s`;
+    return `Trying again in ${wait} (try ${j.retry.next} of ${j.retry.of})${j.error ? `: ${j.error}` : ""}`;
+  }
   if (j.state === "failed") return j.error ? `Failed: ${j.error}` : "Failed";
   if (j.state === "queued" && j.error) return j.error;
   if (j.state === "running" && j.kind === "torrent" && j.checking) return "Checking files already on disk…";
@@ -438,7 +443,7 @@ function updateRow(tr, j) {
   setText(tr.querySelector(".c-size"), j.total ? fmtBytes(j.total) : "–");
   updateBar(tr.querySelector(".bar"), j);
   const st = tr.querySelector(".status");
-  st.className = `status st-${s}`;
+  st.className = `status st-${j.retry ? "retrying" : s}`;
   const text = statusText(j);
   setText(st.querySelector(".st"), text);
   tr.querySelector(".c-status").title = text;
@@ -1571,6 +1576,9 @@ function previewBackend() {
       { id: 5, kind: "http", name: "dataset.tar.zst", category: "Compressed", url: "https://data.example.edu/dataset.tar.zst", mirrors: [], sha256: null,
         out: "C:\\Users\\you\\Downloads\\dataset.tar.zst", state: "failed", error: "server replied HTTP 404", total: null, done: 0, bps: 0, eta: null, added: now - 9000, completed: null,
         active_secs: 1, finished: null, nets: [], sources: [] },
+      { id: 6, kind: "http", name: "podcast-episode-212.mp3", category: "Music", url: "https://media.example.org/podcast-episode-212.mp3", mirrors: [], sha256: null,
+        out: "C:\\Users\\you\\Downloads\\podcast-episode-212.mp3", state: "failed", error: "server replied HTTP 502", total: 58 * MiB, done: 21 * MiB, bps: 0, eta: null, added: now - 700, completed: null,
+        active_secs: 6, finished: null, nets: [], sources: [], retry: { in_secs: 24, next: 2, of: 6 } },
     ],
   };
   const nets = () => [
