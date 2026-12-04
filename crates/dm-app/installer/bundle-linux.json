@@ -7,7 +7,7 @@
     "active": true,
     "targets": ["deb", "appimage"],
     "publisher": "dm",
-    "category": "Network",
+    "category": "Utility",
     "shortDescription": "Download manager that uses every network at once",
     "externalBin": ["binaries/dm-host"],
     "resources": {

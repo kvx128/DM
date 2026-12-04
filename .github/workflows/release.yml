@@ -59,7 +59,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Version
         run: echo "VERSION=$(python3 -c "import json;print(json.load(open('crates/dm-app/tauri.conf.json'))['version'])" 2>/dev/null || python -c "import json;print(json.load(open('crates/dm-app/tauri.conf.json'))['version'])")" >> "$GITHUB_ENV"
