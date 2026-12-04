@@ -885,7 +885,7 @@ Not built: iOS apps build only on a Mac with Xcode. `docs/ios.md` covers:
 - It puts the files in a draft GitHub release with `SHA256SUMS`. See docs/releases.md.
 - Portable mode: `portable.txt` next to dm-app makes dm keep its data, and the web view's, in `data` beside it.
   - The main window is now made in code instead of from tauri.conf.json, so it can be given that folder.
-  - Checked on Windows from a fresh folder: the download list landed in `data`, and nothing under `%LOCALAPPDATA%pp.dm.desktop` changed. A normal copy still opens with its existing list.
+  - Checked on Windows from a fresh folder: the download list landed in `data`, and nothing under `%LOCALAPPDATA%\app.dm.desktop` changed. A normal copy still opens with its existing list.
 - `install-native-host.sh` now works from a package too: it finds the templates next to itself, and writes copies next to dm-host only where it can (not in `/usr/bin`, not inside a macOS app).
 - Found on CI: removing an unfinished download could leave its journal behind. The progress reporter, stopped but not waited for, could finish a save after dm deleted the file. Saves now take a lock, and the last one closes the journal.
 
