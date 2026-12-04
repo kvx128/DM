@@ -53,6 +53,8 @@ enum Intent {
     Torrent { bytes: Vec<u8>, name: Option<String> },
     TorrentPath { path: String },
     Magnet { uri: String },
+    /// A link to a file copied in another program.
+    Copied { url: String },
 }
 
 #[derive(Default)]
@@ -183,6 +185,28 @@ fn set_browser_ask(q: State<'_, Queue>, on: bool) {
 #[tauri::command]
 fn set_close_to_tray(q: State<'_, Queue>, on: bool) {
     q.set_close_to_tray(on)
+}
+
+#[tauri::command]
+fn set_clipboard(q: State<'_, Queue>, on: bool) {
+    q.set_clipboard(on)
+}
+
+/// A link copied in another program: bring the window up with it, unless it was copied
+/// in dm's own window (the user is busy there) or is in the list already.
+#[cfg(desktop)]
+fn on_copied(app: &AppHandle, o: crate::clipboard::Offer) {
+    use crate::clipboard::Offer;
+    if app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false)) {
+        return;
+    }
+    let i = match o {
+        Offer::Link(url) if app.state::<Queue>().duplicate(&url).is_none() => Intent::Copied { url },
+        Offer::Link(_) => return,
+        Offer::Magnet(uri) => Intent::Magnet { uri },
+    };
+    push(app, i);
+    show_main(app);
 }
 
 #[tauri::command]
@@ -597,6 +621,8 @@ pub fn run() {
             tray(app)?;
             let handle = app.handle().clone();
             q.on_notice(Arc::new(move |n| notify(&handle, n)));
+            let (handle, watching) = (app.handle().clone(), q.clone());
+            crate::clipboard::watch(move || watching.clipboard(), move |o| on_copied(&handle, o));
             let handle = app.handle().clone();
             rt.spawn(async move {
                 let mut last = String::new();
@@ -678,6 +704,7 @@ pub fn run() {
             take_intents,
             set_browser_ask,
             set_close_to_tray,
+            set_clipboard,
             quit_app
         ])
         .build(tauri::generate_context!())

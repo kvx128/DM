@@ -909,7 +909,7 @@ Downloads (links):
 - [x] Speed limits: one for all web downloads together and one per download (right-click → Speed limit), next to the torrent limits; `dm get --limit`. Changes apply to running downloads at once.
 - [x] A download folder chosen in Settings, and optionally a folder per category inside it (Video, Music, Documents, Compressed, Programs, Disk images, Pictures), as IDM does. A folder typed in the add dialog still wins.
 - [x] System notifications when a download finishes or fails for good (not while it waits to be tried again); a switch in Settings.
-- [ ] Clipboard watching: a copied link to a file offers to add it.
+- [x] Clipboard watching: a link to a file (by its type) or a magnet copied in another program opens the add dialog; not what was copied before dm started, nor links already in the list, nor copies made in dm's own window. A setting, on by default.
 - [x] Add many links at once (Ctrl+Shift+N, or paste several): a list or any text with links, and number and letter ranges (`file[001-120].jpg`, `part[a-f].zip`); links already in the list are skipped.
 - [x] Queue order: a "#" column, and move to the top, up, down and to the bottom (right-click, or Ctrl+Home, Ctrl+↑, Ctrl+↓, Ctrl+End); the first waiting download starts first.
 - [x] Duplicate check: adding a link already in the list says so; a second click adds a copy.

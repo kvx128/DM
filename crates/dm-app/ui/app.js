@@ -1601,6 +1601,7 @@ async function openSettings() {
   $("s-browser-ask").checked = view.browser_ask ?? true;
   $("s-tray").checked = view.close_to_tray ?? true;
   $("s-notify").checked = view.notify ?? true;
+  $("s-clipboard").checked = view.clipboard ?? true;
   $("s-folder").value = view.folder || "";
   $("s-bycat").checked = !!view.by_category;
   $("s-wdown").value = view.web_limit ? String(Math.round(view.web_limit / 1024)) : "";
@@ -1626,6 +1627,7 @@ $("settings-form").addEventListener("submit", async (e) => {
     await call("set_browser_ask", { on: $("s-browser-ask").checked });
     await call("set_close_to_tray", { on: $("s-tray").checked });
     await call("set_notify", { on: $("s-notify").checked });
+    await call("set_clipboard", { on: $("s-clipboard").checked });
     const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
     const folder = $("s-folder").value.trim();
     await call("set_folder", { folder: folder && folder !== view.system_folder ? folder : null, byCategory: $("s-bycat").checked });
@@ -1709,6 +1711,7 @@ function nextIntent() {
     if ($("dlg-add").open || $("dlg-torrent").open) return;
     pendingIntents.shift();
     if (i.kind === "caught") openAdd(i.url, i);
+    else if (i.kind === "copied") { openAdd(i.url); setText($("a-browser"), "Copied in another program. (Turn this off in Settings.)"); $("a-browser").hidden = false; }
     else if (i.kind === "magnet") openTorrent(i.uri);
     else if (i.kind === "torrent") { openTorrent(); inspect({ bytes: i.bytes, name: i.name ?? null }); }
     else if (i.kind === "torrent_path") { openTorrent(); inspect({ path: i.path }); }
@@ -1786,8 +1789,9 @@ function previewBackend() {
     switch (cmd) {
       case "state": return { jobs: (() => { let q = 0; return s.jobs.map((j) => ({ ...j, queue: j.state === "done" ? null : ++q })); })(), networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
-        torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true };
+        torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true };
       case "set_notify": s.notify = a.on; return;
+      case "set_clipboard": s.clipboard = a.on; return;
       case "duplicate": return s.jobs.find((j) => j.kind === "http" && (j.url === a.url || (j.mirrors || []).includes(a.url))) || null;
       case "set_url": {
         if (!/^https?:\/\//.test(a.url)) throw "The address must start with http:// or https://";

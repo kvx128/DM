@@ -6,6 +6,7 @@ mod app;
 #[cfg(desktop)]
 pub mod bridge;
 pub mod caps;
+pub mod clipboard;
 pub mod manager;
 pub mod schedule;
 pub mod secret;

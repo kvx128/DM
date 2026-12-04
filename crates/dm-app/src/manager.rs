@@ -294,6 +294,8 @@ pub struct View {
     /// Web downloads go into a folder per category (Video, Music…) inside `folder`.
     pub by_category: bool,
     pub notify: bool,
+    /// A link to a file copied in another program is offered for download.
+    pub clipboard: bool,
     pub bps: f64,
     /// Upload speed of all torrents, bits/s.
     pub up_bps: f64,
@@ -353,6 +355,8 @@ struct Saved {
     by_category: bool,
     #[serde(default)]
     notify: Option<bool>,
+    #[serde(default)]
+    clipboard: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -814,6 +818,8 @@ struct Inner {
     by_category: bool,
     /// System notifications when downloads finish or fail.
     notify: bool,
+    /// Offer links to files copied elsewhere.
+    clipboard: bool,
 }
 
 impl Inner {
@@ -990,6 +996,7 @@ impl Manager {
                 folder: saved.folder,
                 by_category: saved.by_category,
                 notify: saved.notify.unwrap_or(true),
+                clipboard: saved.clipboard.unwrap_or(true),
             }),
             rt,
             discover,
@@ -1577,6 +1584,17 @@ impl Manager {
         self.save(&mut g);
     }
 
+    pub fn set_clipboard(&self, on: bool) {
+        let mut g = self.lock();
+        g.clipboard = on;
+        self.save(&mut g);
+    }
+
+    /// Whether to offer links copied in other programs.
+    pub fn clipboard(&self) -> bool {
+        self.lock().clipboard
+    }
+
     /// The schedule opened or closed: start what waits, or send what runs back to the
     /// queue (it resumes from its journal next time).
     fn check_schedule(&self) {
@@ -1862,6 +1880,7 @@ impl Manager {
             system_folder: self.folder.display().to_string(),
             by_category: g.by_category,
             notify: g.notify,
+            clipboard: g.clipboard,
             lookup_network,
             lookup_mobile,
             lookup_choice: g.lookup_network.clone(),
@@ -2575,6 +2594,7 @@ impl Manager {
             folder: g.folder.clone(),
             by_category: g.by_category,
             notify: Some(g.notify),
+            clipboard: Some(g.clipboard),
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {
