@@ -313,6 +313,9 @@ pub struct Progress {
     pub done_bytes: u64,
     pub ranged: bool,
     pub links: Vec<LinkProgress>,
+    /// For a stream ([`crate::hls`]): pieces saved, of how many. Its size in bytes
+    /// isn't known until the end.
+    pub parts: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -327,6 +330,11 @@ pub struct Summary {
     /// Whether the server supported range requests (multi-link download).
     pub ranged: bool,
     pub links: Vec<LinkProgress>,
+    /// Other files this download made: a stream's sound, kept apart when it couldn't
+    /// be joined to the video. Their bytes are in `bytes`.
+    pub also: Vec<PathBuf>,
+    /// Something the user should know about the result.
+    pub note: Option<String>,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -351,6 +359,10 @@ pub enum Error {
     ProxyLogin,
     #[error("{} already exists", .0.display())]
     Exists(PathBuf),
+    /// Something dm can't download, said why (a live or DRM-protected stream, say).
+    /// Trying again won't help.
+    #[error("{0}")]
+    Unsupported(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -1720,6 +1732,7 @@ impl Shared {
                     started: l.first_byte.lock().unwrap().is_some(),
                 })
                 .collect(),
+            parts: None,
         }
     }
 }
@@ -2543,6 +2556,8 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
         ttfb,
         ranged: true,
         links: link_summary,
+        also: Vec::new(),
+        note: None,
     })
 }
 
@@ -2636,7 +2651,7 @@ async fn single_stream(
     }
     drop(sh);
     finish(&part, out, opts).await?;
-    Ok(Summary { path: out.to_path_buf(), bytes, resumed_bytes: 0, elapsed, ttfb, ranged: false, links: link_summary })
+    Ok(Summary { path: out.to_path_buf(), bytes, resumed_bytes: 0, elapsed, ttfb, ranged: false, links: link_summary, also: Vec::new(), note: None })
 }
 
 fn final_links(sh: &Shared, elapsed: Duration) -> Vec<LinkProgress> {

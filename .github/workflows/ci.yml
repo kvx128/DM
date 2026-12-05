@@ -60,5 +60,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends python3-libtorrent
           cargo test --locked -p dm-app --lib libtorrent_peers_encrypted -- --ignored --nocapture
 
+      # Real HLS streams, made by ffmpeg and checked with ffprobe.
+      - name: HLS with ffmpeg
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          cargo test --locked -p dm-core --lib hls -- --ignored --nocapture
+
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings

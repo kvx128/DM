@@ -834,6 +834,15 @@ async fn find_mirrors(q: State<'_, Queue>, url: String, browser: Option<u64>) ->
     Ok(json!({ "network": network, "found": found }))
 }
 
+/// A video stream's qualities and length, and whether dm can download it (over the
+/// lookup network).
+#[tauri::command]
+async fn inspect_stream(q: State<'_, Queue>, url: String, browser: Option<u64>) -> Result<Value, String> {
+    let q = q.inner().clone();
+    let (network, info) = q.inspect_stream(&url, browser).await?;
+    Ok(json!({ "network": network, "info": info }))
+}
+
 /// Try servers: same file? how fast? (256 KiB each, over the lookup network).
 #[tauri::command]
 async fn test_mirrors(
@@ -1146,6 +1155,7 @@ pub fn run() {
             set_mirror_groups,
             set_lookup_network,
             find_mirrors,
+            inspect_stream,
             test_mirrors,
             torrent_info,
             add_torrent,

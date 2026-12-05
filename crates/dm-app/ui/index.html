@@ -166,19 +166,26 @@
           </div>
         </div>
         <p class="from-browser small" id="a-browser" hidden></p>
+        <div class="stream-box" id="a-stream" hidden>
+          <label class="field">
+            <span>Video stream <span class="muted small" id="a-stream-status"></span></span>
+            <select id="a-quality" hidden></select>
+          </label>
+          <p class="muted small" id="a-stream-note" hidden></p>
+        </div>
         <div class="grid2">
           <label class="field">
             <span>Save to</span>
             <input id="a-folder" type="text" spellcheck="false">
             <span class="muted small" id="a-folder-note" hidden>Left as it is, the file goes in its category's folder inside it.</span>
           </label>
-          <label class="field">
+          <label class="field" id="a-sha-field">
             <span>SHA-256 <span class="muted small" id="a-sha-from"></span></span>
             <input id="a-sha" type="text" placeholder="optional: checked when the download finishes" spellcheck="false" autocomplete="off">
           </label>
         </div>
 
-        <div class="mirrors-box">
+        <div class="mirrors-box" id="a-mirrors-box">
           <div class="mirrors-head">
             <h3>Servers</h3>
             <span class="muted small" id="a-lookup-status"></span>

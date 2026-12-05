@@ -6,6 +6,7 @@
 
 mod engine;
 mod fileio;
+pub mod hls;
 mod journal;
 pub mod links;
 pub mod mirrors;

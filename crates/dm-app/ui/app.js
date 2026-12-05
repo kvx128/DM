@@ -469,7 +469,9 @@ function progressBar(j, big) {
 
 function updateBar(bar, j) {
   const total = j.total || 0;
-  const pct = total ? Math.min(100, (j.done / total) * 100) : (j.state === "done" ? 100 : 0);
+  // A stream's size isn't known until the end: its segments count instead.
+  const parts = !total && j.parts && j.parts[1] ? j.parts : null;
+  const pct = total ? Math.min(100, (j.done / total) * 100) : parts ? (100 * parts[0]) / parts[1] : (j.state === "done" ? 100 : 0);
   // Coloured by how much each network brought in.
   const nets = (j.nets || []).filter((n) => n.bytes > 0);
   const sum = nets.reduce((a, n) => a + n.bytes, 0);
@@ -489,7 +491,7 @@ function updateBar(bar, j) {
   if (nets.length) nets.forEach((n, i) => (segs[i].style.width = `${(pct * n.bytes) / sum}%`));
   else segs[0].style.width = `${pct}%`;
   bar.classList.toggle("done", j.state === "done");
-  setText(bar.querySelector(".pct"), total ? `${pct >= 99.95 || j.state === "done" ? 100 : pct.toFixed(1)}%` : (j.state === "done" ? "100%" : ""));
+  setText(bar.querySelector(".pct"), total || parts ? `${pct >= 99.95 || j.state === "done" ? 100 : pct.toFixed(1)}%` : (j.state === "done" ? "100%" : ""));
 }
 
 function statusText(j) {
@@ -507,6 +509,8 @@ function statusText(j) {
   if (j.state === "running" && j.kind === "torrent" && j.peers) return `Downloading (${j.peers.connected} peers)`;
   if (s === "seeding" && j.ratio !== undefined) return `Seeding · ratio ${j.ratio.toFixed(2)}`;
   if (j.state === "running" && j.limit) return `Downloading · at most ${Math.round(j.limit / 1024)} KiB/s`;
+  if (j.state === "running" && j.parts) return `Downloading · segment ${j.parts[0]} of ${j.parts[1]}`;
+  if (j.state === "done" && j.note) return `Done · ${j.note}`;
   return STATE_LABEL[s] || s;
 }
 
@@ -535,7 +539,8 @@ function updateRow(tr, j) {
   setText(tr.querySelector(".cat"), j.kind === "torrent" ? "🧲" : catIcon(j.category));
   setText(tr.querySelector(".nm"), j.name);
   tr.querySelector(".nm").title = `${j.name}\n${j.url || ""}`;
-  tr.querySelector(".tag").hidden = j.kind !== "torrent";
+  tr.querySelector(".tag").hidden = j.kind !== "torrent" && j.kind !== "stream";
+  setText(tr.querySelector(".tag"), j.kind);
   const chips = tr.querySelector(".chips"), tagKey = (j.tags || []).join("\n");
   if (chips.dataset.key !== tagKey) {
     chips.dataset.key = tagKey;
@@ -1583,7 +1588,7 @@ function kvPairs(j) {
   const pairs = [
     ["Saved to", j.out, "wrap full"],
     [j.kind === "torrent" ? "Source" : "Link", j.kind === "torrent" ? (j.info_hash ? `info hash ${j.info_hash}` : "magnet") : j.url, "wrap full"],
-    ["Size", j.total ? fmtBytes(j.total) : "unknown yet"],
+    ["Size", j.total ? fmtBytes(j.total) : j.parts ? `unknown yet (segment ${j.parts[0]} of ${j.parts[1]})` : "unknown yet"],
     ["Downloaded", fmtBytes(j.done)],
     ["Status", statusText(j)],
     ["Time downloading", fmtSecs(j.active_secs)],
@@ -1595,9 +1600,11 @@ function kvPairs(j) {
     ["Ratio", `${(j.ratio ?? 0).toFixed(2)} (${shareRule(j)})`],
     ["Time shared", fmtSecs(j.seeded_secs || 0)],
     ["Network", j.network || view.torrent_network || "none (waiting)"]);
+  else if (j.kind === "stream") pairs.push(["Stream", "HLS playlist: its segments joined into one file"]);
   else pairs.push(["Servers", String(1 + (j.mirrors || []).length)]);
+  if (j.note) pairs.push(["Note", j.note, "wrap full"]);
   if ((j.sends || []).length) pairs.push(["From the browser", `sends its ${j.sends.join(", ")} to ${hostOf(j.url)}`, "wrap full"]);
-  pairs.push(["SHA-256", j.sha256 || (j.kind === "torrent" ? "checked piece by piece" : "not given"), "wrap full"]);
+  if (j.kind !== "stream") pairs.push(["SHA-256", j.sha256 || (j.kind === "torrent" ? "checked piece by piece" : "not given"), "wrap full"]);
   pairs.push(["Added", fmtWhen(j.added)]);
   return pairs;
 }
@@ -2015,9 +2022,20 @@ function caughtFor(url) {
   return add.caught && add.caught.url === url ? add.caught : null;
 }
 
+// An HLS playlist: downloaded as a video stream (see stream.rs).
+function isStreamUrl(url) {
+  try { return /\.m3u8?$/i.test(new URL(url).pathname); } catch { return false; }
+}
+
 function updateAddFile() {
   const url = $("a-url").value.trim();
-  const name = fileNameOf(url) && (caughtFor(url)?.file_name || fileNameOf(url));
+  const stream = isStreamUrl(url);
+  $("a-stream").hidden = !stream;
+  $("a-mirrors-box").hidden = stream;
+  $("a-sha-field").hidden = stream;
+  let name = fileNameOf(url) && (caughtFor(url)?.file_name || fileNameOf(url));
+  // Saved as a video (.ts or .mp4, by what the stream holds).
+  if (name && stream) name = name.replace(/\.m3u8?$/i, ".mp4");
   setText($("a-name"), name || "Paste or type a link");
   const cat = name ? categoryOf(name) : "Other";
   setText($("a-cat-icon"), name ? catIcon(cat) : "🔗");
@@ -2051,6 +2069,7 @@ async function lookup(force) {
   if (add.lookupFor === url && !force) return;
   add.lookupFor = url;
   const token = ++add.token;
+  if (isStreamUrl(url)) { inspectStream(url, token); return; }
   // Drop suggestions for a different link; keep ones the user typed.
   for (const [k, s] of add.servers) if (s.origin !== "you") add.servers.delete(k);
   add.found = null;
@@ -2191,6 +2210,9 @@ $("add-form").addEventListener("submit", async (e) => {
     browser: caughtFor(url)?.token ?? null,
     file_name: caughtFor(url)?.file_name ?? null,
   };
+  if (isStreamUrl(url)) {
+    Object.assign(download, { mirrors: [], sha256: null, stream: true, quality: streamQuality() });
+  }
   $("a-start").disabled = true;
   try {
     const id = await call("add", { download: { ...download, paused: $("a-paused").checked } });
@@ -2206,6 +2228,52 @@ $("add-form").addEventListener("submit", async (e) => {
 });
 
 function showErr(id, text) { const e = $(id); e.textContent = text; e.hidden = false; }
+
+// Read a stream's playlist: its qualities, length, and whether dm can download it.
+async function inspectStream(url, token) {
+  const status = $("a-stream-status"), q = $("a-quality"), note = $("a-stream-note");
+  add.stream = null;
+  q.hidden = true;
+  note.hidden = true;
+  status.classList.remove("error-text");
+  status.replaceChildren(el("span", "spin"), " reading the playlist…");
+  try {
+    const r = await call("inspect_stream", { url, browser: caughtFor(url)?.token ?? null });
+    if (token !== add.token) return;
+    const info = r.info;
+    add.stream = info;
+    const bits = [fmtSecs(info.duration), `${info.segments} segments`];
+    if (info.encrypted) bits.push("encrypted with a plain key (dm decrypts it)");
+    setText(status, `${bits.join(" · ")} (over ${r.network})`);
+    q.replaceChildren(...info.qualities.map((v, i) => {
+      const o = el("option", null, [v.resolution ? `${v.resolution[0]}×${v.resolution[1]}` : null, v.bandwidth ? fmtBps(v.bandwidth) : null,
+        v.separate_audio ? "sound apart" : null].filter(Boolean).join(" · ") + (i === info.best ? " (best)" : ""));
+      o.value = String(i);
+      return o;
+    }));
+    if (info.qualities.length) { q.value = String(info.best); q.hidden = false; }
+    streamNote();
+  } catch (e) {
+    if (token !== add.token) return;
+    status.classList.add("error-text");
+    setText(status, `can't download it: ${e}`);
+  }
+}
+
+function streamQuality() {
+  const q = $("a-quality");
+  if (!add.stream || q.hidden || Number(q.value) === add.stream.best) return null;
+  return Number(q.value);
+}
+
+function streamNote() {
+  const note = $("a-stream-note"), info = add.stream;
+  const v = info?.qualities[Number($("a-quality").value)];
+  note.hidden = !(v?.separate_audio && !info.ffmpeg);
+  setText(note, "This quality keeps its sound apart. ffmpeg isn't installed, so dm will save the sound as a second file beside the video.");
+}
+
+$("a-quality").addEventListener("change", streamNote);
 
 // ---------------------------------------------------------------------------
 // Torrent dialog
@@ -2970,11 +3038,18 @@ function previewBackend() {
           { url: a.url.replace(/^https?:\/\/[^/]+/, "https://mirror-one.example"), origin: "metalink", priority: 1, location: "DE" },
           { url: a.url.replace(/^https?:\/\/[^/]+/, "https://mirror-two.example"), origin: "group", priority: null, location: null }],
           sha256: "f".repeat(64), sha256_from: "Metalink", size: 70254592, notes: ["Metalink: 1 mirror(s)", "mirror list: 1 suggestion(s)"] } };
+      case "inspect_stream": await new Promise((r) => setTimeout(r, 500));
+        if (a.url.includes("live")) throw "this is a live stream (its playlist has no end yet); dm downloads only finished videos";
+        return { network: "Sample network A", info: { best: 2, duration: 754.2, segments: 189, encrypted: true, ffmpeg: false, qualities: [
+          { bandwidth: 800000, resolution: [640, 360], codecs: "avc1.4d401e,mp4a.40.2", separate_audio: false },
+          { bandwidth: 1400000, resolution: [854, 480], codecs: "avc1.4d401f,mp4a.40.2", separate_audio: false },
+          { bandwidth: 2800000, resolution: [1280, 720], codecs: "avc1.4d401f", separate_audio: true }] } };
       case "test_mirrors": await new Promise((r) => setTimeout(r, 700));
         return { network: "Sample network A", results: a.urls.map((u, i) => ({ url: u, ok: !u.includes("two"), problem: u.includes("two") ? "HTTP 404" : null,
           size: 70254592, ttfb_ms: 80 + i * 60, bps: 30e6 / (i + 1) })) };
-      case "add": { const id = Math.max(0, ...s.jobs.map((j) => j.id)) + 1; const name = fileNameOf(a.download.url) || "download";
-        s.jobs.push({ id, kind: "http", name, category: categoryOf(name), url: a.download.url, mirrors: a.download.mirrors, sha256: a.download.sha256, out: `${s.folder}\\${name}`,
+      case "add": { const id = Math.max(0, ...s.jobs.map((j) => j.id)) + 1; const stream = !!a.download.stream;
+        const name = (fileNameOf(a.download.url) || "download").replace(/\.m3u8?$/i, stream ? ".mp4" : "$&");
+        s.jobs.push({ id, kind: stream ? "stream" : "http", parts: stream ? [0, 189] : undefined, name, category: categoryOf(name), url: a.download.url, mirrors: a.download.mirrors, sha256: a.download.sha256, out: `${s.folder}\\${name}`,
           state: "queued", error: null, total: null, done: 0, bps: 0, eta: null, added: Date.now() / 1000, completed: null, active_secs: 0, finished: null, nets: [], sources: [] });
         return id; }
       case "torrent_info": throw "command torrent_info not found";

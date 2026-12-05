@@ -13,6 +13,8 @@ struct Cli {
     cmd: Cmd,
 }
 
+// Parsed once per run: its size doesn't matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Cmd {
     /// List network interfaces and whether dm can download over them
@@ -63,6 +65,10 @@ enum Cmd {
         /// network still reaches the proxy over itself.
         #[arg(long, value_name = "URL")]
         proxy: Option<String>,
+        /// For a video stream (an HLS .m3u8 playlist): which of its qualities, by place in
+        /// the master playlist from 0 (default: the highest bandwidth)
+        #[arg(long, value_name = "N")]
+        quality: Option<usize>,
     },
 }
 
@@ -80,6 +86,7 @@ struct GetArgs {
     verbose: bool,
     limit: Option<u64>,
     proxy: Option<String>,
+    quality: Option<usize>,
 }
 
 #[tokio::main]
@@ -100,6 +107,7 @@ async fn main() -> Result<()> {
             verbose,
             limit,
             proxy,
+            quality,
         } => {
             get(GetArgs {
                 url,
@@ -115,6 +123,7 @@ async fn main() -> Result<()> {
                 verbose,
                 limit,
                 proxy,
+                quality,
             })
             .await
         }
@@ -148,7 +157,12 @@ async fn get(a: GetArgs) -> Result<()> {
         verbose,
         limit,
         proxy,
+        quality,
     } = a;
+    let stream = dm_core::hls::is_playlist_url(&url) || quality.is_some();
+    if stream && (!mirrors.is_empty() || sha256.is_some()) {
+        bail!("--mirror and --sha256 don't apply to video streams (.m3u8)");
+    }
     for m in &mirrors {
         file_name_from_url(m).with_context(|| format!("bad mirror {m:?}"))?;
     }
@@ -197,9 +211,14 @@ async fn get(a: GetArgs) -> Result<()> {
         ..Options::default()
     };
 
-    let dl = dm_core::download(&url, &out, &links, opts);
     let summary = tokio::select! {
-        r = dl => r,
+        r = async {
+            if stream {
+                dm_core::hls::download(&url, &out, &links, opts, quality).await
+            } else {
+                dm_core::download(&url, &out, &links, opts).await
+            }
+        } => r,
         _ = tokio::signal::ctrl_c() => {
             eprintln!("\nInterrupted. Run the same command again to resume.");
             std::process::exit(130);
@@ -217,7 +236,7 @@ async fn get(a: GetArgs) -> Result<()> {
         s.ttfb.as_millis(),
         if s.resumed_bytes > 0 { format!(" ({} resumed)", fmt_bytes(s.resumed_bytes)) } else { String::new() }
     );
-    if !s.ranged {
+    if !s.ranged && !stream {
         println!("  Server does not support range requests: used one network, one connection.");
     }
     let received: u64 = s.links.iter().map(|l| l.bytes).sum::<u64>().max(1);
@@ -244,6 +263,12 @@ async fn get(a: GetArgs) -> Result<()> {
         );
     }
     println!("Saved to {}", s.path.display());
+    for p in &s.also {
+        println!("Also saved {}", p.display());
+    }
+    if let Some(n) = &s.note {
+        println!("{n}");
+    }
     if let Some(p) = &speeds_file {
         let mut speeds = hints;
         for h in network_speeds(&s.links) {
@@ -343,7 +368,12 @@ fn file_name_from_url(url: &str) -> Result<String> {
 }
 
 fn print_progress(p: &Progress) {
-    let pct = p.total.filter(|t| *t > 0).map_or(String::new(), |t| format!("{:5.1}% ", p.done_bytes as f64 * 100.0 / t as f64));
+    let pct = match (p.total.filter(|t| *t > 0), p.parts) {
+        (Some(t), _) => format!("{:5.1}% ", p.done_bytes as f64 * 100.0 / t as f64),
+        // A stream: its size is known only at the end; count its segments.
+        (None, Some((done, of))) if of > 0 => format!("{:5.1}% ({done}/{of} segments) ", done as f64 * 100.0 / of as f64),
+        _ => String::new(),
+    };
     let total = p.total.map_or("?".into(), fmt_bytes);
     let speed: f64 = p.links.iter().map(|l| l.bps).sum();
     // One entry per network: with mirrors, its servers added up (the final summary

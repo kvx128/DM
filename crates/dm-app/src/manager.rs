@@ -214,6 +214,12 @@ pub struct NewDownload {
     /// The name to save as (else it comes from the URL).
     #[serde(default)]
     pub file_name: Option<String>,
+    /// A video stream (HLS playlist), also when its address doesn't end in .m3u8.
+    #[serde(default)]
+    pub stream: bool,
+    /// The stream's quality, an index into its master playlist's (None: the best).
+    #[serde(default)]
+    pub quality: Option<usize>,
 }
 
 /// A link the browser extension caught, as the add dialog shows it. Its headers stay
@@ -330,6 +336,12 @@ pub struct JobView {
     /// Its own speed limit, bytes per second.
     pub limit: Option<u32>,
     pub tags: Vec<String>,
+    /// A stream: segments saved, of how many (its size isn't known until the end).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts: Option<(u64, u64)>,
+    /// Something to know about the finished file (a stream's sound kept apart, say).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// Its place in the queue (1 starts first), unless it has finished.
     pub queue: Option<usize>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -563,6 +575,10 @@ struct SavedJob {
     headers: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stream: Option<Stream>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
     /// The secret ones (Cookie), sealed for this Windows user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<String>,
@@ -687,6 +703,11 @@ struct Job {
     moved_from: Option<String>,
     /// The user's own words for it (see tags.rs).
     tags: Vec<String>,
+    /// A video stream (see stream.rs), not a file.
+    stream: Option<Stream>,
+    /// A stream's segments saved, of how many, in the current run.
+    parts: Option<(u64, u64)>,
+    note: Option<String>,
 }
 
 struct Tor {
@@ -863,6 +884,9 @@ impl Job {
             limiter: Arc::new(RateLimit::new(0)),
             moved_from: None,
             tags: Vec::new(),
+            stream: None,
+            parts: None,
+            note: None,
         }
     }
 
@@ -1293,6 +1317,8 @@ impl Manager {
                 limit: s.limit,
                 moved_from: s.moved_from,
                 tags: s.tags,
+                stream: s.stream,
+                note: s.note,
                 limiter: Arc::new(RateLimit::new(s.limit.unwrap_or(0).into())),
                 ..Job::new(s.id, s.url, s.mirrors, s.sha256, s.out)
             })
@@ -1448,6 +1474,16 @@ impl Manager {
         let url = d.url.trim().to_string();
         let name = dm_core::naming::file_name_from_url(&url).ok_or("The address must start with http:// or https://")?;
         let name = d.file_name.as_deref().and_then(dm_core::naming::safe_file_name).unwrap_or(name);
+        let is_stream = d.stream || d.quality.is_some() || dm_core::hls::is_playlist_url(&url);
+        // A stream's file is a video: named so (its real extension, .ts or .mp4, is set
+        // when it's joined), so it goes where videos go.
+        let name = match name.rsplit_once('.') {
+            Some((stem, ext)) if is_stream && (ext.eq_ignore_ascii_case("m3u8") || ext.eq_ignore_ascii_case("m3u")) => format!("{stem}.mp4"),
+            _ => name,
+        };
+        if is_stream && (!d.mirrors.iter().all(|m| m.trim().is_empty()) || d.sha256.as_deref().is_some_and(|s| !s.trim().is_empty())) {
+            return Err("Mirrors and checksums don't apply to video streams".into());
+        }
         let mut mirrors = Vec::new();
         for m in d.mirrors.iter().map(|m| m.trim()).filter(|m| !m.is_empty()) {
             dm_core::naming::file_name_from_url(m).ok_or(format!("Mirror {m:?} must start with http:// or https://"))?;
@@ -1473,8 +1509,10 @@ impl Manager {
         // The browser's headers belong to the link it caught: not to another one typed
         // into the same dialog.
         let headers = d.browser.and_then(|t| g.caught.remove(&t)).filter(|(u, _)| *u == url).map(|(_, h)| h);
+        let stream = is_stream.then_some(Stream { quality: d.quality });
         let mut j = Job::new(id, url, mirrors, sha256, out);
         j.headers = headers.unwrap_or_default();
+        j.stream = stream;
         if d.paused {
             j.state = State::Paused;
         }
@@ -2727,7 +2765,13 @@ impl Manager {
                 };
                 JobView {
                     id: j.id,
-                    kind: if j.t.is_some() { "torrent" } else { "http" },
+                    kind: if j.t.is_some() {
+                        "torrent"
+                    } else if j.stream.is_some() {
+                        "stream"
+                    } else {
+                        "http"
+                    },
                     category: cat,
                     name,
                     url: j.url.clone(),
@@ -2754,6 +2798,8 @@ impl Manager {
                     }),
                     limit: j.limit,
                     tags: j.tags.clone(),
+                    parts: j.parts.filter(|_| j.state != State::Done),
+                    note: j.note.clone(),
                     torrent: j.torrent_view(),
                     queue: (j.state != State::Done).then(|| {
                         place += 1;
@@ -2875,6 +2921,8 @@ impl Manager {
         j.counting = j.run;
         j.retry = None;
         j.run_from = j.done;
+        j.parts = None;
+        j.note = None;
         j.run_started = Some(Instant::now());
         j.run_urls = std::iter::once(j.url.clone()).chain(j.mirrors.iter().cloned()).fold(Vec::new(), |mut v, u| {
             if !v.contains(&u) {
@@ -2904,9 +2952,12 @@ impl Manager {
             })),
             ..self.base.clone()
         };
-        let (url, out, me) = (j.url.clone(), j.out.clone(), self.me.clone());
+        let (url, out, me, stream) = (j.url.clone(), j.out.clone(), self.me.clone(), j.stream.clone());
         j.task = Some(self.rt.spawn(async move {
-            let r = dm_core::download(&url, &out, &links, opts).await;
+            let r = match stream {
+                Some(s) => dm_core::hls::download(&url, &out, &links, opts, s.quality).await,
+                None => dm_core::download(&url, &out, &links, opts).await,
+            };
             if let Some(m) = me.upgrade() {
                 m.on_finished(id, run, r);
             }
@@ -2983,6 +3034,7 @@ impl Manager {
         }
         j.total = p.total;
         j.done = p.done_bytes;
+        j.parts = p.parts;
         j.nets = per_network(&p.links);
         j.count_nets(used);
         for (i, u) in j.run_urls.iter().enumerate() {
@@ -3030,6 +3082,9 @@ impl Manager {
                 let fetched: u64 = j.net_bytes.values().sum();
                 j.state = State::Done;
                 j.tries = 0;
+                // A stream's file is named for what it holds (.ts, .mp4).
+                j.out = s.path;
+                j.note = s.note;
                 j.total = Some(s.bytes);
                 j.done = s.bytes;
                 j.completed = Some(now_secs());
@@ -3544,6 +3599,8 @@ impl Manager {
                     limit: j.limit,
                     moved_from: j.moved_from.clone(),
                     tags: j.tags.clone(),
+                    stream: j.stream.clone(),
+                    note: j.note.clone(),
                     id: j.id,
                     url: j.url.clone(),
                     mirrors: j.mirrors.clone(),
@@ -3661,7 +3718,14 @@ fn retryable(e: &dm_core::Error) -> bool {
     match e {
         E::Status(s) => *s == 408 || *s == 425 || *s == 429 || *s >= 500,
         E::Unreachable(_) | E::AllLinksFailed(_) | E::Protocol(_) => true,
-        E::NoLinks | E::RemoteChanged | E::Checksum { .. } | E::Client(_) | E::ProxyLogin | E::Exists(_) | E::Io(_) => false,
+        E::NoLinks
+        | E::RemoteChanged
+        | E::Checksum { .. }
+        | E::Client(_)
+        | E::ProxyLogin
+        | E::Exists(_)
+        | E::Io(_)
+        | E::Unsupported(_) => false,
     }
 }
 
@@ -3686,6 +3750,8 @@ fn looks_mobile(n: &LinkInfo) -> bool {
 fn delete_partial(out: &Path) {
     let _ = std::fs::remove_file(dm_core::part_path(out));
     let _ = std::fs::remove_file(dm_core::journal_path(out));
+    // A stream's segments.
+    let _ = std::fs::remove_dir_all(dm_core::hls::parts_dir(out));
 }
 
 /// One entry per network: with mirrors the engine reports each (network, server)
@@ -3725,12 +3791,14 @@ mod feeds;
 mod remote;
 mod search;
 mod slow;
+mod stream;
 mod tags;
 pub use blocklist::BlockView;
 pub use create::{CreatedView, MakingView, NewCreate};
 pub use remote::{private_peer, Bind, LoginError, RemoteView, DEFAULT_PORT as REMOTE_PORT};
 pub use feeds::{FeedView, FeedsView, ItemView, Matched};
 pub use slow::{SlowLimits, SlowView};
+pub use stream::Stream;
 pub use search::{Asked, Fetched, SearchHit, SearchResults, SearchSourceView};
 
 #[cfg(test)]

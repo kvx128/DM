@@ -3210,3 +3210,74 @@ async fn tags_on_downloads() {
     let m = manager(&d);
     assert_eq!(tags(&m, ids[1]), vec!["keep me"], "kept");
 }
+
+/// A local server of fixed files (an HLS stream's playlists and segments).
+async fn files_server(files: Vec<(String, Vec<u8>)>) -> String {
+    let files: Arc<HashMap<String, Vec<u8>>> = Arc::new(files.into_iter().collect());
+    let app = Router::new().fallback(move |uri: axum::http::Uri| {
+        let files = files.clone();
+        async move {
+            match files.get(uri.path()) {
+                Some(b) => Response::new(Body::from(b.clone())),
+                None => Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap(),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn video_streams_are_joined_into_one_file_named_for_what_it_holds() {
+    let segs: Vec<Vec<u8>> = (0..6u8).map(|n| vec![n; 40_000 + n as usize]).collect();
+    let mut pl = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:2\n");
+    let mut files = Vec::new();
+    for (n, s) in segs.iter().enumerate() {
+        pl += &format!("#EXTINF:2,\ns{n}.ts\n");
+        files.push((format!("/show/s{n}.ts"), s.clone()));
+    }
+    files.push(("/live/index.m3u8".into(), pl.clone().into_bytes()));
+    files.push(("/show/index.m3u8".into(), (pl + "#EXT-X-ENDLIST\n").into_bytes()));
+    let base_url = files_server(files).await;
+    let d = dir("stream");
+    let m = manager(&d);
+
+    let id = add(&m, &format!("{base_url}/show/index.m3u8"));
+    let j = job(&m, id);
+    assert_eq!((j.kind, j.name.as_str(), j.category), ("stream", "index.mp4", "Video"), "named as a video from the start");
+    wait_for("done", || job(&m, id).state == State::Done).await;
+    let j = job(&m, id);
+    assert!(j.out.ends_with("index.ts"), "{}: MPEG-TS segments make a .ts", j.out);
+    assert_eq!(std::fs::read(&j.out).unwrap(), segs.concat());
+    assert_eq!((j.total, j.done), (Some(segs.concat().len() as u64), segs.concat().len() as u64));
+    assert!(j.parts.is_none() && j.note.is_none());
+    assert!(!dm_core::hls::parts_dir(&d.join("index.mp4")).exists(), "no segments left behind");
+    let used: u64 = m.view().networks.iter().map(|n| n.used).sum();
+    assert!(used >= segs.concat().len() as u64, "data use counted: {used}");
+
+    // A live stream fails at once and isn't tried again: it would never finish.
+    let live = add(&m, &format!("{base_url}/live/index.m3u8"));
+    wait_for("refused", || job(&m, live).state == State::Failed).await;
+    let j = job(&m, live);
+    assert!(j.error.as_deref().unwrap().contains("live stream"), "{:?}", j.error);
+    assert!(j.retry.is_none(), "not retried");
+
+    // Mirrors and checksums are for files.
+    let e = m
+        .add(NewDownload { url: format!("{base_url}/show/index.m3u8"), sha256: Some("a".repeat(64)), ..Default::default() })
+        .unwrap_err();
+    assert!(e.contains("streams"), "{e}");
+    // Another address, marked a stream by the add dialog.
+    let marked = m.add(NewDownload { url: format!("{base_url}/show/index.m3u8?x"), stream: true, ..Default::default() }).unwrap();
+    assert_eq!(job(&m, marked).kind, "stream");
+    m.remove(marked);
+    drop(m);
+
+    // Kept across a restart: still a stream, at its real name.
+    let m = manager(&d);
+    let j = job(&m, id);
+    assert_eq!(j.kind, "stream");
+    assert!(j.out.ends_with("index.ts"));
+}

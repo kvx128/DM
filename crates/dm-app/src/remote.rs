@@ -344,6 +344,8 @@ commands! { q;
     set_lookup_network(name: Option<String>) => ok(q.set_lookup_network(name));
     find_mirrors(url: String, browser: Option<u64>) =>
         q.find_mirrors(&url, browser).await.map(|(network, found)| json!({ "network": network, "found": found }));
+    inspect_stream(url: String, browser: Option<u64>) =>
+        q.inspect_stream(&url, browser).await.map(|(network, info)| json!({ "network": network, "info": info }));
     test_mirrors(urls: Vec<String>, size: Option<u64>, browser: Option<u64>) =>
         q.test_mirrors(&urls, size, browser).await.map(|(network, results)| json!({ "network": network, "results": results }));
     torrent_info(source: t::Source) => q.torrent_info(&source);
