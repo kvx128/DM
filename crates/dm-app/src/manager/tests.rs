@@ -3030,6 +3030,98 @@ async fn libtorrent_peers_encrypted() {
     assert_eq!(std::fs::read(to.join("movie").join("a.bin")).unwrap(), std::fs::read(d.join("seed").join("movie").join("a.bin")).unwrap());
 }
 
+/// The torrent session's limits in force (down, up), once `want`; else what they are.
+async fn torrent_bps(m: &Manager, want: (Option<u32>, Option<u32>)) -> (Option<u32>, Option<u32>) {
+    let t = Instant::now();
+    loop {
+        let got = {
+            let sw = m.swarm.lock().await;
+            let s = &sw.as_ref().expect("torrents started").1;
+            (s.ratelimits.get_download_bps().map(|v| v.get()), s.ratelimits.get_upload_bps().map(|v| v.get()))
+        };
+        if got == want || t.elapsed() > Duration::from_secs(5) {
+            return got;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Slow mode: while it is on, its limits stand in for the usual ones, for web downloads
+/// and torrents; its set times switch it at their edges, a switch by hand holds until
+/// the next edge, and it is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_mode_switches_the_limits() {
+    let d = dir("t-slow");
+    let (bytes, _seed, addr, ..) = seeder(&d).await;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![addr]));
+    m.pretend_now(at(7, 12, 0));
+    m.set_web_limit(Some(1 << 20)).unwrap();
+    m.set_torrent_limits(SpeedLimits { down: Some(2 << 20), up: None }).unwrap();
+    // Sharing on afterwards, so torrents keep running.
+    add_t(&m, &bytes, &d.join("got"), None, 100.0);
+    wait_for("torrents started", || m.swarm.try_lock().is_ok_and(|s| s.is_some())).await;
+    let usual = (Some(2 << 20), None);
+    let slow = (Some(128 << 10), Some(32 << 10));
+    assert_eq!(m.web_limiter.rate(), 1 << 20);
+    assert_eq!(torrent_bps(&m, usual).await, usual);
+
+    let limits = SlowLimits { web: Some(64 << 10), down: slow.0, up: slow.1 };
+    assert!(m.set_slow_settings(SlowLimits { web: Some(1000), ..limits }, Schedule::default()).is_err(), "below 16 KiB/s");
+    assert!(m.set_slow_settings(SlowLimits { up: Some(1000), ..limits }, Schedule::default()).is_err());
+    m.set_slow_settings(limits, Schedule::default()).unwrap();
+    assert!(!m.view().slow.on, "no set times: still off");
+    m.set_slow(true);
+    assert!(m.view().slow.on);
+    assert_eq!(m.web_limiter.rate(), 64 << 10);
+    assert_eq!(torrent_bps(&m, slow).await, slow);
+    // The usual limits change meanwhile: slow mode's stay in force.
+    m.set_web_limit(Some(512 << 10)).unwrap();
+    m.set_torrent_limits(SpeedLimits { down: Some(4 << 20), up: None }).unwrap();
+    assert_eq!(m.web_limiter.rate(), 64 << 10);
+    assert_eq!(torrent_bps(&m, slow).await, slow);
+    m.set_slow(false);
+    let usual = (Some(4 << 20), None);
+    assert_eq!(m.web_limiter.rate(), 512 << 10);
+    assert_eq!(torrent_bps(&m, usual).await, usual);
+
+    // Every night, 23:00 to 06:00.
+    let nightly = Schedule { on: true, days: 0x7f, start: 23 * 60, stop: 6 * 60 };
+    m.set_slow(true);
+    m.set_slow_settings(limits, nightly).unwrap();
+    let v = m.view().slow;
+    assert!(!v.on, "set times that don't hold turn it off");
+    assert_eq!(v.next.as_deref(), Some("23:00"));
+    m.pretend_now(at(7, 23, 0));
+    assert!(m.view().slow.on, "on when they open");
+    assert_eq!(m.view().slow.next.as_deref(), Some("Tue 06:00"));
+    assert_eq!(torrent_bps(&m, slow).await, slow);
+    m.set_slow(false);
+    m.pretend_now(at(8, 1, 0));
+    assert!(!m.view().slow.on, "off by hand holds");
+    m.pretend_now(at(8, 6, 0));
+    m.set_slow(true);
+    m.pretend_now(at(8, 12, 0));
+    assert!(m.view().slow.on, "on by hand holds");
+    assert_eq!(m.web_limiter.rate(), 64 << 10);
+    m.pretend_now(at(8, 23, 0));
+    assert!(m.view().slow.on);
+    m.pretend_now(at(9, 6, 0));
+    assert!(!m.view().slow.on, "off when they close");
+    assert_eq!(m.web_limiter.rate(), 512 << 10);
+    assert_eq!(torrent_bps(&m, usual).await, usual);
+
+    // A whole day (the same time twice) changes at midnight.
+    let sundays = Schedule { on: true, days: 1 << 6, start: 10 * 60, stop: 10 * 60 };
+    m.set_slow_settings(limits, sundays).unwrap();
+    assert_eq!(m.view().slow.next.as_deref(), Some("Sun 00:00"));
+    drop(m);
+
+    let m = manager(&d);
+    let v = m.view().slow;
+    assert_eq!((v.limits, v.schedule), (limits, sundays), "kept");
+}
+
 /// A torrent made from files has one hash per piece: none extra when the files fill
 /// whole pieces (libtorrent refuses such a torrent), and the last partial piece's even
 /// when an empty file comes last.

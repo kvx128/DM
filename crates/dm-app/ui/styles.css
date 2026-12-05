@@ -267,6 +267,8 @@ table.grid td.url { max-width: 340px; overflow: hidden; text-overflow: ellipsis;
 }
 .st-item { display: inline-flex; align-items: center; gap: 5px; }
 .st-schedule { font-size: 12px; font-weight: 600; }
+.st-slow { font-size: 12px; color: var(--muted); }
+.st-slow.on { color: var(--warn); font-weight: 600; }
 .statusbar select { padding: 1px 4px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel); }
 
 /* Controls ---------------------------------------------------------------------- */

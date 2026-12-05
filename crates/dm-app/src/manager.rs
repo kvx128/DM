@@ -463,6 +463,7 @@ pub struct View {
     pub when_done: WhenDone,
     pub torrent_limits: SpeedLimits,
     pub encryption: DmEncryption,
+    pub slow: SlowView,
     /// What new torrents share by default.
     pub seed_default: SeedRule,
     /// Torrents' port setting, and the port they listen on now (while they run).
@@ -508,6 +509,8 @@ struct Saved {
     /// None: never set (encrypted peers are taken; dm connects plainly).
     #[serde(default)]
     encryption: Option<DmEncryption>,
+    #[serde(default)]
+    slow: slow::SavedSlow,
     #[serde(default)]
     listen: Listen,
     #[serde(default)]
@@ -1079,6 +1082,9 @@ struct Inner {
     when_done: WhenDone,
     torrent_limits: SpeedLimits,
     encryption: DmEncryption,
+    slow: slow::SavedSlow,
+    /// Whether slow mode's set times held when last checked.
+    slow_in: bool,
     listen: Listen,
     seed_default: SeedRule,
     watch: Option<PathBuf>,
@@ -1288,6 +1294,12 @@ impl Manager {
         let now = chrono::Local::now().naive_local();
         let today = now.date();
         let schedule = saved.schedule.check().unwrap_or_default();
+        let mut slow = saved.slow.checked();
+        let slow_in = slow.in_window(now);
+        if slow.schedule.on {
+            // Times may have opened or closed while dm was off.
+            slow.on = slow_in;
+        }
         let caps = saved
             .caps
             .into_iter()
@@ -1321,6 +1333,8 @@ impl Manager {
                 when_done: WhenDone::Nothing,
                 torrent_limits: saved.torrent_limits.check().unwrap_or_default(),
                 encryption: saved.encryption.unwrap_or(DmEncryption::Allow),
+                slow,
+                slow_in,
                 listen: saved.listen,
                 seed_default: saved.seed_default.check().unwrap_or_default(),
                 watch: saved.watch,
@@ -1370,6 +1384,7 @@ impl Manager {
             feed_lock: tokio::sync::Mutex::new(()),
             making: Mutex::new(None),
         });
+        m.web_limiter.set_rate(Self::web_rate(&m.lock()));
         // Caps that start again each day or month, and the schedule opening or closing,
         // are noticed within a few seconds, window open or not.
         let weak = Arc::downgrade(&m);
@@ -1382,6 +1397,7 @@ impl Manager {
                     Some(m) => {
                         m.check_caps();
                         m.check_schedule();
+                        m.check_slow();
                     }
                     None => break,
                 }
@@ -1775,6 +1791,7 @@ impl Manager {
         *self.now.lock().unwrap_or_else(|e| e.into_inner()) = t;
         self.check_caps();
         self.check_schedule();
+        self.check_slow();
     }
 
     /// Download only at set times (see [`Schedule`]). Running downloads outside the new
@@ -2156,7 +2173,7 @@ impl Manager {
             let sw = m.swarm.lock().await;
             if let Some((_, s)) = &*sw {
                 // The newest setting, should two changes cross.
-                m.lock().torrent_limits.apply(s);
+                Self::torrent_rate(&m.lock()).apply(s);
             }
         });
         Ok(())
@@ -2278,7 +2295,7 @@ impl Manager {
         check_limit(limit)?;
         let mut g = self.lock();
         g.web_limit = limit;
-        self.web_limiter.set_rate(limit.unwrap_or(0).into());
+        self.web_limiter.set_rate(Self::web_rate(&g));
         self.save(&mut g);
         Ok(())
     }
@@ -2774,6 +2791,7 @@ impl Manager {
             when_done: g.when_done,
             torrent_limits: g.torrent_limits,
             encryption: g.encryption,
+            slow: self.slow_view(&g, now),
             seed_default: g.seed_default,
             listen: g.listen,
             listening: g.listening,
@@ -3291,7 +3309,7 @@ impl Manager {
         let opts = self.torrent_opts.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let (limits, listen, block) = {
             let g = self.lock();
-            (g.torrent_limits, g.listen, g.block.list.clone())
+            (Self::torrent_rate(&g), g.listen, g.block.list.clone())
         };
         let s = torrents::new_session(net, &opts, limits, listen, block, self.folder.clone(), self.keep().as_deref()).await?;
         s.dm_set_encryption(self.lock().encryption);
@@ -3582,6 +3600,7 @@ impl Manager {
             schedule: g.schedule,
             torrent_limits: g.torrent_limits,
             encryption: Some(g.encryption),
+            slow: g.slow,
             listen: g.listen,
             seed_default: g.seed_default,
             watch: g.watch.clone(),
@@ -3696,10 +3715,12 @@ mod create;
 mod feeds;
 mod remote;
 mod search;
+mod slow;
 pub use blocklist::BlockView;
 pub use create::{CreatedView, MakingView, NewCreate};
 pub use remote::{private_peer, Bind, LoginError, RemoteView, DEFAULT_PORT as REMOTE_PORT};
 pub use feeds::{FeedView, FeedsView, ItemView, Matched};
+pub use slow::{SlowLimits, SlowView};
 pub use search::{Asked, Fetched, SearchHit, SearchResults, SearchSourceView};
 
 #[cfg(test)]

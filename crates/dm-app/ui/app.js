@@ -1305,6 +1305,7 @@ $("t-pause-all").addEventListener("click", () => call("pause_all").then(refresh)
 $("t-settings").addEventListener("click", openSettings);
 $("t-schedule").addEventListener("click", openSchedule);
 $("st-schedule").addEventListener("click", openSchedule);
+$("st-slow").addEventListener("click", () => call("set_slow", { on: !view.slow?.on }).then(refresh).catch((e) => toast(String(e))));
 $("search").addEventListener("input", render);
 $("max-active").addEventListener("change", (e) => call("set_max_active", { n: Number(e.target.value) }).then(refresh));
 $("reset-usage").addEventListener("click", async () => {
@@ -1723,6 +1724,9 @@ function renderStatus() {
   if (done) bits.push(`${done} when the queue is done`);
   $("st-schedule").hidden = !bits.length;
   setText($("st-schedule"), bits.join(" · "));
+  const slow = view.slow;
+  $("st-slow").classList.toggle("on", !!slow?.on);
+  setText($("st-slow"), slow?.on ? `🐢 Slow mode${slow.next ? ` until ${slow.next}` : ""}` : "🐢 Slow mode off");
   const used = view.networks.filter((x) => x.used > 0).map((x) => `${x.name} ${fmtBytes(x.used)}`).join(" · ");
   setText($("st-data"), used ? `Data used: ${used}` : "");
 }
@@ -1744,8 +1748,8 @@ function schWindow(s) {
   return time + days;
 }
 
-(function buildDays() {
-  const box = $("sch-days");
+for (const id of ["sch-days", "slow-days"]) (function buildDays() {
+  const box = $(id);
   DAY_NAMES.forEach((d, i) => {
     const l = el("label");
     const c = el("input");
@@ -1756,8 +1760,12 @@ function schWindow(s) {
   });
 })();
 
-function syncSchedule() { $("sch-times").disabled = !$("sch-on").checked; }
+function syncSchedule() {
+  $("sch-times").disabled = !$("sch-on").checked;
+  $("slow-times").disabled = !$("slow-on-times").checked;
+}
 $("sch-on").addEventListener("change", syncSchedule);
+$("slow-on-times").addEventListener("change", syncSchedule);
 
 function syncDoneNote() {
   $("sch-done-note").hidden = !["sleep", "shutdown"].includes($("sch-done").value);
@@ -1828,6 +1836,15 @@ function openSchedule() {
   $("sch-start").value = hhmm(s.start);
   $("sch-stop").value = hhmm(s.stop);
   $("sch-done").value = view.when_done || "nothing";
+  const slow = view.slow || { limits: {}, schedule: { on: false, days: 0x7f, start: 0, stop: 360 } };
+  const kibOf = (v) => v ? String(Math.round(v / 1024)) : "";
+  $("slow-web").value = kibOf(slow.limits.web);
+  $("slow-down").value = kibOf(slow.limits.down);
+  $("slow-up").value = kibOf(slow.limits.up);
+  $("slow-on-times").checked = slow.schedule.on;
+  for (const c of $("slow-days").querySelectorAll("input")) c.checked = !!(slow.schedule.days & (1 << Number(c.dataset.bit)));
+  $("slow-start").value = hhmm(slow.schedule.start);
+  $("slow-stop").value = hhmm(slow.schedule.stop);
   syncDoneNote();
   $("sch-error").hidden = true;
   syncSchedule();
@@ -1839,8 +1856,16 @@ $("sch-form").addEventListener("submit", async (e) => {
   let days = 0;
   for (const c of $("sch-days").querySelectorAll("input")) if (c.checked) days |= 1 << Number(c.dataset.bit);
   const schedule = { on: $("sch-on").checked, days, start: minutesOf($("sch-start").value), stop: minutesOf($("sch-stop").value) };
+  let slowDays = 0;
+  for (const c of $("slow-days").querySelectorAll("input")) if (c.checked) slowDays |= 1 << Number(c.dataset.bit);
+  const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
+  const slow = {
+    limits: { web: kib("slow-web"), down: kib("slow-down"), up: kib("slow-up") },
+    schedule: { on: $("slow-on-times").checked, days: slowDays, start: minutesOf($("slow-start").value), stop: minutesOf($("slow-stop").value) },
+  };
   try {
     await call("set_schedule", { schedule });
+    await call("set_slow_settings", slow);
     await call("set_when_done", { when: $("sch-done").value });
     $("dlg-schedule").close();
     refresh();
@@ -2577,6 +2602,7 @@ function previewBackend() {
     schedule: { on: true, days: 0x7f, start: 23 * 60, stop: 6 * 60 },
     when_done: "nothing",
     torrent_limits: { down: null, up: 256 * 1024 },
+    slow: { on: false, limits: { web: 512 * 1024, down: 512 * 1024, up: 128 * 1024 }, schedule: { on: false, days: 0x7f, start: 8 * 60, stop: 18 * 60 }, next: null },
     caps: { "Sample network B": { limit: 1536 * MiB, period: { every: "day" }, used: 900 * MiB, stop_at: Math.floor(1536 * MiB * 0.94), reached: false, resets: "2026-12-04" } },
     feed_every: 30,
     feeds: [{ url: "https://feeds.example.org/releases.rss", title: "Sample releases", checked: now - 420, error: null, items: [
@@ -2634,7 +2660,7 @@ function previewBackend() {
     switch (cmd) {
       case "state": return { jobs: (() => { let q = 0; return s.jobs.map((j) => ({ ...j, queue: j.state === "done" ? null : ++q })); })(), networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
-        torrent_limits: s.torrent_limits, encryption: s.encryption ?? "allow", web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
+        torrent_limits: s.torrent_limits, encryption: s.encryption ?? "allow", slow: s.slow, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
         proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [],
         listen: s.listen || { port: null, upnp: true }, seed_default: s.seed_default || { ratio: 1, time: null }, listening: (s.listen && s.listen.port) || 51413,
         watch: s.watch || null, watch_error: s.watch_error || null,
@@ -2801,6 +2827,10 @@ function previewBackend() {
         if (a.folder && !/^([a-z]:[\\/]|[\\/])/i.test(a.folder)) throw "Give the watch folder's full path";
         s.watch = a.folder; s.watch_error = null; return;
       case "set_encryption": s.encryption = a.encryption; return;
+      case "set_slow": s.slow.on = a.on; return;
+      case "set_slow_settings":
+        if ([a.limits.web, a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
+        Object.assign(s.slow, { limits: a.limits, schedule: a.schedule, next: a.schedule.on ? "18:00" : null }); return;
       case "set_torrent_limits":
         if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         s.torrent_limits = a.limits; return;

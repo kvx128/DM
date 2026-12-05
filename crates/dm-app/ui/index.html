@@ -133,6 +133,7 @@
       <label class="st-item" title="How many downloads run at the same time">Run
         <select id="max-active"><option>1</option><option>2</option><option>3</option><option>4</option></select> at a time</label>
       <button class="st-item link st-schedule" id="st-schedule" hidden></button>
+      <button class="st-item link st-slow" id="st-slow" title="Slow mode: its own speed limits (set them in Schedule)"></button>
       <span class="st-item" id="st-lookup" title="Mirror lookups and tests go over this network"></span>
       <span class="st-item" id="st-data"></span>
     </footer>
@@ -629,6 +630,33 @@
             </div>
           </div>
           <p class="muted small">A time past midnight (23:00 to 06:00) runs into the next morning. The same time twice means the whole day. Outside these times, running downloads go back to the queue and carry on from where they stopped next time. Finished torrents keep sharing.</p>
+        </fieldset>
+        <div class="field">
+          <span>Slow mode: speed limits used instead of the usual ones</span>
+          <div class="row tight">
+            <label class="limit">Web downloads <input type="number" id="slow-web" min="16" step="1" placeholder="no limit"> KiB/s</label>
+          </div>
+          <div class="row tight">
+            <label class="limit">Torrents: download <input type="number" id="slow-down" min="16" step="1" placeholder="no limit"> KiB/s</label>
+            <label class="limit">upload <input type="number" id="slow-up" min="16" step="1" placeholder="no limit"> KiB/s</label>
+          </div>
+          <span class="muted small">Turn it on and off from the status bar, or at set times below.</span>
+        </div>
+        <label class="check"><input type="checkbox" id="slow-on-times"> Slow mode at set times</label>
+        <fieldset class="sch-times" id="slow-times">
+          <div class="field">
+            <span>On</span>
+            <div class="days" id="slow-days"></div>
+          </div>
+          <div class="field">
+            <span>From</span>
+            <div class="row tight">
+              <input type="time" id="slow-start" required>
+              <span class="to">to</span>
+              <input type="time" id="slow-stop" required>
+            </div>
+          </div>
+          <p class="muted small">Slow mode turns on when these times start and off when they end. Switched by hand in between, it stays so until the next of those.</p>
         </fieldset>
         <label class="field">
           <span>When the queue is done</span>

@@ -590,6 +590,18 @@ fn set_schedule(q: State<'_, Queue>, schedule: crate::schedule::Schedule) -> Res
     q.set_schedule(schedule)
 }
 
+/// Slow mode on or off (until its set times next switch it).
+#[tauri::command]
+fn set_slow(q: State<'_, Queue>, on: bool) {
+    q.set_slow(on)
+}
+
+/// Slow mode's limits and set times.
+#[tauri::command]
+fn set_slow_settings(q: State<'_, Queue>, limits: crate::manager::SlowLimits, schedule: crate::schedule::Schedule) -> Result<(), String> {
+    q.set_slow_settings(limits, schedule)
+}
+
 /// When torrent peer connections are encrypted: off, allow, prefer or require.
 #[tauri::command]
 fn set_encryption(q: State<'_, Queue>, encryption: crate::manager::DmEncryption) {
@@ -1101,6 +1113,8 @@ pub fn run() {
             can_power,
             set_torrent_limits,
             set_encryption,
+            set_slow,
+            set_slow_settings,
             set_web_limit,
             set_limit,
             set_folder,
