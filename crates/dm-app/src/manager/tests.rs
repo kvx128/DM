@@ -534,6 +534,7 @@ fn local_torrents(peers: Vec<SocketAddr>) -> TorrentOptions {
         trackers: false,
         listen_ip: Some("127.0.0.1".parse().unwrap()),
         listen_ip6: None,
+        natpmp: None,
         initial_peers: peers,
     }
 }
@@ -1021,6 +1022,79 @@ async fn torrents_reach_ipv6_peers_both_ways() {
     l2.stop().await;
 }
 
+/// A NAT-PMP router on 127.0.0.1: answers with result `code`, public address
+/// 203.0.113.5 and public ports 1000 above those asked for. Keeps each mapping request
+/// as (op, inside port, lifetime).
+async fn natpmp_router(code: Arc<AtomicU64>) -> (SocketAddr, Arc<std::sync::Mutex<Vec<(u8, u16, u32)>>>) {
+    let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 64];
+        while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+            let c = (code.load(SeqCst) as u16).to_be_bytes();
+            let mut r = vec![0, buf[1] | 0x80, c[0], c[1], 0, 0, 0, 7];
+            match buf[1] {
+                0 if n >= 2 => r.extend([203, 0, 113, 5]),
+                1 | 2 if n >= 12 => {
+                    let inside = u16::from_be_bytes([buf[4], buf[5]]);
+                    let life = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]);
+                    seen2.lock().unwrap().push((buf[1], inside, life));
+                    let outside = if life == 0 { 0 } else { inside + 1000 };
+                    r.extend(inside.to_be_bytes());
+                    r.extend(outside.to_be_bytes());
+                    r.extend(life.to_be_bytes());
+                }
+                _ => continue,
+            }
+            let _ = sock.send_to(&r, from).await;
+        }
+    });
+    (addr, seen)
+}
+
+/// The torrents' port is forwarded by NAT-PMP while torrents run (TCP and UDP, for an
+/// hour at a time), and the router is told when they stop. Settings shows what it said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_router_is_asked_by_natpmp_to_forward_the_port() {
+    let d = dir("t-natpmp");
+    let (bytes, seed, seed_addr, ..) = seeder(&d).await;
+    let code = Arc::new(AtomicU64::new(0));
+    let (router, seen) = natpmp_router(code.clone()).await;
+    let m = manager(&d);
+    m.set_torrent_options(TorrentOptions { natpmp: Some(router), ..local_torrents(vec![seed_addr]) });
+    let id = add_t(&m, &bytes, &d.join("dl"), None, 1.0);
+    wait_for("listening", || m.view().listening.is_some()).await;
+    let port = m.view().listening.unwrap();
+    let want = format!("the router forwards 203.0.113.5:{} (NAT-PMP)", port + 1000);
+    wait_for("forwarded", || m.view().forwarded.as_deref() == Some(want.as_str())).await;
+    assert_eq!(*seen.lock().unwrap(), [(2, port, 3600), (1, port, 3600)]);
+
+    // Torrents stop: the mappings are deleted.
+    m.remove(id);
+    wait_for("deleted", || seen.lock().unwrap().len() == 4).await;
+    assert_eq!(seen.lock().unwrap()[2..], [(2, port, 0), (1, port, 0)]);
+    wait_for("cleared", || m.view().forwarded.is_none()).await;
+
+    // A router that refuses says why.
+    code.store(2, SeqCst);
+    let id = add_t(&m, &bytes, &d.join("dl2"), None, 1.0);
+    wait_for("refused", || m.view().forwarded.is_some_and(|f| f.contains("refused NAT-PMP: not allowed"))).await;
+    m.remove(id);
+    wait_for("stopped", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
+
+    // Forwarding off: the router isn't asked.
+    seen.lock().unwrap().clear();
+    m.set_listen(Listen { port: None, upnp: false }).unwrap();
+    let id = add_t(&m, &bytes, &d.join("dl3"), None, 1.0);
+    wait_for("listening", || m.view().listening.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(seen.lock().unwrap().is_empty() && m.view().forwarded.is_none());
+    m.remove(id);
+    seed.stop().await;
+}
+
 /// Priorities: files of high priority download first, set before starting or while
 /// running. (librqbit takes files one after another, so the order shows.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1398,7 +1472,7 @@ async fn bound_session_starts_on_a_real_network() {
     let net = dm_core::discover()
         .into_iter()
         .filter(|n| n.usable && !looks_mobile(n))
-        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone() }))
+        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone(), gateway: n.gateway }))
         .expect("a non-mobile network");
     let opts = TorrentOptions { dht: false, trackers: false, ..TorrentOptions::default() };
     let s = torrents::new_session(&net, &opts, SpeedLimits::default(), Listen { port: None, upnp: false }, dir("t-bound"), None).await.expect("bound session starts");
@@ -1421,7 +1495,7 @@ async fn lsd_and_ipv6_on_a_real_network() {
     let net = dm_core::discover()
         .into_iter()
         .filter(|n| n.usable && !looks_mobile(n))
-        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone() }))
+        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone(), gateway: n.gateway }))
         .expect("a non-mobile network");
     let global = *dm_core::global_ipv6(net.index).first().expect("the network has IPv6");
     let opts = TorrentOptions { dht: false, trackers: false, ..TorrentOptions::default() };
@@ -1463,7 +1537,7 @@ async fn dht_nodes_are_kept_on_a_real_network() {
     let net = dm_core::discover()
         .into_iter()
         .filter(|n| n.usable && !looks_mobile(n) && n.gateway.is_some())
-        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone() }))
+        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone(), gateway: n.gateway }))
         .expect("a non-mobile network with a way out");
     let keep = dir("t-dht");
     let opts = TorrentOptions { trackers: false, ..TorrentOptions::default() };

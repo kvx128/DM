@@ -464,6 +464,8 @@ pub struct View {
     /// Torrents' port setting, and the port they listen on now (while they run).
     pub listen: Listen,
     pub listening: Option<u16>,
+    /// What the router said when asked (NAT-PMP) to forward that port.
+    pub forwarded: Option<String>,
     /// Bytes per second for all web downloads together.
     pub web_limit: Option<u32>,
     /// The folder whose .torrent files are added, and the last one that couldn't be.
@@ -1057,6 +1059,7 @@ struct Inner {
     watch_seen: BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)>,
     /// The port the torrent session listens on, while there is one.
     listening: Option<u16>,
+    forwarded: Option<String>,
     web_limit: Option<u32>,
     /// The chosen download folder (None: the system's).
     folder: Option<PathBuf>,
@@ -1150,6 +1153,8 @@ pub struct Manager {
     /// The BitTorrent session and the network it is bound to (made when first needed,
     /// replaced when torrents move to another network).
     swarm: tokio::sync::Mutex<Option<(Net, Arc<Session>)>>,
+    /// The session's port forwarded by NAT-PMP, while it runs.
+    forward: Mutex<Option<crate::natpmp::Forward>>,
     /// The time for data caps and the schedule, if set (tests); else the local time.
     now: Mutex<Option<NaiveDateTime>>,
     /// Called (on the runtime) when the queue is done and `when_done` says to do something.
@@ -1281,6 +1286,7 @@ impl Manager {
                 watch_error: None,
                 watch_seen: BTreeMap::new(),
                 listening: None,
+                forwarded: None,
                 web_limit,
                 folder: saved.folder,
                 by_category: saved.by_category,
@@ -1310,6 +1316,7 @@ impl Manager {
             me: me.clone(),
             torrent_opts: Mutex::new(TorrentOptions::default()),
             swarm: tokio::sync::Mutex::new(None),
+            forward: Mutex::new(None),
             now: Mutex::new(None),
             on_done: Mutex::new(None),
             retry_waits: Mutex::new(RETRY_WAITS.to_vec()),
@@ -2507,9 +2514,14 @@ impl Manager {
         for t in &tasks {
             t.abort();
         }
+        let forward = self.forward.lock().unwrap_or_else(|e| e.into_inner()).take();
         let wait = async move {
             for t in tasks {
                 let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+            }
+            // The router is told the port is free.
+            if let Some(f) = forward {
+                f.stop().await;
             }
         };
         if Handle::try_current().is_ok() {
@@ -2658,6 +2670,7 @@ impl Manager {
             seed_default: g.seed_default,
             listen: g.listen,
             listening: g.listening,
+            forwarded: g.forwarded.clone(),
             web_limit: g.web_limit,
             watch: g.watch.as_ref().map(|w| w.display().to_string()),
             watch_error: g.watch_error.clone(),
@@ -3023,7 +3036,7 @@ impl Manager {
         let nets = self.networks(g);
         nets.iter()
             .filter(|n| n.usable && !g.off.contains(&n.name) && !looks_mobile(n) && !g.capped(&n.name))
-            .find_map(|n| Some(Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone() }))
+            .find_map(|n| Some(Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone(), gateway: n.gateway }))
     }
 
     fn pump_torrents(&self, g: &mut Inner, wait: Option<&str>) {
@@ -3163,7 +3176,7 @@ impl Manager {
             }
             s.stop().await;
             *sw = None;
-            self.lock().listening = None;
+            self.end_forward().await;
         }
         let opts = self.torrent_opts.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let (limits, listen) = {
@@ -3171,9 +3184,30 @@ impl Manager {
             (g.torrent_limits, g.listen)
         };
         let s = torrents::new_session(net, &opts, limits, listen, self.folder.clone(), self.keep().as_deref()).await?;
-        self.lock().listening = s.listen_addr().map(|a| a.port());
+        let port = s.listen_addr().map(|a| a.port());
+        self.lock().listening = port;
+        if let Some(port) = port {
+            let me = self.me.clone();
+            let report = move |st: crate::natpmp::State| {
+                if let Some(m) = me.upgrade() {
+                    m.lock().forwarded = Some(st.describe());
+                }
+            };
+            *self.forward.lock().unwrap_or_else(|e| e.into_inner()) = torrents::start_natpmp(net, &opts, listen, port, report);
+        }
         *sw = Some((net.clone(), s.clone()));
         Ok(s)
+    }
+
+    /// The session has stopped: so does the port's forwarding (the router is told).
+    async fn end_forward(&self) {
+        let f = self.forward.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(f) = f {
+            f.stop().await;
+        }
+        let mut g = self.lock();
+        g.listening = None;
+        g.forwarded = None;
     }
 
     /// Take a stopped torrent out of the session (its files are closed; resuming adds
@@ -3195,7 +3229,7 @@ impl Manager {
         }
         if let Some((_, s)) = sw.take() {
             s.stop().await;
-            self.lock().listening = None;
+            self.end_forward().await;
         }
     }
 

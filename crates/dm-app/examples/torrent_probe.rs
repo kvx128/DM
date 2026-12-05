@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 async fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     assert!(a.len() >= 5, "usage: <ifIndex> <ipv4> <magnet|.torrent> <seconds> <out folder> [files]");
-    let net = Net { name: format!("ifIndex {}", a[0]), index: a[0].parse().unwrap(), ip: a[1].parse().unwrap(), device: a[0].clone() };
+    let net = Net { name: format!("ifIndex {}", a[0]), index: a[0].parse().unwrap(), ip: a[1].parse().unwrap(), device: a[0].clone(), gateway: None };
     let secs: u64 = a[3].parse().unwrap();
     let out = std::path::PathBuf::from(&a[4]);
     let only: Option<Vec<usize>> = a.get(5).map(|s| s.split(',').map(|x| x.parse().unwrap()).collect());

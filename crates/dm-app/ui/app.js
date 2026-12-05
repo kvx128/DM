@@ -1895,7 +1895,7 @@ async function openSettings() {
   const listen = view.listen || { port: null, upnp: true };
   $("s-tport").value = listen.port ? String(listen.port) : "";
   $("s-upnp").checked = !!listen.upnp;
-  setText($("s-tport-note"), (view.listening ? `Listening on port ${view.listening} now. ` : "") +
+  setText($("s-tport-note"), (view.listening ? `Listening on port ${view.listening} now${view.forwarded ? `; ${view.forwarded}` : ""}. ` : "") +
     "A fixed port, forwarded by the router, lets more peers reach dm. Only the torrents' network's router is asked; " +
     "a change applies when torrents next start after all have stopped.");
   $("s-watch").value = view.watch || "";
@@ -2144,7 +2144,8 @@ function previewBackend() {
         torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
         proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [],
         listen: s.listen || { port: null, upnp: true }, seed_default: s.seed_default || { ratio: 1, time: null }, listening: (s.listen && s.listen.port) || 51413,
-        watch: s.watch || null, watch_error: s.watch_error || null };
+        watch: s.watch || null, watch_error: s.watch_error || null,
+        forwarded: s.listen && s.listen.upnp === false ? null : `the router forwards 203.0.113.5:${(s.listen && s.listen.port) || 51413} (NAT-PMP)` };
       case "set_notify": s.notify = a.on; return;
       case "set_clipboard": s.clipboard = a.on; return;
       case "set_login": {

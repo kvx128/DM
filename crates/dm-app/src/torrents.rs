@@ -168,6 +168,8 @@ pub struct Net {
     pub ip: Ipv4Addr,
     /// The system's name for it (what sockets bind to outside Windows).
     pub device: String,
+    /// Its router (asked to forward the torrents' port by NAT-PMP).
+    pub gateway: Option<Ipv4Addr>,
 }
 
 /// Session settings. The defaults are the app's; tests turn binding and the internet
@@ -183,13 +185,15 @@ pub struct TorrentOptions {
     /// The IPv6 address to take IPv6 peers on (tests); by default any of the network's
     /// own global IPv6 addresses, if it has any.
     pub listen_ip6: Option<Ipv6Addr>,
+    /// Where to ask for the port by NAT-PMP (tests); by default the network's gateway.
+    pub natpmp: Option<SocketAddr>,
     /// Peers every torrent is told about at the start (tests).
     pub initial_peers: Vec<SocketAddr>,
 }
 
 impl Default for TorrentOptions {
     fn default() -> Self {
-        TorrentOptions { bind: true, dht: true, trackers: true, listen_ip: None, listen_ip6: None, initial_peers: Vec::new() }
+        TorrentOptions { bind: true, dht: true, trackers: true, listen_ip: None, listen_ip6: None, natpmp: None, initial_peers: Vec::new() }
     }
 }
 
@@ -645,4 +649,31 @@ mod windows_binding {
         // An index reads back as the address 0.0.0.<index>, in network order.
         assert_eq!(get(IP_MULTICAST_IF), index.to_be(), "multicast goes out of the bound network");
     }
+}
+
+/// Start asking the router to forward the torrents' port by NAT-PMP, if the port is to
+/// be forwarded: from the network's own address, bound to it, to its gateway.
+pub fn start_natpmp(net: &Net, opts: &TorrentOptions, listen: Listen, port: u16, report: impl Fn(crate::natpmp::State) + Send + Sync + 'static) -> Option<crate::natpmp::Forward> {
+    if !listen.upnp {
+        return None;
+    }
+    let gateway = match opts.natpmp {
+        Some(g) => g,
+        None if opts.bind => SocketAddr::from((net.gateway?, crate::natpmp::PORT)),
+        None => return None,
+    };
+    let local = match opts.listen_ip {
+        Some(IpAddr::V4(a)) => a,
+        _ => net.ip,
+    };
+    let device = opts
+        .bind
+        .then(|| if cfg!(windows) { net.index.to_string() } else { net.device.clone() })
+        .filter(|d| !d.is_empty())
+        .and_then(|d| librqbit_dualstack_sockets::BindDevice::new_from_name(&d).ok());
+    if opts.bind && device.is_none() {
+        // Unbound, it could leave by another network.
+        return None;
+    }
+    crate::natpmp::Forward::start(local, device, gateway, port, report).ok()
 }

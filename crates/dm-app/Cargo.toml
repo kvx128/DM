@@ -31,6 +31,8 @@ futures-util = "0.3.34"
 librqbit = { version = "9.1.0", default-features = false }
 librqbit-core = { version = "9.1.0", default-features = false, features = ["sha1-crypto-hash"] }
 librqbit-sha1-wrapper = { version = "9.1.0", default-features = false, features = ["sha1-crypto-hash"] }
+# NAT-PMP's socket, bound to the torrents' network like librqbit's own (patched).
+librqbit-dualstack-sockets = "0.7"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2", features = ["tray-icon"] }
@@ -59,7 +61,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 axum = "0.8.9"
 bytes = "1.12.2"
 hex = "0.4.3"
-librqbit-dualstack-sockets = "0.7"
 sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["full"] }
 
