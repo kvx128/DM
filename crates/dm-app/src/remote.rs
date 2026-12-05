@@ -301,6 +301,7 @@ commands! { q;
     set_cap(name: String, limit: Option<u64>, period: crate::caps::Period) => q.set_cap(&name, limit.map(|l| (l, period)));
     set_schedule(schedule: crate::schedule::Schedule) => q.set_schedule(schedule);
     set_torrent_limits(limits: t::SpeedLimits) => q.set_torrent_limits(limits);
+    set_encryption(encryption: crate::manager::DmEncryption) => ok(q.set_encryption(encryption));
     set_watch_folder(folder: Option<String>) => q.set_watch_folder(folder);
     set_blocklist(source: Option<String>) => q.set_blocklist(source);
     update_blocklist() => q.update_blocklist().await;

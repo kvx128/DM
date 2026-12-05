@@ -564,6 +564,8 @@ impl TorrentStateLive {
         let options = PeerConnectionOptions {
             connect_timeout: state.shared.options.peer_connect_timeout,
             read_write_timeout: state.shared.options.peer_read_write_timeout,
+            // dm patch: encrypted or not, as the session is set now.
+            dm_encryption: state.shared.session.upgrade().map(|s| s.dm_encryption()).unwrap_or_default(),
             ..Default::default()
         };
         let peer_connection = PeerConnection::new(

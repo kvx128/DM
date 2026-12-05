@@ -9,6 +9,7 @@ use chrono::{NaiveDate, NaiveDateTime};
 use dm_core::mirrors::{Found, MirrorGroup, Tested};
 use dm_core::{DATA_CAP_REACHED, Link, LinkInfo, LinkProgress, Options, Progress, RateLimit, Summary};
 use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session};
+pub use librqbit::dm_mse::DmEncryption;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -461,6 +462,7 @@ pub struct View {
     pub schedule_next: Option<String>,
     pub when_done: WhenDone,
     pub torrent_limits: SpeedLimits,
+    pub encryption: DmEncryption,
     /// What new torrents share by default.
     pub seed_default: SeedRule,
     /// Torrents' port setting, and the port they listen on now (while they run).
@@ -503,6 +505,9 @@ struct Saved {
     schedule: Schedule,
     #[serde(default)]
     torrent_limits: SpeedLimits,
+    /// None: never set (encrypted peers are taken; dm connects plainly).
+    #[serde(default)]
+    encryption: Option<DmEncryption>,
     #[serde(default)]
     listen: Listen,
     #[serde(default)]
@@ -1073,6 +1078,7 @@ struct Inner {
     sched_open: bool,
     when_done: WhenDone,
     torrent_limits: SpeedLimits,
+    encryption: DmEncryption,
     listen: Listen,
     seed_default: SeedRule,
     watch: Option<PathBuf>,
@@ -1314,6 +1320,7 @@ impl Manager {
                 sched_open: schedule.open(now),
                 when_done: WhenDone::Nothing,
                 torrent_limits: saved.torrent_limits.check().unwrap_or_default(),
+                encryption: saved.encryption.unwrap_or(DmEncryption::Allow),
                 listen: saved.listen,
                 seed_default: saved.seed_default.check().unwrap_or_default(),
                 watch: saved.watch,
@@ -2121,6 +2128,21 @@ impl Manager {
         Ok(())
     }
 
+    /// When peer connections are encrypted (connections made from now on).
+    pub fn set_encryption(&self, e: DmEncryption) {
+        let mut g = self.lock();
+        g.encryption = e;
+        self.save(&mut g);
+        drop(g);
+        let me = self.me.clone();
+        self.rt.spawn(async move {
+            let Some(m) = me.upgrade() else { return };
+            if let Some((_, s)) = &*m.swarm.lock().await {
+                s.dm_set_encryption(m.lock().encryption);
+            }
+        });
+    }
+
     /// Speed limits for all torrents together; running ones slow down at once.
     pub fn set_torrent_limits(&self, l: SpeedLimits) -> Result<(), String> {
         let l = l.check()?;
@@ -2751,6 +2773,7 @@ impl Manager {
             schedule_next,
             when_done: g.when_done,
             torrent_limits: g.torrent_limits,
+            encryption: g.encryption,
             seed_default: g.seed_default,
             listen: g.listen,
             listening: g.listening,
@@ -3271,6 +3294,7 @@ impl Manager {
             (g.torrent_limits, g.listen, g.block.list.clone())
         };
         let s = torrents::new_session(net, &opts, limits, listen, block, self.folder.clone(), self.keep().as_deref()).await?;
+        s.dm_set_encryption(self.lock().encryption);
         let port = s.listen_addr().map(|a| a.port());
         self.lock().listening = port;
         if let Some(port) = port {
@@ -3557,6 +3581,7 @@ impl Manager {
             caps: g.caps.iter().map(|(n, c)| (n.clone(), c.saved())).collect(),
             schedule: g.schedule,
             torrent_limits: g.torrent_limits,
+            encryption: Some(g.encryption),
             listen: g.listen,
             seed_default: g.seed_default,
             watch: g.watch.clone(),

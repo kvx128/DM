@@ -2894,3 +2894,138 @@ async fn super_seeding_offers_one_piece_at_a_time() {
     let saved = std::fs::read_to_string(d.join("state.json")).unwrap();
     assert!(saved.contains("\"super_seed\": false"));
 }
+
+/// RC4 as MSE uses it, against the published test vectors.
+#[test]
+fn rc4_matches_the_test_vectors() {
+    for (key, text, want) in [
+        ("Key", "Plaintext", "bbf316e8d940af0ad3"),
+        ("Wiki", "pedia", "1021bf0420"),
+        ("Secret", "Attack at dawn", "45a01f645fc35b383552544b9bf5"),
+    ] {
+        let mut b = text.as_bytes().to_vec();
+        librqbit::dm_mse::Rc4::raw(key.as_bytes()).apply(&mut b);
+        assert_eq!(hex::encode(&b), want, "{key}");
+    }
+}
+
+/// Encrypted connections (MSE) between dm and a seeder, as each side is set: a seeder
+/// that requires encryption gives only to an encrypting dm, and a dm that requires it
+/// takes only from an encrypting seeder; "prefer" falls back to plain; "allow" still
+/// takes plain peers. The seeder has other torrents too: the encrypted handshake names
+/// the right one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn encrypted_connections_as_each_side_is_set() {
+    use librqbit::dm_mse::DmEncryption::*;
+    let d = dir("t-enc");
+    let (bytes, seed, addr, ..) = seeder(&d).await;
+    for n in 0..3 {
+        let src = d.join(format!("other{n}"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("x.bin"), vec![n as u8; 40_000]).unwrap();
+        let made = librqbit::create_torrent(
+            &src,
+            librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(16 * 1024) },
+            &librqbit::spawn_utils::BlockingSpawner::new(2),
+        )
+        .await
+        .unwrap();
+        seed.add_torrent(
+            AddTorrent::from_bytes(made.as_bytes().unwrap().to_vec()),
+            Some(AddTorrentOptions { output_folder: Some(src.display().to_string()), overwrite: true, ..Default::default() }),
+        )
+        .await
+        .unwrap();
+    }
+
+    let try_with = |name: &str, theirs, mine| {
+        seed.dm_set_encryption(theirs);
+        let m = manager(&d.join(name));
+        m.set_torrent_options(local_torrents(vec![addr]));
+        m.set_encryption(mine);
+        let id = add_t(&m, &bytes, &d.join(name).join("got"), None, 0.0);
+        (m, id)
+    };
+    for (name, theirs, mine) in [("rr", Require, Require), ("op", Off, Prefer), ("ao", Allow, Off), ("ra", Prefer, Require)] {
+        let (m, id) = try_with(name, theirs, mine);
+        wait_for(&format!("{name}: done"), || job(&m, id).state == State::Done).await;
+        m.remove(id);
+    }
+    for (name, theirs, mine) in [("ra2", Require, Allow), ("or", Off, Require)] {
+        let (m, id) = try_with(name, theirs, mine);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert_eq!(job(&m, id).done, 0, "{name}: nothing comes");
+        m.remove(id);
+    }
+
+    let m = manager(&d.join("rr"));
+    assert_eq!(m.view().encryption, Require, "kept");
+    assert_eq!(manager(&d.join("fresh")).view().encryption, Allow, "taken by default");
+}
+
+/// A libtorrent peer (tests/libtorrent_peer.py) and the lines it prints, once it listens.
+#[allow(clippy::zombie_processes)] // The caller ends it.
+fn libtorrent_peer(args: &[&str]) -> (std::process::Child, std::io::Lines<std::io::BufReader<std::process::ChildStdout>>, u16) {
+    use std::io::BufRead;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("libtorrent_peer.py");
+    let py = std::env::var("PYTHON").unwrap_or_else(|_| "python3".into());
+    let mut child = std::process::Command::new(py)
+        .arg(script)
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python with libtorrent's bindings");
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    loop {
+        let line = lines.next().expect("the peer starts").unwrap();
+        println!("libtorrent peer: {line}");
+        if let Some(p) = line.strip_prefix("port ") {
+            return (child, lines, p.trim().parse().unwrap());
+        }
+    }
+}
+
+/// Encrypted connections with libtorrent, which implements MSE independently: it is set
+/// to encrypt (RC4) or refuse. dm takes a torrent from it, and gives one to it. Needs
+/// python3 with libtorrent's bindings (CI installs python3-libtorrent on Linux).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn libtorrent_peers_encrypted() {
+    use librqbit::dm_mse::DmEncryption::*;
+    let d = dir("t-lt");
+    let (bytes, seed, ..) = seeder(&d).await;
+    seed.stop().await;
+    let tfile = d.join("movie.torrent");
+    std::fs::write(&tfile, &bytes).unwrap();
+
+    let (mut lt, _, port) = libtorrent_peer(&["seed", &tfile.display().to_string(), &d.join("seed").display().to_string()]);
+    let lt_addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let plain = manager(&d.join("plain"));
+    plain.set_torrent_options(local_torrents(vec![lt_addr]));
+    plain.set_encryption(Off);
+    let pid = add_t(&plain, &bytes, &d.join("plain").join("got"), None, 0.0);
+    let m = manager(&d.join("enc"));
+    m.set_torrent_options(local_torrents(vec![lt_addr]));
+    m.set_encryption(Require);
+    let id = add_t(&m, &bytes, &d.join("enc").join("got"), None, 100.0);
+    wait_for("from libtorrent", || job(&m, id).state == State::Done).await;
+    assert_eq!(job(&plain, pid).done, 0, "libtorrent refuses plain connections");
+    lt.kill().unwrap();
+    let _ = lt.wait();
+
+    let port = m.view().listening.expect("dm listens");
+    let to = d.join("lt-got");
+    let (mut lt, mut lines, _) = libtorrent_peer(&["get", &tfile.display().to_string(), &to.display().to_string(), &port.to_string()]);
+    let done = tokio::task::spawn_blocking(move || {
+        lines.any(|l| {
+            let l = l.unwrap();
+            println!("libtorrent peer: {l}");
+            l == "done"
+        })
+    })
+    .await
+    .unwrap();
+    let _ = lt.kill();
+    assert!(done, "libtorrent took the torrent from dm");
+    assert_eq!(std::fs::read(to.join("movie").join("a.bin")).unwrap(), std::fs::read(d.join("seed").join("movie").join("a.bin")).unwrap());
+}

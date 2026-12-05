@@ -50,6 +50,8 @@ pub use bitv_factory::FolderBitVFactory;
 mod chunk_tracker;
 mod create_torrent_file;
 mod dht_utils;
+/// dm patch: protocol encryption.
+pub mod dm_mse;
 mod error;
 pub mod file_info;
 mod file_ops;

@@ -140,6 +140,8 @@ pub struct Session {
 
     /// dm patch: replaceable while the session runs (see `dm_set_blocklist`).
     pub blocklist: arc_swap::ArcSwap<IpRanges>,
+    /// dm patch: protocol encryption (a `DmEncryption`), changeable while it runs.
+    dm_encryption: std::sync::atomic::AtomicU8,
     pub allowlist: Option<IpRanges>,
 
     // Monitoring / tracing / logging
@@ -588,6 +590,15 @@ impl Session {
         self.blocklist.store(list);
     }
 
+    /// dm patch: when connections are encrypted (new connections; off at first).
+    pub fn dm_set_encryption(&self, e: crate::dm_mse::DmEncryption) {
+        self.dm_encryption.store(e.to_u8(), Ordering::Relaxed);
+    }
+
+    pub fn dm_encryption(&self) -> crate::dm_mse::DmEncryption {
+        crate::dm_mse::DmEncryption::from_u8(self.dm_encryption.load(Ordering::Relaxed))
+    }
+
     /// Create a new session with default options.
     /// The passed in folder will be used as a default unless overridden per torrent.
     /// It will run a DHT server/client, a TCP listener and .
@@ -863,6 +874,7 @@ impl Session {
                 #[cfg(feature = "disable-upload")]
                 _disable_upload: opts.disable_upload,
                 blocklist,
+            dm_encryption: std::sync::atomic::AtomicU8::new(0),
                 allowlist,
                 lsd,
             });
@@ -974,7 +986,7 @@ impl Session {
         self: Arc<Self>,
         addr: SocketAddr,
         kind: ConnectionKind,
-        mut reader: BoxAsyncReadVectored,
+        reader: BoxAsyncReadVectored,
         writer: BoxAsyncWrite,
     ) -> anyhow::Result<(Arc<TorrentStateLive>, CheckedIncomingConnection)> {
         let rwtimeout = self
@@ -998,12 +1010,27 @@ impl Session {
             bail!("Incoming ip {incoming_ip} is not in allowlist");
         }
 
+        // dm patch: an encrypted connection is taken in first (a plain one passes through).
+        let policy = self.dm_encryption();
+        let (mut reader, writer, encrypted_for) = if policy == crate::dm_mse::DmEncryption::Off {
+            (reader, writer, None)
+        } else {
+            let torrents = || self.db.read().torrents.values().map(|t| t.info_hash()).collect();
+            tokio::time::timeout(rwtimeout * 3, crate::dm_mse::accept(reader, writer, policy, torrents))
+                .await
+                .context("encrypted handshake timed out")?
+                .context("encrypted handshake")?
+        };
+
         let mut read_buf = ReadBuf::new();
         let h = read_buf
             .read_handshake(&mut reader, rwtimeout)
             .await
             .context("error reading handshake")?;
         trace!("received handshake from {addr}: {:?}", h);
+        if encrypted_for.is_some_and(|e| e != h.info_hash) {
+            bail!("encrypted for one torrent, a handshake for another");
+        }
 
         if h.peer_id == self.peer_id {
             bail!("seems like we are connecting to ourselves, ignoring");
@@ -1110,6 +1137,8 @@ impl Session {
             max_request_window: other
                 .max_request_window
                 .or(self.peer_opts.max_request_window),
+            // dm patch: set per connection, from the session's setting.
+            dm_encryption: other.dm_encryption,
         }
     }
 

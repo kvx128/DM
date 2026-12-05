@@ -78,6 +78,10 @@ pub struct PeerConnectionOptions {
     #[serde_as(as = "Option<serde_with::DurationSeconds>")]
     pub keep_alive_interval: Option<Duration>,
 
+    /// dm patch: whether connections made are encrypted.
+    #[serde(default)]
+    pub dm_encryption: crate::dm_mse::DmEncryption,
+
     /// The most chunk requests to keep outstanding per peer (default 128, and
     /// never more than the peer's reqq). A newly needed piece, such as the
     /// one at a stream's read position after a seek, is requested only after
@@ -224,12 +228,34 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .unwrap_or_else(|| Duration::from_secs(10));
 
         let now = Instant::now();
-        let (ckind, mut read, mut write) = with_timeout(
+        let (ckind, read, write) = with_timeout(
             "connecting",
             connect_timeout,
             self.connector.connect(self.addr),
         )
         .await?;
+
+        // dm patch: encrypted first, when asked; when only preferred, plain if that fails.
+        use crate::dm_mse::DmEncryption;
+        let enc = self.options.dm_encryption;
+        let (ckind, mut read, mut write) = if matches!(enc, DmEncryption::Prefer | DmEncryption::Require) {
+            let tried = with_timeout(
+                "encrypting",
+                rwtimeout * 3,
+                crate::dm_mse::connect(read, write, self.info_hash).map_err(Error::Anyhow),
+            )
+            .await;
+            match tried {
+                Ok((r, w)) => (ckind, r, w),
+                Err(e) if enc == DmEncryption::Prefer => {
+                    debug!("encrypted handshake failed ({e:#}); connecting without");
+                    with_timeout("connecting", connect_timeout, self.connector.connect(self.addr)).await?
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            (ckind, read, write)
+        };
 
         async move {
             self.handler.on_connected(now.elapsed());

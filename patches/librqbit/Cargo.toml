@@ -227,6 +227,10 @@ features = ["uio"]
 version = "8"
 optional = true
 
+[dependencies.num-bigint]
+# dm patch: Diffie-Hellman for protocol encryption (dm_mse.rs).
+version = "0.4"
+
 [dependencies.parking_lot]
 version = "0.12"
 

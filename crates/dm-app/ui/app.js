@@ -2251,6 +2251,7 @@ async function openSettings() {
   if (!remote) try { $("s-autostart").checked = settingsAutostart = !!await call("autostart"); } catch (e) { $("s-autostart").checked = settingsAutostart = false; }
   fillRemote();
   fillBlock();
+  $("s-enc").value = view.encryption || "allow";
   $("s-folder").value = view.folder || "";
   $("s-bycat").checked = !!view.by_category;
   $("s-wdown").value = view.web_limit ? String(Math.round(view.web_limit / 1024)) : "";
@@ -2410,6 +2411,7 @@ $("settings-form").addEventListener("submit", async (e) => {
     await saveProxy();
     if (!remote && $("s-autostart").checked !== settingsAutostart) await call("set_autostart", { on: $("s-autostart").checked });
     await saveRemote();
+    if ($("s-enc").value !== (view.encryption || "allow")) await call("set_encryption", { encryption: $("s-enc").value });
     const block = $("s-block").value.trim() || null;
     if (block !== (view.blocklist?.source ?? null)) await call("set_blocklist", { source: block });
     const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
@@ -2632,7 +2634,7 @@ function previewBackend() {
     switch (cmd) {
       case "state": return { jobs: (() => { let q = 0; return s.jobs.map((j) => ({ ...j, queue: j.state === "done" ? null : ++q })); })(), networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
-        torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
+        torrent_limits: s.torrent_limits, encryption: s.encryption ?? "allow", web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
         proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [],
         listen: s.listen || { port: null, upnp: true }, seed_default: s.seed_default || { ratio: 1, time: null }, listening: (s.listen && s.listen.port) || 51413,
         watch: s.watch || null, watch_error: s.watch_error || null,
@@ -2798,6 +2800,7 @@ function previewBackend() {
       case "set_watch_folder":
         if (a.folder && !/^([a-z]:[\\/]|[\\/])/i.test(a.folder)) throw "Give the watch folder's full path";
         s.watch = a.folder; s.watch_error = null; return;
+      case "set_encryption": s.encryption = a.encryption; return;
       case "set_torrent_limits":
         if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         s.torrent_limits = a.limits; return;

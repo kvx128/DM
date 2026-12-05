@@ -590,6 +590,12 @@ fn set_schedule(q: State<'_, Queue>, schedule: crate::schedule::Schedule) -> Res
     q.set_schedule(schedule)
 }
 
+/// When torrent peer connections are encrypted: off, allow, prefer or require.
+#[tauri::command]
+fn set_encryption(q: State<'_, Queue>, encryption: crate::manager::DmEncryption) {
+    q.set_encryption(encryption)
+}
+
 #[tauri::command]
 fn set_torrent_limits(q: State<'_, Queue>, limits: crate::torrents::SpeedLimits) -> Result<(), String> {
     q.set_torrent_limits(limits)
@@ -1094,6 +1100,7 @@ pub fn run() {
             power_now,
             can_power,
             set_torrent_limits,
+            set_encryption,
             set_web_limit,
             set_limit,
             set_folder,

@@ -309,6 +309,16 @@
           <input type="text" id="s-watch" placeholder="none" spellcheck="false" aria-label="Watch folder">
           <span class="muted small" id="s-watch-note"></span>
         </div>
+        <label class="field">
+          <span>Encryption with torrent peers</span>
+          <select id="s-enc">
+            <option value="allow">Take encrypted peers; connect plainly</option>
+            <option value="prefer">Prefer encrypted (plain when a peer can't)</option>
+            <option value="require">Encrypted only (fewer peers)</option>
+            <option value="off">Off</option>
+          </select>
+          <span class="muted small">It hides what is shared from your network provider, not whom you share with.</span>
+        </label>
         <div class="field">
           <span>IP block list for torrents</span>
           <div class="row tight">

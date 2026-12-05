@@ -53,5 +53,12 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
+      # Protocol encryption against another implementation of it: libtorrent's.
+      - name: Encryption with libtorrent
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-libtorrent
+          cargo test --locked -p dm-app --lib libtorrent_peers_encrypted -- --ignored --nocapture
+
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
