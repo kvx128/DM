@@ -589,6 +589,11 @@ fn set_torrent_limits(q: State<'_, Queue>, limits: crate::torrents::SpeedLimits)
 }
 
 #[tauri::command]
+fn set_torrent_limit(q: State<'_, Queue>, id: u64, limits: crate::torrents::SpeedLimits) -> Result<(), String> {
+    q.set_torrent_limit(id, limits)
+}
+
+#[tauri::command]
 fn duplicate(q: State<'_, Queue>, url: String) -> Option<crate::manager::JobView> {
     q.duplicate(&url)
 }
@@ -989,6 +994,7 @@ pub fn run() {
             set_priority,
             set_trackers,
             move_torrent,
+            set_torrent_limit,
             set_login,
             remove_login,
             autostart,

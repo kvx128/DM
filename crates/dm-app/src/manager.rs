@@ -366,6 +366,8 @@ pub struct TorrentView {
     pub network: Option<String>,
     /// Checking the data already on disk.
     pub checking: bool,
+    /// Its own speed limits.
+    pub limits: SpeedLimits,
     /// Its files are being moved to another folder.
     pub moving: bool,
     /// Why the last move failed.
@@ -577,6 +579,8 @@ struct SavedTorrent {
     #[serde(default)]
     priority: BTreeMap<usize, Priority>,
     #[serde(default)]
+    limits: SpeedLimits,
+    #[serde(default)]
     uploaded: u64,
 }
 
@@ -681,6 +685,8 @@ struct Tor {
     /// The pieces it had at the last report.
     piece_map: Vec<u8>,
     piece_count: u32,
+    /// Its own speed limits (beside those for all torrents).
+    limits: SpeedLimits,
     /// The folder to move to once it has stopped; moving now; why a move failed.
     move_to: Option<PathBuf>,
     moving: bool,
@@ -717,6 +723,7 @@ impl Tor {
             priority: BTreeMap::new(),
             piece_map: Vec::new(),
             piece_count: 0,
+            limits: SpeedLimits::default(),
             move_to: None,
             moving: false,
             move_error: None,
@@ -917,6 +924,7 @@ impl Job {
             piece_count: t.piece_count,
             network: t.net.clone().filter(|_| running),
             checking: t.checking && running,
+            limits: t.limits,
             moving: t.moving || t.move_to.is_some(),
             move_error: t.move_error.clone(),
         })
@@ -1184,6 +1192,7 @@ impl Manager {
                     seed_time: st.seed_time,
                     seeded_secs: st.seeded_secs,
                     priority: st.priority,
+                    limits: st.limits,
                     uploaded: st.uploaded,
                     ..Tor::new(
                         &Info {
@@ -2101,11 +2110,40 @@ impl Manager {
         let mut g = self.lock();
         let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return Err("No such download".into()) };
         if j.t.is_some() {
-            return Err("Torrents share the torrent speed limits (in Settings)".into());
+            return Err("A torrent has its own limits, for download and upload".into());
         }
         j.limit = limit;
         j.limiter.set_rate(limit.unwrap_or(0).into());
         self.save(&mut g);
+        Ok(())
+    }
+
+    /// A torrent's own speed limits, beside those for all torrents. A running one
+    /// takes them at once.
+    pub fn set_torrent_limit(&self, id: u64, l: SpeedLimits) -> Result<(), String> {
+        let l = l.check()?;
+        let mut g = self.lock();
+        let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
+        let running = j.task.is_some();
+        let t = j.t.as_mut().ok_or("Only torrents have limits each way")?;
+        t.limits = l;
+        let hash = t.info_hash.clone();
+        self.save(&mut g);
+        drop(g);
+        if running {
+            let me = self.me.clone();
+            self.rt.spawn(async move {
+                let Some(m) = me.upgrade() else { return };
+                let sw = m.swarm.lock().await;
+                let Some((_, s)) = &*sw else { return };
+                let Ok(h) = librqbit_core::hash_id::Id20::from_str(&hash) else { return };
+                // The newest setting, should two changes cross.
+                let Some(l) = m.lock().jobs.iter().find(|j| j.id == id).and_then(|j| j.t.as_ref()).map(|t| t.limits) else { return };
+                if let Some(handle) = s.get(h.into()) {
+                    handle.dm_set_ratelimits(l.config());
+                }
+            });
+        }
         Ok(())
     }
 
@@ -2947,6 +2985,7 @@ impl Manager {
             dm_file_order: Some(t.file_order()),
             // The list as the user has it (trackers can be added and removed).
             dm_trackers: Some(t.trackers.clone()),
+            ratelimits: t.limits.config(),
             ..Default::default()
         };
         // Asked to check every file: what fast resume noted goes first. (A stopped
@@ -3284,6 +3323,7 @@ impl Manager {
                         seed_time: t.seed_time,
                         seeded_secs: t.seeded_secs + t.seed_mark.map_or(0.0, |m| m.elapsed().as_secs_f64()),
                         priority: t.priority.clone(),
+                        limits: t.limits,
                         uploaded: t.uploaded(),
                     }),
                 })

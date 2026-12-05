@@ -932,7 +932,7 @@ Torrents:
 - [x] Details: the peers, trackers (add and remove) and pieces of a torrent.
 - [x] Move a torrent, finished or running, to another folder (right-click → Move to…). A running one stops, its files move, and it starts again from what fast resume noted; one that isn't running moves at once. Files are renamed where they can be, else copied and deleted (another drive). All or nothing: if a file is already at the new place nothing moves, and after a failure the files already moved go back; the row then says why. A torrent can't be removed while its files move. Tests: a finished torrent moves and its old folder goes; a move onto an existing file is refused with everything left in place; a torrent moved while downloading finishes at the new place (fails if the stop doesn't move it). Web downloads can't be moved yet.
 - [ ] A watch folder: .torrent files saved there are added.
-- [ ] Per-torrent speed limits.
+- [x] Per-torrent speed limits, download and upload (right-click → Speed limit…, which shows both for torrents), beside the limits for all torrents in Settings. Kept with the queue; given to librqbit when the torrent starts (its own per-torrent limiter) and changed while it runs by a dm patch (librqbit had no call for that). Test: held to 128 KiB/s, it has at most 640 KiB after 3 s; lifting the limit while it runs lets it finish within 15 s (fails without the patch, as the rest would take over 25 s). The upload limit takes the same path but has no test of its own.
 - [ ] IPv6 peers and local peer discovery.
 
 ### Tier 2: less common, or large

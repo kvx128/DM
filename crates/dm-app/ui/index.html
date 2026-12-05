@@ -511,10 +511,14 @@
       </header>
       <div class="dlg-body">
         <label class="field">
-          <span>At most</span>
+          <span id="limit-down-label">At most</span>
           <div class="row tight"><input type="number" id="limit-kib" min="16" step="1" placeholder="no limit"> KiB/s</div>
         </label>
-        <p class="muted small">Leave empty for no limit; at least 16 KiB/s. The limit for all web downloads (in Settings) applies too.</p>
+        <label class="field" id="limit-up-row" hidden>
+          <span>Upload at most (torrents)</span>
+          <div class="row tight"><input type="number" id="limit-up-kib" min="16" step="1" placeholder="no limit"> KiB/s</div>
+        </label>
+        <p class="muted small" id="limit-note"></p>
         <p class="error" id="limit-error" hidden></p>
       </div>
       <footer class="dlg-foot">

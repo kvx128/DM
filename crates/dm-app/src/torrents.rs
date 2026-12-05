@@ -261,7 +261,7 @@ impl SpeedLimits {
         Ok(self)
     }
 
-    fn config(self) -> librqbit::limits::LimitsConfig {
+    pub(crate) fn config(self) -> librqbit::limits::LimitsConfig {
         librqbit::limits::LimitsConfig {
             download_bps: self.down.and_then(std::num::NonZeroU32::new),
             upload_bps: self.up.and_then(std::num::NonZeroU32::new),

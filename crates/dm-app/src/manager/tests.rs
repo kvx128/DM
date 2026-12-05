@@ -870,6 +870,44 @@ async fn torrents_move_to_another_folder() {
     seed.stop().await;
 }
 
+/// A torrent's own speed limit holds it back, and lifting it while it runs takes effect
+/// at once (librqbit patch: it had no way to change a running torrent's limits).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_has_its_own_speed_limits() {
+    let d = dir("t-limit");
+    let (bytes, seed, seed_addr, a, b) = seeder(&d).await;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    let id = add_t(&m, &bytes, &d.join("dl"), None, 0.0);
+    m.pause(id);
+    let slow = SpeedLimits { down: Some(128 * 1024), up: Some(64 * 1024) };
+    assert!(m.set_torrent_limit(id, SpeedLimits { down: Some(1024), up: None }).is_err(), "below 16 KiB/s");
+    assert!(m.set_limit(id, Some(64 * 1024)).is_err(), "not the web downloads' limit");
+    m.set_torrent_limit(id, slow).unwrap();
+    assert_eq!(job(&m, id).torrent.unwrap().limits, slow);
+
+    m.resume(id);
+    wait_for("started", || job(&m, id).done > 0).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    // 128 KiB/s for 3 s, and a second's worth that the limiter lets through at once.
+    let done = job(&m, id).done;
+    assert!(done <= 640 * 1024, "held back: {done} bytes after 3 s");
+
+    // At 128 KiB/s the rest would take over 25 s: longer than wait_for waits.
+    m.set_torrent_limit(id, SpeedLimits::default()).unwrap();
+    wait_for("finished once the limit is lifted", || job(&m, id).state == State::Done).await;
+    let dl = d.join("dl").join("movie");
+    assert_eq!(std::fs::read(dl.join("a.bin")).unwrap(), a);
+    assert_eq!(std::fs::read(dl.join("b.bin")).unwrap(), b);
+
+    // Kept with the queue.
+    m.set_torrent_limit(id, slow).unwrap();
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(job(&m, id).torrent.unwrap().limits, slow);
+    seed.stop().await;
+}
+
 /// Priorities: files of high priority download first, set before starting or while
 /// running. (librqbit takes files one after another, so the order shows.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

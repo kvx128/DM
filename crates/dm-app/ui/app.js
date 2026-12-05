@@ -783,9 +783,8 @@ function fillLogins() {
 }
 $("s-login-add").addEventListener("click", () => openLogin(null));
 
-// A web download's own speed limit
+// A download's own speed limit (a torrent's: download and upload).
 
-let limitIds = [];
 // Sharing rules of finished torrents (right-click → Sharing).
 let seedIds = [];
 function openSeed(js) {
@@ -833,22 +832,43 @@ $("move-form").addEventListener("submit", async (e) => {
   }
 });
 
+// A field in KiB/s: the same value for all, or empty.
+function kibField(id, vals) {
+  const u = [...new Set(vals.map((v) => v ?? null))];
+  $(id).value = u.length === 1 && u[0] ? String(Math.round(u[0] / 1024)) : "";
+}
+function kibValue(id) {
+  const v = $(id).value.trim();
+  return v === "" ? null : Math.round(Number(v) * 1024);
+}
+
+let limitJobs = [];
 function openLimit(js) {
-  limitIds = js.map((j) => j.id);
+  limitJobs = js.map((j) => ({ id: j.id, torrent: j.kind === "torrent" }));
+  const ts = js.filter((j) => j.kind === "torrent");
   $("limit-error").hidden = true;
   $("limit-title").textContent = js.length === 1 ? `Speed limit: ${js[0].name}` : `Speed limit: ${js.length} downloads`;
-  const lims = [...new Set(js.map((j) => j.limit ?? null))];
-  $("limit-kib").value = lims.length === 1 && lims[0] ? String(Math.round(lims[0] / 1024)) : "";
+  kibField("limit-kib", js.map((j) => (j.kind === "torrent" ? j.limits?.down : j.limit)));
+  kibField("limit-up-kib", ts.map((j) => j.limits?.up));
+  $("limit-up-row").hidden = !ts.length;
+  $("limit-down-label").textContent = ts.length ? "Download at most" : "At most";
+  setText($("limit-note"), "Leave empty for no limit; at least 16 KiB/s. " +
+    (ts.length === js.length ? "The limits for all torrents (in Settings) apply too." :
+      ts.length ? "The limits for all web downloads and for all torrents (in Settings) apply too." :
+        "The limit for all web downloads (in Settings) applies too."));
   $("dlg-limit").showModal();
   $("limit-kib").focus();
 }
 
 $("limit-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const v = $("limit-kib").value.trim();
-  const limit = v === "" ? null : Math.round(Number(v) * 1024);
+  const limit = kibValue("limit-kib");
+  const up = kibValue("limit-up-kib");
   try {
-    for (const id of limitIds) await call("set_limit", { id, limit });
+    for (const j of limitJobs) {
+      if (j.torrent) await call("set_torrent_limit", { id: j.id, limits: { down: limit, up } });
+      else await call("set_limit", { id: j.id, limit });
+    }
     $("dlg-limit").close();
     refresh();
   } catch (err) {
@@ -857,6 +877,9 @@ $("limit-form").addEventListener("submit", async (e) => {
 });
 
 // Context menu
+
+// Web downloads that aren't finished, and torrents (which may share when finished).
+const limitable = (j) => j.kind === "torrent" || (j.kind === "http" && j.state !== "done");
 
 function openMenu(x, y) {
   const js = sel();
@@ -884,7 +907,7 @@ function openMenu(x, y) {
     ["Ask for peers now", "", js.some((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)),
       () => act("reannounce", js.filter((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)).map((j) => j.id))
         .then(() => toast("Asking the trackers and the DHT for peers"))],
-    ["Speed limit…", "", js.some((j) => j.kind === "http" && j.state !== "done"), () => openLimit(js.filter((j) => j.kind === "http" && j.state !== "done"))],
+    ["Speed limit…", "", js.some(limitable), () => openLimit(js.filter(limitable))],
     ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
     ["Copy link", "", one && !!one.url, () => copy(one.url)],
     ["Copy SHA-256", "", one && !!one.sha256, () => copy(one.sha256)],
@@ -2191,6 +2214,10 @@ function previewBackend() {
       case "set_listen":
         if (a.listen.port !== null && a.listen.port < 1024) throw "Choose a port from 1024 to 65535";
         s.listen = a.listen; return;
+      case "set_torrent_limit": {
+        if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
+        const j = job(a.id); if (j) j.limits = a.limits; return;
+      }
       case "set_torrent_limits":
         if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         s.torrent_limits = a.limits; return;

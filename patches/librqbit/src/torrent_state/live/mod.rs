@@ -87,7 +87,7 @@ use crate::{
     Error,
     chunk_tracker::{ChunkMarkingResult, ChunkTracker, HaveNeededSelected},
     file_ops::FileOps,
-    limits::Limits,
+    limits::{Limits, LimitsConfig},
     peer_connection::{
         PeerConnection, PeerConnectionHandler, PeerConnectionOptions, WriterRequest,
     },
@@ -800,6 +800,12 @@ impl TorrentStateLive {
     }
 
     /// dm patch: download these files first, in this order; the rest by name.
+    /// dm patch: see `ManagedTorrent::dm_set_ratelimits`.
+    pub(crate) fn dm_set_ratelimits(&self, l: LimitsConfig) {
+        self.ratelimits.set_download_bps(l.download_bps);
+        self.ratelimits.set_upload_bps(l.upload_bps);
+    }
+
     pub(crate) fn dm_set_file_order(&self, first: &[usize]) {
         let order = dm_file_order(&self.metadata.file_infos, first);
         self.lock_write("dm_set_file_order").file_priorities = order;

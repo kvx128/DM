@@ -640,6 +640,14 @@ impl ManagedTorrent {
         Ok(())
     }
 
+    /// dm patch: change the torrent's own speed limits while it runs (it starts with
+    /// `AddTorrentOptions::ratelimits`).
+    pub fn dm_set_ratelimits(&self, l: LimitsConfig) {
+        if let Some(live) = self.live() {
+            live.dm_set_ratelimits(l);
+        }
+    }
+
     pub(crate) fn update_only_files(&self, only_files: &HashSet<usize>) -> anyhow::Result<()> {
         let metadata = self.metadata.load();
         let metadata = metadata.as_ref().context("torrent is not resolved")?;
