@@ -3029,3 +3029,35 @@ async fn libtorrent_peers_encrypted() {
     assert!(done, "libtorrent took the torrent from dm");
     assert_eq!(std::fs::read(to.join("movie").join("a.bin")).unwrap(), std::fs::read(d.join("seed").join("movie").join("a.bin")).unwrap());
 }
+
+/// A torrent made from files has one hash per piece: none extra when the files fill
+/// whole pieces (libtorrent refuses such a torrent), and the last partial piece's even
+/// when an empty file comes last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn made_torrents_have_one_hash_per_piece() {
+    const PIECE: usize = 256 * 1024;
+    let d = dir("t-hashes");
+    for (name, files, pieces) in [
+        ("whole", vec![("a.bin", 3 * PIECE), ("b.bin", PIECE)], 4),
+        ("part", vec![("a.bin", 3 * PIECE), ("b.bin", 100)], 4),
+        ("empty-last", vec![("a.bin", PIECE + 5), ("z.bin", 0)], 2),
+        ("one-whole", vec![("only.bin", 2 * PIECE)], 2),
+    ] {
+        let src = d.join(name);
+        std::fs::create_dir_all(&src).unwrap();
+        for (f, len) in &files {
+            std::fs::write(src.join(f), vec![7u8; *len]).unwrap();
+        }
+        let from = if files.len() == 1 { src.join(files[0].0) } else { src.clone() };
+        let made = librqbit::create_torrent(
+            &from,
+            librqbit::CreateTorrentOptions { name: None, trackers: vec![], piece_length: Some(PIECE as u32) },
+            &librqbit::spawn_utils::BlockingSpawner::new(2),
+        )
+        .await
+        .unwrap();
+        let bytes = made.as_bytes().unwrap();
+        let t = librqbit_core::torrent_metainfo::torrent_from_bytes(&bytes).unwrap();
+        assert_eq!(t.info.data.pieces.as_ref().len(), pieces * 20, "{name}");
+    }
+}

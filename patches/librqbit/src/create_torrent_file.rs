@@ -154,7 +154,11 @@ async fn create_torrent_raw<'a>(
         }
     }
 
-    if remaining_piece_length > 0 && length > 0 {
+    // dm patch: the last piece's hash only if it has data. (It was added whenever the
+    // last file wasn't empty, so a total that is a whole number of pieces got one hash
+    // too many, which libtorrent refuses; and a partial piece before an empty last file
+    // got none.)
+    if remaining_piece_length < piece_length {
         piece_hashes.extend_from_slice(&piece_checksum.finish());
     }
     Ok(CreateTorrentRawResult {
