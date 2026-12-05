@@ -141,14 +141,14 @@ const POWER_WARNING: Duration = Duration::from_secs(60);
 static POWER: Mutex<Option<(WhenDone, Instant)>> = Mutex::new(None);
 
 #[derive(Serialize)]
-struct PowerView {
+pub(crate) struct PowerView {
     action: WhenDone,
     in_secs: u64,
 }
 
 /// The sleep or shutdown coming up, if any (for the window's countdown).
 #[tauri::command]
-fn power_pending() -> Option<PowerView> {
+pub(crate) fn power_pending() -> Option<PowerView> {
     #[cfg(desktop)]
     {
         let g = POWER.lock().unwrap_or_else(|e| e.into_inner());
@@ -159,7 +159,7 @@ fn power_pending() -> Option<PowerView> {
 }
 
 #[tauri::command]
-fn cancel_power() {
+pub(crate) fn cancel_power() {
     #[cfg(desktop)]
     POWER.lock().unwrap_or_else(|e| e.into_inner()).take();
 }
@@ -180,7 +180,7 @@ fn power_now(app: AppHandle) {
 
 /// Whether dm can put this device to sleep or shut it down (not a phone).
 #[tauri::command]
-fn can_power() -> bool {
+pub(crate) fn can_power() -> bool {
     cfg!(desktop)
 }
 
@@ -328,6 +328,13 @@ fn open_args(app: &AppHandle, args: &[String]) {
 #[tauri::command]
 fn set_browser_ask(q: State<'_, Queue>, on: bool) {
     q.set_browser_ask(on)
+}
+
+/// Remote control: on or off, its port, whether other devices may connect, and a new
+/// password (None keeps the one set). Not callable from remote control itself.
+#[tauri::command]
+fn set_remote(q: State<'_, Queue>, on: bool, port: u16, others: bool, password: Option<String>) -> Result<(), String> {
+    q.set_remote(on, port, others, password)
 }
 
 #[tauri::command]
@@ -1000,6 +1007,7 @@ pub fn run() {
             {
             let handle = app.handle().clone();
             rt.spawn(crate::bridge::serve(pipe, server, Arc::new(move |req| on_message(&handle, req))));
+            rt.spawn(crate::remote::run(q.clone()));
 
             tray(app)?;
             let handle = app.handle().clone();
@@ -1091,6 +1099,7 @@ pub fn run() {
             take_intents,
             set_browser_ask,
             set_close_to_tray,
+            set_remote,
             set_clipboard,
             set_proxy,
             set_listen,

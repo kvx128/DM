@@ -71,9 +71,12 @@ impl Manager {
             }
             *m = Some(Making { total, hashed: hashed.clone(), cancel: cancel.clone() });
         }
+        // Whoever asked may go away (a remote client hanging up drops this future): the
+        // reading then stops, and another torrent can be made.
+        let done = Done(self, cancel.clone());
         let options = n.options.clone();
         let made = tokio::task::spawn_blocking(move || maketorrent::create(&options, &hashed, &cancel)).await;
-        *self.making.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        drop(done);
         let c = made.map_err(|e| format!("Making the torrent failed: {e}"))??;
 
         if let Some(dir) = save_to.parent() {
@@ -134,6 +137,16 @@ impl Manager {
         if let Some(m) = self.making.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             m.cancel.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+/// Clears the torrent being made, and stops its reading, when dropped.
+struct Done<'a>(&'a Manager, Arc<AtomicBool>);
+
+impl Drop for Done<'_> {
+    fn drop(&mut self) {
+        self.1.store(true, Ordering::Relaxed);
+        *self.0.making.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 

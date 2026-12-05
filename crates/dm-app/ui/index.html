@@ -265,10 +265,10 @@
         <div class="field">
           <span>Browser and window</span>
           <label class="check"><input type="checkbox" id="s-browser-ask"> Show this dialog for links caught in the browser (off: they start at once)</label>
-          <label class="check"><input type="checkbox" id="s-tray"> The close button keeps dm running in the tray (quit from the tray icon's menu)</label>
-          <label class="check"><input type="checkbox" id="s-autostart"> Start dm when I sign in, in the tray</label>
+          <label class="check" data-desktop><input type="checkbox" id="s-tray"> The close button keeps dm running in the tray (quit from the tray icon's menu)</label>
+          <label class="check" data-desktop><input type="checkbox" id="s-autostart"> Start dm when I sign in, in the tray</label>
           <label class="check"><input type="checkbox" id="s-notify"> Notify me when a download finishes or fails</label>
-          <label class="check"><input type="checkbox" id="s-clipboard"> Offer links to files I copy in other programs (and magnet links)</label>
+          <label class="check" data-desktop><input type="checkbox" id="s-clipboard"> Offer links to files I copy in other programs (and magnet links)</label>
           <span class="muted small">The dm extension for Chrome, Edge and Firefox hands downloads, .torrent files and magnet links to dm. It's in the <code>extension</code> folder where dm is installed.</span>
         </div>
         <div class="field">
@@ -308,6 +308,18 @@
           <span>Watch folder</span>
           <input type="text" id="s-watch" placeholder="none" spellcheck="false" aria-label="Watch folder">
           <span class="muted small" id="s-watch-note"></span>
+        </div>
+        <div class="field" id="s-remote-field" hidden>
+          <span>Remote control (dm's page in a browser)</span>
+          <div class="row tight checks" style="align-items: center">
+            <label class="check"><input type="checkbox" id="s-remote-on"> On</label>
+            <label class="limit">Port <input type="number" id="s-remote-port" min="1024" max="65535" step="1"></label>
+            <label class="limit">Password <input type="password" id="s-remote-pass" autocomplete="new-password"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="s-remote-others"> Other devices at home may use it too (not only this computer)</label>
+          <div class="remote-addresses" id="s-remote-addresses"></div>
+          <span class="muted small" id="s-remote-note"></span>
+          <div class="row" id="s-remote-out" hidden><button type="button" class="link small" id="s-logout">Log out of dm here</button></div>
         </div>
         <div class="field" id="s-proxy-field">
           <span>Proxy for web downloads (torrents don't use it)</span>
@@ -539,6 +551,24 @@
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-dm-login" class="dialog">
+    <form method="dialog" id="dm-login-form">
+      <header class="dlg-head">
+        <h2>Log in to dm</h2>
+      </header>
+      <div class="dlg-body">
+        <label class="field"><span>Password (the one set in Settings on the computer dm runs on)</span>
+          <input id="dl-pass" type="password" autocomplete="current-password" required>
+        </label>
+        <p class="error" id="dl-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="submit" class="btn primary" id="dl-go">Log in</button>
       </footer>
     </form>
   </dialog>

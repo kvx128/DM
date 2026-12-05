@@ -387,6 +387,8 @@ input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var
 .feed-items { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; }
 .feed-items.short { max-height: 160px; }
 .minibar.wide { width: 220px; }
+.remote-addresses { display: flex; flex-wrap: wrap; gap: 6px; }
+.remote-addresses code { user-select: all; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; }
 #cr-magnet { flex: 1; width: auto; }
 .feed-items.tall { max-height: 300px; min-height: 60px; }
 #sr-table td.t { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

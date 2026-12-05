@@ -5,7 +5,10 @@
 // ---------------------------------------------------------------------------
 
 const tauri = window.__TAURI__;
-const call = tauri ? (cmd, args) => tauri.core.invoke(cmd, args) : previewBackend();
+// dm's own server says so when it serves this page (remote control): the page then calls
+// dm over HTTP. Opened any other way, it shows sample data.
+const remote = !tauri && window.dmRemote === true;
+const call = tauri ? (cmd, args) => tauri.core.invoke(cmd, args) : remote ? remoteBackend() : previewBackend();
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -532,7 +535,8 @@ function onRowClick(e, id) {
 function onRowDouble(id) {
   const j = view.jobs.find((x) => x.id === id);
   if (!j) return;
-  if (j.state === "done") call("open_file", { id }).catch(() => call("reveal", { id }).catch((e) => toast(String(e))));
+  if (j.state === "done" && remote) toast("Open it on the computer dm runs on");
+  else if (j.state === "done") call("open_file", { id }).catch(() => call("reveal", { id }).catch((e) => toast(String(e))));
   else if (pausable(j)) act("pause", [id]);
   else if (resumable(j)) act("resume", [id]);
 }
@@ -1239,8 +1243,8 @@ function openMenu(x, y) {
   const canPause = js.some(pausable);
   const canResume = js.some(resumable);
   const items = [
-    ["Open", "Enter", one && one.state === "done", () => call("open_file", { id: one.id }).catch((e) => toast(String(e)))],
-    ["Show in folder", "", !!one, () => call("reveal", { id: one.id }).catch((e) => toast(String(e)))],
+    ["Open", "Enter", !remote && one && one.state === "done", () => call("open_file", { id: one.id }).catch((e) => toast(String(e)))],
+    ["Show in folder", "", !remote && !!one, () => call("reveal", { id: one.id }).catch((e) => toast(String(e)))],
     null,
     ["Resume", "Space", canResume, () => act("resume", js.filter(resumable).map((j) => j.id))],
     ["Pause", "Space", canPause, () => act("pause", js.filter(pausable).map((j) => j.id))],
@@ -1756,7 +1760,7 @@ function syncDoneNote() {
 }
 $("sch-done").addEventListener("change", syncDoneNote);
 // A phone can't be put to sleep or shut down by dm.
-if (tauri) call("can_power").then((can) => {
+if (tauri || remote) call("can_power").then((can) => {
   if (!can) for (const o of $("sch-done").querySelectorAll("[data-power]")) o.remove();
   // Nor can a phone's downloads go through a proxy yet.
   if (!can) $("s-proxy-field").hidden = true;
@@ -1804,7 +1808,14 @@ $("pw-now").addEventListener("click", async () => {
 // Escape is Cancel too.
 $("dlg-power").addEventListener("cancel", (e) => { e.preventDefault(); $("power-form").requestSubmit(); });
 if (tauri?.event) tauri.event.listen("dm://power", showPower);
-if (tauri) showPower();
+if (tauri || remote) showPower();
+// The window is told when a countdown starts; a remote page looks now and then. It can't
+// skip the minute.
+if (remote) {
+  setInterval(() => { if (!$("dlg-power").open) showPower(); }, 5000);
+  $("pw-now").hidden = true;
+  for (const e of document.querySelectorAll("[data-desktop]")) e.hidden = true;
+}
 
 function openSchedule() {
   const s = view.schedule || { on: false, days: 0x7f, start: 0, stop: 360 };
@@ -2233,7 +2244,8 @@ async function openSettings() {
   $("s-clipboard").checked = view.clipboard ?? true;
   fillProxy();
   fillLogins();
-  try { $("s-autostart").checked = settingsAutostart = !!await call("autostart"); } catch (e) { $("s-autostart").checked = settingsAutostart = false; }
+  if (!remote) try { $("s-autostart").checked = settingsAutostart = !!await call("autostart"); } catch (e) { $("s-autostart").checked = settingsAutostart = false; }
+  fillRemote();
   $("s-folder").value = view.folder || "";
   $("s-bycat").checked = !!view.by_category;
   $("s-wdown").value = view.web_limit ? String(Math.round(view.web_limit / 1024)) : "";
@@ -2303,6 +2315,43 @@ async function saveProxy() {
   return call("set_proxy", { proxy: { kind, host: $("s-proxy-host").value.trim(), port, user, password }, skip });
 }
 
+// Remote control (Settings): changed only in the window, never from a remote page.
+function fillRemote() {
+  const r = view.remote;
+  $("s-remote-field").hidden = !r?.possible;
+  if (!r?.possible) return;
+  $("s-remote-on").checked = r.on;
+  $("s-remote-port").value = String(r.port);
+  $("s-remote-others").checked = r.others;
+  $("s-remote-pass").value = "";
+  $("s-remote-pass").placeholder = r.has_password ? "unchanged" : "at least 8 characters";
+  for (const id of ["s-remote-on", "s-remote-port", "s-remote-others", "s-remote-pass"]) $(id).disabled = remote;
+  $("s-remote-out").hidden = !remote;
+  $("s-remote-addresses").replaceChildren(...(r.on ? r.addresses : []).map((a) => el("code", null, a)));
+  setText($("s-remote-note"), remote
+    ? "You are using dm remotely. Remote control's settings are changed on the computer dm runs on."
+    : (r.error ? `${r.error}. ` : r.on && r.addresses.length ? "Open one of these in a browser. " : "") +
+      "Other devices connect from home networks only (private addresses), never over a phone or mobile connection, and not over IPv6. " +
+      "It is plain HTTP: the password and everything you do cross the network unencrypted, so allow other devices only on a network you trust. " +
+      "Whoever has the password can add downloads to any folder dm can write to, and share any file on this computer as a torrent.");
+}
+
+async function saveRemote() {
+  const r = view.remote;
+  if (remote || !r?.possible) return;
+  const on = $("s-remote-on").checked, others = $("s-remote-others").checked, password = $("s-remote-pass").value;
+  const port = Number($("s-remote-port").value);
+  if (on === r.on && port === r.port && others === r.others && !password) return;
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw "Remote control: choose a port from 1024 to 65535";
+  await call("set_remote", { on, port, others, password: password || null });
+}
+
+$("s-logout").addEventListener("click", async () => {
+  await fetch("/api/logout", { method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("dm-token") || ""}` } }).catch(() => {});
+  localStorage.removeItem("dm-token");
+  location.reload();
+});
+
 // Whether dm starts with the system, as the system said when Settings opened.
 let settingsAutostart = false;
 
@@ -2319,11 +2368,12 @@ $("settings-form").addEventListener("submit", async (e) => {
     await call("set_mirror_groups", { groups: textToGroups($("s-groups").value) });
     await call("set_lookup_network", { name: $("s-lookup").value || null });
     await call("set_browser_ask", { on: $("s-browser-ask").checked });
-    await call("set_close_to_tray", { on: $("s-tray").checked });
+    if (!remote) await call("set_close_to_tray", { on: $("s-tray").checked });
     await call("set_notify", { on: $("s-notify").checked });
-    await call("set_clipboard", { on: $("s-clipboard").checked });
+    if (!remote) await call("set_clipboard", { on: $("s-clipboard").checked });
     await saveProxy();
-    if ($("s-autostart").checked !== settingsAutostart) await call("set_autostart", { on: $("s-autostart").checked });
+    if (!remote && $("s-autostart").checked !== settingsAutostart) await call("set_autostart", { on: $("s-autostart").checked });
+    await saveRemote();
     const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
     const folder = $("s-folder").value.trim();
     await call("set_folder", { folder: folder && folder !== view.system_folder ? folder : null, byCategory: $("s-bycat").checked });
@@ -2429,6 +2479,50 @@ takeIntents();
 // Preview backend: sample data for looking at the page in a plain browser.
 // ---------------------------------------------------------------------------
 
+// Remote control: each command is a POST to dm's server, with the login's token. Without a
+// valid one, the page asks for the password (once, however many calls are waiting).
+function remoteBackend() {
+  let asking = null;
+  const logIn = () => asking ??= new Promise((done) => {
+    const d = $("dlg-dm-login");
+    $("dl-error").hidden = true;
+    $("dl-pass").value = "";
+    d.addEventListener("cancel", (e) => e.preventDefault());
+    $("dm-login-form").onsubmit = async (e) => {
+      e.preventDefault();
+      $("dl-go").disabled = true;
+      try {
+        const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("dl-pass").value }) });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw body.error || `dm answered ${r.status}`;
+        localStorage.setItem("dm-token", body.token);
+        d.close();
+        asking = null;
+        done();
+      } catch (err) {
+        showErr("dl-error", String(err));
+      } finally {
+        $("dl-go").disabled = false;
+      }
+    };
+    if (!d.open) d.showModal();
+    $("dl-pass").focus();
+  });
+  return async (cmd, args) => {
+    for (;;) {
+      const r = await fetch(`/api/${cmd}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("dm-token") || ""}` },
+        body: JSON.stringify(args ?? {}),
+      });
+      if (r.status === 401) { await logIn(); continue; }
+      const body = await r.json().catch(() => null);
+      if (!r.ok) throw body?.error || `dm answered ${r.status}`;
+      return body;
+    }
+  };
+}
+
 function previewBackend() {
   const now = Date.now() / 1000;
   const MiB = 1 << 20;
@@ -2504,6 +2598,8 @@ function previewBackend() {
         proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [],
         listen: s.listen || { port: null, upnp: true }, seed_default: s.seed_default || { ratio: 1, time: null }, listening: (s.listen && s.listen.port) || 51413,
         watch: s.watch || null, watch_error: s.watch_error || null,
+        remote: { possible: true, on: !!s.remote_on, port: s.remote_port || 8765, others: !!s.remote_others, has_password: !!s.remote_pass, error: null,
+          addresses: s.remote_on ? ["http://127.0.0.1:" + (s.remote_port || 8765) + "/", ...(s.remote_others ? ["http://192.168.1.5:" + (s.remote_port || 8765) + "/"] : [])] : [] },
         forwarded: s.listen && s.listen.upnp === false ? null : `the router forwards 203.0.113.5:${(s.listen && s.listen.port) || 51413} (NAT-PMP)` };
       case "set_notify": s.notify = a.on; return;
       case "set_clipboard": s.clipboard = a.on; return;
@@ -2652,6 +2748,11 @@ function previewBackend() {
             { title: `${q} 23.10 desktop amd64`, torrent: "https://indexer.example/dl/3", page: null, size: null, seeders: null, leechers: null, date: null, source: on[0].name }] };
       }
       case "fetch_result": return { bytes: null, magnet: a.url.startsWith("magnet:") ? a.url : "magnet:?xt=urn:btih:" + "b".repeat(40) };
+      case "set_remote":
+        if (a.password && a.password.length < 8) throw "The password needs at least 8 characters";
+        if (a.on && !a.password && !s.remote_pass) throw "Choose a password first";
+        if (a.password) s.remote_pass = true;
+        s.remote_on = a.on; s.remote_port = a.port; s.remote_others = a.others; return;
       case "set_watch_folder":
         if (a.folder && !/^([a-z]:[\\/]|[\\/])/i.test(a.folder)) throw "Give the watch folder's full path";
         s.watch = a.folder; s.watch_error = null; return;

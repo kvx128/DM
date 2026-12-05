@@ -471,6 +471,7 @@ pub struct View {
     /// The folder whose .torrent files are added, and the last one that couldn't be.
     pub watch: Option<String>,
     pub watch_error: Option<String>,
+    pub remote: RemoteView,
 }
 
 /// What survives a restart.
@@ -529,6 +530,8 @@ struct Saved {
     proxy_skip: BTreeSet<String>,
     #[serde(default)]
     logins: Vec<SavedLogin>,
+    #[serde(default)]
+    remote: Option<remote::SavedRemote>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1082,6 +1085,8 @@ struct Inner {
     proxy_skip: BTreeSet<String>,
     /// Site logins, by host.
     logins: BTreeMap<String, Login>,
+    /// Remote control's settings and logins.
+    remote: remote::Remote,
 }
 
 impl Inner {
@@ -1321,6 +1326,7 @@ impl Manager {
                         Some((l.site, Login { user: l.user, pass }))
                     })
                     .collect(),
+                remote: remote::Remote::load(saved.remote),
             }),
             rt,
             discover,
@@ -2702,6 +2708,7 @@ impl Manager {
             web_limit: g.web_limit,
             watch: g.watch.as_ref().map(|w| w.display().to_string()),
             watch_error: g.watch_error.clone(),
+            remote: self.remote_view_in(&mut g),
         }
     }
 
@@ -3518,6 +3525,7 @@ impl Manager {
                     Some(SavedLogin { site: site.clone(), user: l.user.clone(), sealed })
                 })
                 .collect(),
+            remote: Some(g.remote.saved()),
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {
@@ -3605,8 +3613,10 @@ fn per_network(links: &[LinkProgress]) -> Vec<NetLive> {
 
 mod create;
 mod feeds;
+mod remote;
 mod search;
 pub use create::{CreatedView, MakingView, NewCreate};
+pub use remote::{private_peer, Bind, LoginError, RemoteView, DEFAULT_PORT as REMOTE_PORT};
 pub use feeds::{FeedView, FeedsView, ItemView, Matched};
 pub use search::{Asked, Fetched, SearchHit, SearchResults, SearchSourceView};
 

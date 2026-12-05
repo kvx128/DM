@@ -2615,6 +2615,30 @@ async fn search_asks_every_source_once() {
     assert!(seen.lock().unwrap().is_empty());
 }
 
+/// A caller that goes away (a remote client hanging up) doesn't leave a torrent "being
+/// made" for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_given_up_on_can_be_made_again() {
+    use crate::maketorrent::CreateOptions;
+    let d = dir("t-create-drop");
+    let big = d.join("big.bin");
+    std::fs::write(&big, vec![7u8; 96 << 20]).unwrap();
+    let m = manager(&d);
+    let new = |save: &str| NewCreate {
+        options: CreateOptions { path: big.display().to_string(), ..Default::default() },
+        save_to: d.join(save).display().to_string(),
+        seed: false,
+        seed_ratio: 1.0,
+        seed_time: None,
+    };
+    let gone = tokio::time::timeout(Duration::from_millis(20), m.create_torrent(new("a.torrent"))).await;
+    assert!(gone.is_err(), "still reading when given up on");
+    assert!(m.creating().is_none(), "not left being made");
+    assert!(!d.join("a.torrent").exists());
+    let c = m.create_torrent(new("b.torrent")).await.unwrap();
+    assert_eq!(c.total, 96 << 20);
+}
+
 /// A torrent made of the user's files is saved, shared at once from where the files
 /// are (nothing copied or changed), and a peer gets the files from dm.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

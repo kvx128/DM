@@ -10,6 +10,8 @@ pub mod clipboard;
 pub mod manager;
 pub mod maketorrent;
 pub mod natpmp;
+#[cfg(desktop)]
+pub mod remote;
 pub mod rss;
 pub mod schedule;
 pub mod secret;
