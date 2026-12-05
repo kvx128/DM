@@ -705,7 +705,11 @@ async fn a_torrent_started_again_trusts_the_pieces_it_noted() {
     // The only peer leaves. The note now says the last piece (in b.bin) is missing,
     // though it is on disk: only a torrent that trusts its note thinks so.
     seed.stop().await;
-    std::fs::write(&noted, [0xff, 0xfe]).unwrap();
+    // A new file renamed over the note: the old one's last flush (librqbit writes it
+    // out when the torrent is dropped, perhaps after this) goes to the file replaced.
+    let edited = noted.with_extension("edited");
+    std::fs::write(&edited, [0xff, 0xfe]).unwrap();
+    std::fs::rename(&edited, &noted).unwrap();
     let b_done = |m: &Manager| {
         let t = job(m, id).torrent.unwrap();
         (t.checking, t.files.iter().find(|f| f.path == "b.bin").unwrap().done)
