@@ -185,6 +185,21 @@ impl Default for TorrentOptions {
     }
 }
 
+/// How torrents take peers that connect to dm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listen {
+    /// The port to listen on; None: a new one each time torrents start.
+    pub port: Option<u16>,
+    /// Ask the router (UPnP) to forward the port, on the torrents' network only.
+    pub upnp: bool,
+}
+
+impl Default for Listen {
+    fn default() -> Self {
+        Listen { port: None, upnp: true }
+    }
+}
+
 /// Speed limits for all torrents together, in bytes per second (None: no limit).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpeedLimits {
@@ -223,6 +238,7 @@ pub async fn new_session(
     net: &Net,
     opts: &TorrentOptions,
     limits: SpeedLimits,
+    listen: Listen,
     folder: PathBuf,
 ) -> Result<Arc<Session>, String> {
     // librqbit's HTTPS client (trackers) uses the rustls provider dm installs.
@@ -238,8 +254,10 @@ pub async fn new_session(
         bind_local_ip: opts.bind.then_some(IpAddr::V4(net.ip)),
         disable_trackers: !opts.trackers,
         listen: Some(ListenerOptions {
-            listen_addr: SocketAddr::new(listen_ip, 0),
-            enable_upnp_port_forwarding: false,
+            listen_addr: SocketAddr::new(listen_ip, listen.port.unwrap_or(0)),
+            // The router of the network the session is bound to (librqbit looks for it
+            // on that interface); a 60 s lease, renewed while torrents run.
+            enable_upnp_port_forwarding: listen.upnp && opts.bind,
             ipv4_only: true,
             ..Default::default()
         }),
@@ -250,7 +268,20 @@ pub async fn new_session(
         ratelimits: limits.config(),
         ..Default::default()
     };
-    Session::new_with_opts(folder, so).await.map_err(|e| format!("Couldn't start BitTorrent on {}: {e:#}", net.name))
+    Session::new_with_opts(folder, so).await.map_err(|e| {
+        let e = format!("{e:#}");
+        // Linux and macOS: "address already in use". Windows: 10048, or 10013 when the
+        // holder took it exclusively or Windows keeps the port for itself.
+        let taken = ["in use", "10048", "only one usage", "10013", "access permissions"]
+            .iter()
+            .any(|w| e.to_ascii_lowercase().contains(w));
+        match listen.port {
+            Some(p) if taken => format!(
+                "Port {p} can't be used: another program has it, or the system keeps it. Choose another for torrents in Settings"
+            ),
+            _ => format!("Couldn't start BitTorrent on {}: {e}", net.name),
+        }
+    })
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -399,5 +430,35 @@ pub fn delete_files(out_folder: &Path, files: &[TFile], own_folder: bool) {
     for d in dirs {
         // Only if empty: never a folder that holds anything else.
         let _ = std::fs::remove_dir(d);
+    }
+}
+
+/// Torrent sockets bound to a network on Windows (the patched librqbit-dualstack-sockets).
+#[cfg(all(test, windows))]
+mod windows_binding {
+    use librqbit_dualstack_sockets::{BindDevice, BindOpts, UdpSocket};
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{getsockopt, IPPROTO_IP, IP_MULTICAST_IF, IP_UNICAST_IF};
+
+    /// A bound UDP socket also sends multicast (UPnP's search for the router) out of its
+    /// network: IP_UNICAST_IF alone leaves multicast to the system's default interface,
+    /// which could be a phone.
+    #[tokio::test]
+    async fn udp_multicast_leaves_by_the_bound_network() {
+        let index = dm_core::discover().into_iter().find(|n| n.ipv4.is_some()).map(|n| n.index).expect("a network with IPv4");
+        let bd = BindDevice::new_from_name(&index.to_string()).unwrap();
+        let s = UdpSocket::bind_udp("0.0.0.0:0".parse().unwrap(), BindOpts { device: Some(&bd), ..Default::default() }).unwrap();
+        let get = |opt: i32| {
+            let (mut v, mut len) = (0u32, std::mem::size_of::<u32>() as i32);
+            // SAFETY: a live socket, and a u32 buffer whose size is passed along.
+            let r = unsafe { getsockopt(s.socket().as_raw_socket() as usize, IPPROTO_IP, opt, (&mut v as *mut u32).cast(), &mut len) };
+            assert_eq!(r, 0, "{}", std::io::Error::last_os_error());
+            v
+        };
+        // Windows reads IP_UNICAST_IF back in host order, though it's set in network order.
+        assert_eq!(get(IP_UNICAST_IF), index);
+        // Without the patch's IP_MULTICAST_IF this is 0: the system's default interface.
+        // An index reads back as the address 0.0.0.<index>, in network order.
+        assert_eq!(get(IP_MULTICAST_IF), index.to_be(), "multicast goes out of the bound network");
     }
 }

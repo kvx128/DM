@@ -398,6 +398,11 @@ fn remove_login(q: State<'_, Queue>, site: String) {
 }
 
 #[tauri::command]
+fn set_listen(q: State<'_, Queue>, listen: crate::torrents::Listen) -> Result<(), String> {
+    q.set_listen(listen)
+}
+
+#[tauri::command]
 fn set_proxy(q: State<'_, Queue>, proxy: Option<crate::manager::ProxyInput>, skip: Vec<String>) -> Result<(), String> {
     q.set_proxy(proxy, skip)
 }
@@ -935,6 +940,7 @@ pub fn run() {
             set_close_to_tray,
             set_clipboard,
             set_proxy,
+            set_listen,
             set_login,
             remove_login,
             autostart,

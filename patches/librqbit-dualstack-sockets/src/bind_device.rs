@@ -80,6 +80,20 @@ impl BindDevice {
         }
         set_u32(sref, IPPROTO_IP, IP_UNICAST_IF, self.index.get().to_be())
     }
+
+    /// dm patch: IP_UNICAST_IF leaves multicast alone (UPnP's SSDP search is multicast),
+    /// so a UDP socket also gets IP_MULTICAST_IF / IPV6_MULTICAST_IF. The IPv4 option takes
+    /// an index as 0.x.x.x in network byte order; the IPv6 one, the index in host order.
+    #[cfg(windows)]
+    pub fn bind_multicast_sref(&self, sref: &socket2::Socket, is_v6: bool) -> crate::Result<()> {
+        use windows_sys::Win32::Networking::WinSock::{
+            IP_MULTICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_MULTICAST_IF,
+        };
+        if is_v6 {
+            set_u32(sref, IPPROTO_IPV6, IPV6_MULTICAST_IF, self.index.get())?;
+        }
+        set_u32(sref, IPPROTO_IP, IP_MULTICAST_IF, self.index.get().to_be())
+    }
 }
 
 #[cfg(windows)]

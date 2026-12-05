@@ -1734,6 +1734,12 @@ async function openSettings() {
   const lim = view.torrent_limits || {};
   $("s-tdown").value = lim.down ? String(Math.round(lim.down / 1024)) : "";
   $("s-tup").value = lim.up ? String(Math.round(lim.up / 1024)) : "";
+  const listen = view.listen || { port: null, upnp: true };
+  $("s-tport").value = listen.port ? String(listen.port) : "";
+  $("s-upnp").checked = !!listen.upnp;
+  setText($("s-tport-note"), (view.listening ? `Listening on port ${view.listening} now. ` : "") +
+    "A fixed port, forwarded by the router, lets more peers reach dm. Only the torrents' network's router is asked; " +
+    "a change applies when torrents next start after all have stopped.");
   try { $("s-groups").value = groupsToText(await call("mirror_groups")); } catch (e) { $("s-groups").value = ""; }
   $("dlg-settings").showModal();
 }
@@ -1811,6 +1817,10 @@ $("settings-form").addEventListener("submit", async (e) => {
     await call("set_folder", { folder: folder && folder !== view.system_folder ? folder : null, byCategory: $("s-bycat").checked });
     await call("set_web_limit", { limit: kib("s-wdown") });
     await call("set_torrent_limits", { limits: { down: kib("s-tdown"), up: kib("s-tup") } });
+    const tport = $("s-tport").value.trim();
+    const port = tport === "" ? null : Number(tport);
+    if (port !== null && (!Number.isInteger(port) || port < 1024 || port > 65535)) throw "Choose a port from 1024 to 65535";
+    await call("set_listen", { listen: { port, upnp: $("s-upnp").checked } });
     $("dlg-settings").close();
     refresh();
   } catch (err) {
@@ -1968,7 +1978,8 @@ function previewBackend() {
       case "state": return { jobs: (() => { let q = 0; return s.jobs.map((j) => ({ ...j, queue: j.state === "done" ? null : ++q })); })(), networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
         torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
-        proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [] };
+        proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [],
+        listen: s.listen || { port: null, upnp: true }, listening: (s.listen && s.listen.port) || 51413 };
       case "set_notify": s.notify = a.on; return;
       case "set_clipboard": s.clipboard = a.on; return;
       case "set_login": {
@@ -2014,6 +2025,9 @@ function previewBackend() {
         if (a.limit !== null && a.limit < 16384) throw "A speed limit must be at least 16 KiB/s";
         const j = s.jobs.find((x) => x.id === a.id); if (j) j.limit = a.limit; return;
       }
+      case "set_listen":
+        if (a.listen.port !== null && a.listen.port < 1024) throw "Choose a port from 1024 to 65535";
+        s.listen = a.listen; return;
       case "set_torrent_limits":
         if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         s.torrent_limits = a.limits; return;

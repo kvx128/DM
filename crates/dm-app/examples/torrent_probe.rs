@@ -1,4 +1,4 @@
-//! Runs one torrent in the app's kind of session (bound to one interface, DHT and
+//! Runs one torrent in the app's kind of session (bound to one interface; DHT, UPnP and
 //! trackers on) and prints what it reaches every few seconds.
 //!
 //!     cargo run -p dm-app --example torrent_probe -- <ifIndex> <ipv4> <magnet or .torrent path> <seconds> <out folder> [file index,...]
@@ -20,7 +20,7 @@ async fn main() {
     let only: Option<Vec<usize>> = a.get(5).map(|s| s.split(',').map(|x| x.parse().unwrap()).collect());
     std::fs::create_dir_all(&out).unwrap();
 
-    let session = match torrents::new_session(&net, &TorrentOptions::default(), Default::default(), out.clone()).await {
+    let session = match torrents::new_session(&net, &TorrentOptions::default(), Default::default(), Default::default(), out.clone()).await {
         Ok(s) => s,
         Err(e) => {
             println!("session didn't start: {e}");

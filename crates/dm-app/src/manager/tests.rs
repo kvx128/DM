@@ -633,6 +633,38 @@ async fn torrent_downloads_shares_to_its_ratio_and_is_kept() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrents_listen_on_the_port_chosen_and_it_is_kept() {
+    let d = dir("t-port");
+    let (bytes, seed, seed_addr, ..) = seeder(&d).await;
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let m = manager(&d);
+    assert_eq!(m.view().listen, Listen { port: None, upnp: true });
+    assert!(m.set_listen(Listen { port: Some(80), upnp: false }).is_err(), "below 1024 is refused");
+    let port = free();
+    m.set_listen(Listen { port: Some(port), upnp: false }).unwrap();
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    let id = add_t(&m, &bytes, &d.join("dl"), None, 0.0);
+    wait_for("torrent downloaded", || job(&m, id).state == State::Done).await;
+    assert_eq!(m.view().listening, Some(port));
+    wait_for("session stopped", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
+    assert_eq!(m.view().listening, None, "no session, no port");
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(m.view().listen, Listen { port: Some(port), upnp: false }, "kept");
+
+    // A port another program holds: the torrent says so, and which setting to change.
+    m.remove(id);
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    m.set_listen(Listen { port: Some(held.local_addr().unwrap().port()), upnp: false }).unwrap();
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    let id = add_t(&m, &bytes, &d.join("dl2"), None, 0.0);
+    wait_for("torrent failed", || job(&m, id).state == State::Failed).await;
+    let e = job(&m, id).error.unwrap();
+    assert!(e.starts_with(&format!("Port {} can't be used", held.local_addr().unwrap().port())), "{e}");
+    seed.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn torrent_file_choice_and_removal() {
     let d = dir("t-pick");
     let (bytes, seed, seed_addr, a, _) = seeder(&d).await;
@@ -742,7 +774,7 @@ async fn added_paused_starts_nothing() {
 }
 
 /// The real thing on this machine: a session bound to the first network that isn't a
-/// phone, with DHT and trackers off (so it sends nothing). It must start, and listen on
+/// phone, with DHT, trackers and UPnP off (so it sends nothing). It must start, and listen on
 /// that network's address. `cargo test -p dm-app -- --ignored bound_session`
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a real network interface"]
@@ -753,7 +785,7 @@ async fn bound_session_starts_on_a_real_network() {
         .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone() }))
         .expect("a non-mobile network");
     let opts = TorrentOptions { dht: false, trackers: false, ..TorrentOptions::default() };
-    let s = torrents::new_session(&net, &opts, SpeedLimits::default(), dir("t-bound")).await.expect("bound session starts");
+    let s = torrents::new_session(&net, &opts, SpeedLimits::default(), Listen { port: None, upnp: false }, dir("t-bound")).await.expect("bound session starts");
     let addr = s.listen_addr().expect("listens");
     assert_eq!(addr.ip(), std::net::IpAddr::V4(net.ip), "listens on {} only", net.name);
     s.stop().await;

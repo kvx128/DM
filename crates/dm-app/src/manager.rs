@@ -3,7 +3,7 @@
 //! each network's data use. It knows nothing about Tauri, so it is tested directly.
 
 use crate::caps::{Cap, CapView, Period, SavedCap};
-use crate::torrents::{self, Info, Meter, Net, NewTorrent, PeerView, Snapshot, SpeedLimits, TFile, TorrentOptions};
+use crate::torrents::{self, Info, Listen, Meter, Net, NewTorrent, PeerView, Snapshot, SpeedLimits, TFile, TorrentOptions};
 use crate::schedule::{Schedule, WhenDone};
 use chrono::{NaiveDate, NaiveDateTime};
 use dm_core::mirrors::{Found, MirrorGroup, Tested};
@@ -444,6 +444,9 @@ pub struct View {
     pub schedule_next: Option<String>,
     pub when_done: WhenDone,
     pub torrent_limits: SpeedLimits,
+    /// Torrents' port setting, and the port they listen on now (while they run).
+    pub listen: Listen,
+    pub listening: Option<u16>,
     /// Bytes per second for all web downloads together.
     pub web_limit: Option<u32>,
 }
@@ -474,6 +477,8 @@ struct Saved {
     schedule: Schedule,
     #[serde(default)]
     torrent_limits: SpeedLimits,
+    #[serde(default)]
+    listen: Listen,
     #[serde(default)]
     web_limit: Option<u32>,
     #[serde(default)]
@@ -948,6 +953,9 @@ struct Inner {
     sched_open: bool,
     when_done: WhenDone,
     torrent_limits: SpeedLimits,
+    listen: Listen,
+    /// The port the torrent session listens on, while there is one.
+    listening: Option<u16>,
     web_limit: Option<u32>,
     /// The chosen download folder (None: the system's).
     folder: Option<PathBuf>,
@@ -1161,6 +1169,8 @@ impl Manager {
                 sched_open: schedule.open(now),
                 when_done: WhenDone::Nothing,
                 torrent_limits: saved.torrent_limits.check().unwrap_or_default(),
+                listen: saved.listen,
+                listening: None,
                 web_limit,
                 folder: saved.folder,
                 by_category: saved.by_category,
@@ -1582,6 +1592,18 @@ impl Manager {
         self.save(&mut g);
         drop(g);
         self.check_schedule();
+        Ok(())
+    }
+
+    /// Torrents' port (None: a new one each time) and UPnP. It applies the next time the
+    /// torrent session starts (when torrents start after all have stopped).
+    pub fn set_listen(&self, l: Listen) -> Result<(), String> {
+        if l.port.is_some_and(|p| p < 1024) {
+            return Err("Choose a port from 1024 to 65535".into());
+        }
+        let mut g = self.lock();
+        g.listen = l;
+        self.save(&mut g);
         Ok(())
     }
 
@@ -2152,6 +2174,8 @@ impl Manager {
             schedule_next,
             when_done: g.when_done,
             torrent_limits: g.torrent_limits,
+            listen: g.listen,
+            listening: g.listening,
             web_limit: g.web_limit,
         }
     }
@@ -2639,10 +2663,15 @@ impl Manager {
             }
             s.stop().await;
             *sw = None;
+            self.lock().listening = None;
         }
         let opts = self.torrent_opts.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let limits = self.lock().torrent_limits;
-        let s = torrents::new_session(net, &opts, limits, self.folder.clone()).await?;
+        let (limits, listen) = {
+            let g = self.lock();
+            (g.torrent_limits, g.listen)
+        };
+        let s = torrents::new_session(net, &opts, limits, listen, self.folder.clone()).await?;
+        self.lock().listening = s.listen_addr().map(|a| a.port());
         *sw = Some((net.clone(), s.clone()));
         Ok(s)
     }
@@ -2666,6 +2695,7 @@ impl Manager {
         }
         if let Some((_, s)) = sw.take() {
             s.stop().await;
+            self.lock().listening = None;
         }
     }
 
@@ -2875,6 +2905,7 @@ impl Manager {
             caps: g.caps.iter().map(|(n, c)| (n.clone(), c.saved())).collect(),
             schedule: g.schedule,
             torrent_limits: g.torrent_limits,
+            listen: g.listen,
             web_limit: g.web_limit,
             folder: g.folder.clone(),
             by_category: g.by_category,

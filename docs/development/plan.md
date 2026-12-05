@@ -923,7 +923,8 @@ Downloads (links):
 
 Torrents:
 
-- [ ] A fixed listening port, opened on the router with UPnP / NAT-PMP.
+- [x] A fixed listening port (Settings; empty: a new one each time), forwarded by the router with UPnP (on by default, 60 s leases renewed while torrents run). Only the torrents' network's router is asked: on Windows the patched socket library now also sets IP_MULTICAST_IF, since IP_UNICAST_IF left the SSDP search to the default interface (a test reads the option back; it was 0 before). A port that's taken says so and names the setting. Not tried against a real router.
+- [ ] NAT-PMP / PCP port mapping (librqbit only does UPnP).
 - [ ] Fast resume: no full re-check of the files after a restart; DHT state kept between runs.
 - [ ] Change which files download after adding, file priorities, and sequential download (watch while it downloads).
 - [ ] Seeding rules: change the ratio after adding, a seeding-time limit, and a default for new torrents.

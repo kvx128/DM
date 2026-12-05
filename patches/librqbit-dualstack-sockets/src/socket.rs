@@ -160,6 +160,10 @@ impl MaybeDualstackSocket<Socket> {
 
         if let Some(bd) = opts.device {
             bd.bind_sref(&socket, addr_kind.is_v6())?;
+            #[cfg(windows)]
+            if is_udp {
+                bd.bind_multicast_sref(&socket, addr_kind.is_v6())?;
+            }
         }
 
         socket.bind(&addr.into()).map_err(|e| {

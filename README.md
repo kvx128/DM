@@ -93,6 +93,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - Magnet links and `.torrent` files, with a choice of which files to download. DHT and trackers.
 - **Seeding to a ratio** (1.0 by default, per torrent), then it stops.
 - **Download and upload speed limits.**
+- **A fixed port**, if you want one, which dm asks the router to forward (UPnP), on the torrents' network only.
 - Torrents are bound to one network that isn't mobile data, so they can't use your phone's data by accident.
 - On Windows, the installer makes `.torrent` files and magnet links open in dm. What opened them before is restored on uninstall.
 
