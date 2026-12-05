@@ -2801,3 +2801,96 @@ async fn a_block_list_from_the_web_is_kept() {
     m.update_blocklist().await.unwrap();
     assert_eq!(asked.load(SeqCst), 2, "fetched when asked");
 }
+
+/// A peer that speaks the wire protocol itself: connected to dm for `hash`, with nothing.
+async fn bare_peer(port: u16, hash: &str) -> tokio::net::TcpStream {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut hs = vec![19u8];
+    hs.extend_from_slice(b"BitTorrent protocol");
+    hs.extend_from_slice(&[0; 8]);
+    hs.extend_from_slice(&hex::decode(hash).unwrap());
+    hs.extend_from_slice(b"-DT0001-bare-peer-01");
+    s.write_all(&hs).await.unwrap();
+    let mut back = [0u8; 68];
+    s.read_exact(&mut back).await.unwrap();
+    assert_eq!(&back[28..48], &hs[28..48], "the same torrent");
+    // Interested (and no bitfield: it has nothing).
+    s.write_all(&[0, 0, 0, 1, 2]).await.unwrap();
+    s
+}
+
+/// The messages that come within `wait` (id and payload; keep-alives left out).
+async fn messages(s: &mut tokio::net::TcpStream, wait: Duration) -> Vec<(u8, Vec<u8>)> {
+    use tokio::io::AsyncReadExt;
+    let mut out = Vec::new();
+    loop {
+        let mut len = [0u8; 4];
+        match tokio::time::timeout(wait, s.read_exact(&mut len)).await {
+            Ok(Ok(_)) => {}
+            _ => return out,
+        }
+        let len = u32::from_be_bytes(len) as usize;
+        if len == 0 {
+            continue;
+        }
+        let mut m = vec![0u8; len];
+        s.read_exact(&mut m).await.unwrap();
+        out.push((m[0], m[1..].to_vec()));
+    }
+}
+
+fn haves(ms: &[(u8, Vec<u8>)]) -> Vec<u32> {
+    ms.iter().filter(|(id, _)| *id == 4).map(|(_, p)| u32::from_be_bytes(p[..4].try_into().unwrap())).collect()
+}
+
+/// Super-seeding as a peer sees it: dm says it has nothing, then offers one piece, and the
+/// next once the peer has that one; off, it says it has everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn super_seeding_offers_one_piece_at_a_time() {
+    use tokio::io::AsyncWriteExt;
+    let d = dir("t-super");
+    let (bytes, _seed, ..) = seeder(&d).await;
+    let hash = torrents::parse_meta(&bytes).unwrap().info_hash;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![]));
+    let id = add_t(&m, &bytes, &d.join("seed"), None, 10.0);
+    wait_for("sharing", || job(&m, id).torrent.unwrap().seeding).await;
+    let port = m.view().listening.expect("listening");
+    m.set_super_seed(id, true).unwrap();
+    wait_for("on", || job(&m, id).torrent.unwrap().super_seed).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut p = bare_peer(port, &hash).await;
+    let first = messages(&mut p, Duration::from_millis(1500)).await;
+    let bitfield = first.iter().find(|(id, _)| *id == 5).map(|(_, b)| b.clone());
+    assert!(bitfield.is_none_or(|b| b.iter().all(|&x| x == 0)), "says it has nothing: {first:?}");
+    let offered = haves(&first);
+    assert_eq!(offered.len(), 1, "one piece offered: {first:?}");
+    // Not yet had: nothing more.
+    assert!(haves(&messages(&mut p, Duration::from_millis(800)).await).is_empty());
+    // "I have it now": the next one.
+    let mut have = vec![0, 0, 0, 5, 4];
+    have.extend_from_slice(&offered[0].to_be_bytes());
+    p.write_all(&have).await.unwrap();
+    let next = haves(&messages(&mut p, Duration::from_millis(1500)).await);
+    assert_eq!(next.len(), 1, "one more");
+    assert_ne!(next[0], offered[0]);
+
+    // A second peer is offered another piece first (the one offered least).
+    let mut q = bare_peer(port, &hash).await;
+    let other = haves(&messages(&mut q, Duration::from_millis(1500)).await);
+    assert_eq!(other.len(), 1);
+    assert!(!offered.contains(&other[0]) && !next.contains(&other[0]), "{other:?} was offered before");
+
+    // Off: a new peer hears of every piece at once.
+    m.set_super_seed(id, false).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut r = bare_peer(port, &hash).await;
+    let all = messages(&mut r, Duration::from_millis(1500)).await;
+    let bitfield = all.iter().find(|(id, _)| *id == 5).map(|(_, b)| b.clone()).expect("a bitfield");
+    assert_eq!(bitfield, [0xff, 0xff], "16 pieces");
+    assert!(haves(&all).is_empty());
+    let saved = std::fs::read_to_string(d.join("state.json")).unwrap();
+    assert!(saved.contains("\"super_seed\": false"));
+}

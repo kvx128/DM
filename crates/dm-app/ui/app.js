@@ -1257,6 +1257,10 @@ function openMenu(x, y) {
     ["Change address…", "", one && one.kind === "http" && one.state !== "done" && one.state !== "running", () => openUrl(one)],
     ["Log in to this site…", "", one && one.kind === "http" && one.state !== "done", () => openLogin(one)],
     ["Sharing…", "", js.some((j) => j.kind === "torrent"), () => openSeed(js.filter((j) => j.kind === "torrent"))],
+    [one && one.super_seed ? "Stop super-seeding" : "Super-seed", "", one && one.kind === "torrent",
+      () => call("set_super_seed", { id: one.id, on: !one.super_seed })
+        .then(() => { toast(one.super_seed ? "Peers are told of all pieces again" : "Each peer is offered one piece at a time, once all are here"); refresh(); })
+        .catch((e) => toast(String(e)))],
     ["Move to…", "", one && one.kind === "torrent" && !one.moving, () => openMove(one)],
     ["Check files again", "", js.some((j) => j.kind === "torrent"), () => act("recheck", js.filter((j) => j.kind === "torrent").map((j) => j.id))],
     ["Ask for peers now", "", js.some((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)),
@@ -2710,6 +2714,7 @@ function previewBackend() {
       case "set_listen":
         if (a.listen.port !== null && a.listen.port < 1024) throw "Choose a port from 1024 to 65535";
         s.listen = a.listen; return;
+      case "set_super_seed": { const j = job(a.id); if (j) j.super_seed = a.on; return; }
       case "set_torrent_limit": {
         if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         const j = job(a.id); if (j) j.limits = a.limits; return;

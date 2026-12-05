@@ -197,6 +197,9 @@ pub struct ManagedTorrentShared {
     pub(crate) magnet_name: Option<String>,
 
     pub(crate) client_name_and_version: String,
+
+    /// dm patch: super-seeding, while every piece is here (see `dm_set_super_seed`).
+    pub(crate) dm_super_seed: std::sync::atomic::AtomicBool,
 }
 
 impl ManagedTorrentShared {
@@ -638,6 +641,15 @@ impl ManagedTorrent {
             live.dm_set_file_order(first);
         }
         Ok(())
+    }
+
+    /// dm patch: super-seeding (BEP 16's "initial seeding"): while it has every piece, a
+    /// peer that connects is told it has none, then of one piece at a time, the piece
+    /// offered least so far, and of the next once the peer says it has that one. So the
+    /// first copies spread over many peers instead of each taking the same pieces from
+    /// this one. Peers already connected keep what they were told.
+    pub fn dm_set_super_seed(&self, on: bool) {
+        self.shared.dm_super_seed.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// dm patch: change the torrent's own speed limits while it runs (it starts with

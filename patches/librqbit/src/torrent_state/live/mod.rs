@@ -178,6 +178,13 @@ pub enum AddIncomingPeerResult {
     ConcurrencyLimitReached,
 }
 
+/// dm patch: super-seeding: how often each piece was offered, and the piece last
+/// offered to each peer.
+struct DmOffers {
+    count: Vec<u32>,
+    by_peer: std::collections::HashMap<SocketAddr, usize>,
+}
+
 pub struct TorrentStateLive {
     peers: PeerStates,
     pub(crate) shared: Arc<ManagedTorrentShared>,
@@ -208,6 +215,9 @@ pub struct TorrentStateLive {
 
     pub(crate) streams: Arc<TorrentStreams>,
     have_broadcast_tx: tokio::sync::broadcast::Sender<ValidPieceIndex>,
+
+    /// dm patch: super-seeding's offers (see `ManagedTorrent::dm_set_super_seed`).
+    dm_offers: Mutex<DmOffers>,
 
     ratelimit_upload_tx: tokio::sync::mpsc::UnboundedSender<(
         tokio::sync::mpsc::UnboundedSender<WriterRequest>,
@@ -291,6 +301,10 @@ impl TorrentStateLive {
             per_piece_locks: (0..lengths.total_pieces())
                 .map(|_| RwLock::new(()))
                 .collect(),
+            dm_offers: Mutex::new(DmOffers {
+                count: vec![0; lengths.total_pieces() as usize],
+                by_peer: Default::default(),
+            }),
             ratelimit_upload_tx,
             ratelimits,
         });
@@ -826,6 +840,19 @@ impl TorrentStateLive {
     }
 
     // If we have all selected pieces but not necessarily all pieces.
+    /// dm patch: super-seeding applies: asked for, and every piece is here.
+    pub(crate) fn dm_super_seeding(&self) -> bool {
+        if !self.shared.dm_super_seed.load(Ordering::Relaxed) {
+            return false;
+        }
+        let n = self.lengths.total_pieces() as usize;
+        let g = self.lock_read("dm_super_seeding");
+        g.get_chunks()
+            .ok()
+            .and_then(|c| c.get_have_pieces().as_slice().get(..n).map(|s| s.all()))
+            .unwrap_or(false)
+    }
+
     pub(crate) fn is_finished(&self) -> bool {
         self.get_hns().map(|h| h.finished()).unwrap_or_default()
     }
@@ -1067,6 +1094,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             && !self.first_message_received.swap(true, Ordering::Relaxed)
         {
             self.on_bitfield_notify.notify_waiters();
+            // dm patch: a peer with nothing may send no bitfield.
+            self.dm_offer_piece();
         }
 
         match message {
@@ -1135,8 +1164,16 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn serialize_bitfield_message_to_buf(&self, buf: &mut [u8]) -> anyhow::Result<usize> {
+        // dm patch: super-seeding says it has nothing, then offers pieces one by one.
+        let none = self
+            .state
+            .dm_super_seeding()
+            .then(|| vec![0u8; self.state.lengths.piece_bitfield_bytes()]);
         let g = self.state.lock_read("serialize_bitfield_message_to_buf");
-        let msg = Message::Bitfield(ByteBuf(g.get_chunks()?.get_have_pieces().as_bytes()));
+        let msg = match &none {
+            Some(zeros) => Message::Bitfield(ByteBuf(zeros)),
+            None => Message::Bitfield(ByteBuf(g.get_chunks()?.get_have_pieces().as_bytes())),
+        };
         let len = msg.serialize(buf, &Default::default)?;
         trace!("sending: {:?}, length={}", &msg, len);
         Ok(len)
@@ -1565,6 +1602,8 @@ impl PeerHandler {
                 }
             });
         self.on_bitfield_notify.notify_waiters();
+        // dm patch: the peer has the piece offered: the next.
+        self.dm_offer_piece();
     }
 
     fn on_bitfield(&self, bitfield: ByteBufOwned) -> anyhow::Result<()> {
@@ -1586,7 +1625,38 @@ impl PeerHandler {
             .peers
             .update_bitfield(self.addr, bf, self.state.lengths.total_pieces() as usize);
         self.on_bitfield_notify.notify_waiters();
+        self.dm_offer_piece();
         Ok(())
+    }
+
+    /// dm patch: super-seeding: tell this peer of one piece it lacks, the one offered
+    /// least so far, unless the last one offered to it is still missing there.
+    fn dm_offer_piece(&self) {
+        if !self.state.dm_super_seeding() {
+            return;
+        }
+        let has = self
+            .state
+            .peers
+            .with_live(self.addr, |l| l.bitfield.clone())
+            .unwrap_or_default();
+        let peer_has = |i: usize| has.get(i).map(|b| *b).unwrap_or(false);
+        let mut offers = self.state.dm_offers.lock();
+        if let Some(&p) = offers.by_peer.get(&self.addr)
+            && !peer_has(p)
+        {
+            return;
+        }
+        let pick = (0..offers.count.len())
+            .filter(|&i| !peer_has(i))
+            .min_by_key(|&i| offers.count[i]);
+        if let Some(i) = pick {
+            offers.count[i] += 1;
+            offers.by_peer.insert(self.addr, i);
+            let _ = self
+                .tx
+                .send(WriterRequest::Message(Message::Have(i as u32)));
+        }
     }
 
     async fn wait_for_any_notify(&self, notify: &Notify, check: impl Fn() -> bool) {

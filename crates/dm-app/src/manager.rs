@@ -370,6 +370,8 @@ pub struct TorrentView {
     pub checking: bool,
     /// Its own speed limits.
     pub limits: SpeedLimits,
+    /// Super-seeding (while it has every piece).
+    pub super_seed: bool,
     /// Its files are being moved to another folder.
     pub moving: bool,
     /// Why the last move failed.
@@ -605,6 +607,8 @@ struct SavedTorrent {
     limits: SpeedLimits,
     #[serde(default)]
     uploaded: u64,
+    #[serde(default)]
+    super_seed: bool,
 }
 
 /// A stopped run's counts, so its last report still adds what came in since.
@@ -710,6 +714,8 @@ struct Tor {
     piece_count: u32,
     /// Its own speed limits (beside those for all torrents).
     limits: SpeedLimits,
+    /// Super-seeding while it has every piece.
+    super_seed: bool,
     /// The folder to move to once it has stopped; moving now; why a move failed.
     move_to: Option<PathBuf>,
     moving: bool,
@@ -747,6 +753,7 @@ impl Tor {
             piece_map: Vec::new(),
             piece_count: 0,
             limits: SpeedLimits::default(),
+            super_seed: false,
             move_to: None,
             moving: false,
             move_error: None,
@@ -948,6 +955,7 @@ impl Job {
             network: t.net.clone().filter(|_| running),
             checking: t.checking && running,
             limits: t.limits,
+            super_seed: t.super_seed,
             moving: t.moving || t.move_to.is_some(),
             move_error: t.move_error.clone(),
         })
@@ -1234,6 +1242,7 @@ impl Manager {
                     seeded_secs: st.seeded_secs,
                     priority: st.priority,
                     limits: st.limits,
+                    super_seed: st.super_seed,
                     uploaded: st.uploaded,
                     ..Tor::new(
                         &Info {
@@ -2295,6 +2304,35 @@ impl Manager {
         Ok(())
     }
 
+    /// Super-seeding for a torrent: while it has every piece, each peer that connects is
+    /// told of one piece at a time (see the librqbit patch). Peers already connected keep
+    /// what they were told.
+    pub fn set_super_seed(&self, id: u64, on: bool) -> Result<(), String> {
+        let mut g = self.lock();
+        let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
+        let running = j.task.is_some();
+        let t = j.t.as_mut().ok_or("Only torrents can super-seed")?;
+        t.super_seed = on;
+        let hash = t.info_hash.clone();
+        self.save(&mut g);
+        drop(g);
+        if running {
+            let me = self.me.clone();
+            self.rt.spawn(async move {
+                let Some(m) = me.upgrade() else { return };
+                let sw = m.swarm.lock().await;
+                let Some((_, s)) = &*sw else { return };
+                let Ok(h) = librqbit_core::hash_id::Id20::from_str(&hash) else { return };
+                // The newest setting, should two changes cross.
+                let Some(on) = m.lock().jobs.iter().find(|j| j.id == id).and_then(|j| j.t.as_ref()).map(|t| t.super_seed) else { return };
+                if let Some(handle) = s.get(h.into()) {
+                    handle.dm_set_super_seed(on);
+                }
+            });
+        }
+        Ok(())
+    }
+
     /// What to do once nothing is left to download (once).
     pub fn set_when_done(&self, w: WhenDone) {
         self.lock().when_done = w;
@@ -3144,6 +3182,7 @@ impl Manager {
             // The list as the user has it (trackers can be added and removed).
             dm_trackers: Some(t.trackers.clone()),
             ratelimits: t.limits.config(),
+            dm_super_seed: t.super_seed,
             ..Default::default()
         };
         // Asked to check every file: what fast resume noted goes first. (A stopped
@@ -3504,6 +3543,7 @@ impl Manager {
                         priority: t.priority.clone(),
                         limits: t.limits,
                         uploaded: t.uploaded(),
+                        super_seed: t.super_seed,
                     }),
                 })
                 .collect(),

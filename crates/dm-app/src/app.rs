@@ -717,6 +717,11 @@ async fn fetch_result(q: State<'_, Queue>, url: String) -> Result<crate::manager
 }
 
 #[tauri::command]
+fn set_super_seed(q: State<'_, Queue>, id: u64, on: bool) -> Result<(), String> {
+    q.set_super_seed(id, on)
+}
+
+#[tauri::command]
 fn set_torrent_limit(q: State<'_, Queue>, id: u64, limits: crate::torrents::SpeedLimits) -> Result<(), String> {
     q.set_torrent_limit(id, limits)
 }
@@ -1125,6 +1130,7 @@ pub fn run() {
             set_trackers,
             move_torrent,
             set_torrent_limit,
+            set_super_seed,
             set_watch_folder,
             set_blocklist,
             update_blocklist,

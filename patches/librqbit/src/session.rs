@@ -309,6 +309,10 @@ pub struct AddTorrentOptions {
     /// follow in name order. Pieces are taken file by file in this order.
     #[serde(default)]
     pub dm_file_order: Option<Vec<usize>>,
+
+    /// dm patch: super-seeding (see `ManagedTorrent::dm_set_super_seed`).
+    #[serde(default)]
+    pub dm_super_seed: bool,
 }
 
 pub struct ListOnlyResponse {
@@ -1414,6 +1418,7 @@ impl Session {
             let peer_opts = self.merge_peer_opts(opts.peer_opts);
             let metadata = Arc::new(metadata);
             let minfo = Arc::new(ManagedTorrentShared {
+                dm_super_seed: std::sync::atomic::AtomicBool::new(opts.dm_super_seed),
                 id,
                 span,
                 info_hash,
