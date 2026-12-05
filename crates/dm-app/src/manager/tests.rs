@@ -999,6 +999,11 @@ async fn high_priority_files_download_first() {
 
 /// A tracker that counts announces and knows no peers.
 async fn counting_tracker() -> (String, Arc<AtomicU64>) {
+    let (addr, n) = counting_tracker_on("127.0.0.1:0").await;
+    (format!("http://{addr}/announce"), n)
+}
+
+async fn counting_tracker_on(bind: &str) -> (SocketAddr, Arc<AtomicU64>) {
     let n = Arc::new(AtomicU64::new(0));
     let n2 = n.clone();
     let app = Router::new().route(
@@ -1011,10 +1016,58 @@ async fn counting_tracker() -> (String, Arc<AtomicU64>) {
             }
         }),
     );
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/announce", l.local_addr().unwrap());
+    let l = tokio::net::TcpListener::bind(bind).await.unwrap();
+    let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    (url, n)
+    (addr, n)
+}
+
+/// Windows: a session bound to an IPv4 address reaches HTTP trackers over IPv4 only.
+/// There the client is pinned by its source address alone (Windows has no `interface()`
+/// in reqwest), so a tracker's IPv6 address would be reached unbound, over the default
+/// route (perhaps a phone's). hyper-util drops the other family's addresses when a
+/// source address is set; this keeps that true. "localhost" has both addresses, and a
+/// tracker listening on [::1] alone is never asked.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ipv4_bound_session_asks_trackers_over_ipv4_only() {
+    let d = dir("t-family");
+    let (bytes, seed, ..) = seeder(&d).await;
+    seed.stop().await;
+    let both: Vec<SocketAddr> = tokio::net::lookup_host(("localhost", 0)).await.unwrap().collect();
+    assert!(both.iter().any(|a| a.is_ipv4()) && both.iter().any(|a| a.is_ipv6()), "localhost is {both:?}");
+    let (v6, on_v6) = counting_tracker_on("[::1]:0").await;
+    let (v4, on_v4) = counting_tracker_on("127.0.0.1:0").await;
+    let session = |dl: PathBuf| {
+        Session::new_with_opts(
+            dl,
+            SessionOptions {
+                bind_local_ip: Some(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                listen: None,
+                dht: None,
+                disable_local_service_discovery: true,
+                fastresume: false,
+                persistence: None,
+                ..Default::default()
+            },
+        )
+    };
+    let add = |port: u16| librqbit::AddTorrentOptions {
+        dm_trackers: Some(vec![format!("http://localhost:{port}/announce")]),
+        overwrite: true,
+        ..Default::default()
+    };
+    let s = session(d.join("dl")).await.unwrap();
+    s.add_torrent(librqbit::AddTorrent::from_bytes(bytes.clone()), Some(add(v6.port()))).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(on_v6.load(SeqCst), 0, "the IPv6-only tracker was reached");
+    s.stop().await;
+
+    // The same with the tracker on 127.0.0.1: it is asked (so the test can tell).
+    let s = session(d.join("dl2")).await.unwrap();
+    s.add_torrent(librqbit::AddTorrent::from_bytes(bytes.clone()), Some(add(v4.port()))).await.unwrap();
+    wait_for("the IPv4 tracker asked", || on_v4.load(SeqCst) > 0).await;
+    s.stop().await;
 }
 
 /// Trackers can be added to and removed from a torrent, and are kept; the pieces it
