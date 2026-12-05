@@ -60,6 +60,8 @@ pub mod http_api_client;
 #[cfg(any(feature = "http-api", feature = "http-api-client"))]
 pub mod http_api_types;
 mod ip_ranges;
+// dm patch: dm loads block lists itself.
+pub use ip_ranges::IpRanges;
 pub mod limits;
 mod listen;
 mod merge_streams;

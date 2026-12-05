@@ -83,6 +83,11 @@ impl IpRanges {
         Ok(bl)
     }
 
+    /// dm patch: a list dm fetched or read itself (plain text or gzip).
+    pub async fn dm_from_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::create_from_stream(&mut std::io::Cursor::new(bytes)).await
+    }
+
     pub async fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let mut file = tokio::fs::File::open(path).await?;
         Self::create_from_stream(&mut file).await
@@ -151,27 +156,79 @@ enum IpRange {
     V6(Range<Ipv6Addr>),
 }
 
+/// dm patch: besides P2P lines ("name:start-end"), reads eMule's ipfilter.dat lines
+/// ("start - end , level , name", addresses may have leading zeros; a level above 127
+/// means allowed), CIDR ranges ("10.0.0.0/8", "2001:db8::/32"), bare ranges and single
+/// addresses. Lines starting with `#` or `//` are comments.
 fn parse_ip_range(line: &str) -> Option<IpRange> {
     let line = line.trim();
-    if line.starts_with('#') || line.is_empty() {
+    if line.starts_with('#') || line.starts_with("//") || line.is_empty() {
         return None;
     }
-
-    let (_name, ips) = {
-        let is_ipv6 = line.matches(":").count() > 2;
-        if is_ipv6 {
-            line.split_once(':')?
-        } else {
-            line.rsplit_once(':')?
-        }
+    let named = {
+        let is_ipv6 = line.matches(':').count() > 2;
+        if is_ipv6 { line.split_once(':') } else { line.rsplit_once(':') }
     };
-    let (start, end) = ips.split_once('-')?;
-    match (IpAddr::from_str(start).ok()?, IpAddr::from_str(end).ok()?) {
-        (IpAddr::V4(start), IpAddr::V4(end)) => {
+    if let Some((_name, ips)) = named
+        && let Some((start, end)) = ips.split_once('-')
+        && let Some(r) = lenient_ip(start).zip(lenient_ip(end)).and_then(|(a, b)| range(a, b))
+    {
+        return Some(r);
+    }
+    // (P2P names may have commas: .dat lines are tried only after.)
+    if line.contains(',') {
+        let mut parts = line.split(',');
+        let ips = parts.next()?.trim();
+        if let Some(level) = parts.next()
+            && level.trim().parse::<u32>().ok()? > 127
+        {
+            return None;
+        }
+        let (start, end) = ips.split_once('-')?;
+        return range(lenient_ip(start)?, lenient_ip(end)?);
+    }
+    if let Some((start, end)) = line.split_once('-') {
+        return range(lenient_ip(start)?, lenient_ip(end)?);
+    }
+    if let Some((ip, bits)) = line.split_once('/') {
+        let bits: u32 = bits.trim().parse().ok()?;
+        return match lenient_ip(ip)? {
+            IpAddr::V4(a) if bits <= 32 => {
+                let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+                let start = a.to_bits() & mask;
+                range(Ipv4Addr::from_bits(start).into(), Ipv4Addr::from_bits(start | !mask).into())
+            }
+            IpAddr::V6(a) if bits <= 128 => {
+                let mask = u128::MAX.checked_shl(128 - bits).unwrap_or(0);
+                let start = a.to_bits() & mask;
+                range(Ipv6Addr::from_bits(start).into(), Ipv6Addr::from_bits(start | !mask).into())
+            }
+            _ => None,
+        };
+    }
+    let ip = lenient_ip(line)?;
+    range(ip, ip)
+}
+
+/// An address, IPv4 ones also with leading zeros ("001.002.003.004").
+fn lenient_ip(s: &str) -> Option<IpAddr> {
+    let s = s.trim();
+    if let Ok(ip) = IpAddr::from_str(s) {
+        return Some(ip);
+    }
+    let parts: Vec<u8> = s.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let [a, b, c, d] = parts[..] else { return None };
+    Some(Ipv4Addr::new(a, b, c, d).into())
+}
+
+/// `start` to `end`, both included, of one family.
+fn range(start: IpAddr, end: IpAddr) -> Option<IpRange> {
+    match (start, end) {
+        (IpAddr::V4(start), IpAddr::V4(end)) if start <= end => {
             let end = Ipv4Addr::from_bits(end.to_bits().saturating_add(1));
             Some(IpRange::V4(start..end))
         }
-        (IpAddr::V6(start), IpAddr::V6(end)) => {
+        (IpAddr::V6(start), IpAddr::V6(end)) if start <= end => {
             let end = Ipv6Addr::from_bits(end.to_bits().saturating_add(1));
             Some(IpRange::V6(start..end))
         }

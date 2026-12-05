@@ -1475,7 +1475,7 @@ async fn bound_session_starts_on_a_real_network() {
         .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone(), gateway: n.gateway }))
         .expect("a non-mobile network");
     let opts = TorrentOptions { dht: false, trackers: false, ..TorrentOptions::default() };
-    let s = torrents::new_session(&net, &opts, SpeedLimits::default(), Listen { port: None, upnp: false }, dir("t-bound"), None).await.expect("bound session starts");
+    let s = torrents::new_session(&net, &opts, SpeedLimits::default(), Listen { port: None, upnp: false }, None, dir("t-bound"), None).await.expect("bound session starts");
     let addr = s.listen_addr().expect("listens");
     assert_eq!(addr.ip(), std::net::IpAddr::V4(net.ip), "listens on {} only", net.name);
     s.stop().await;
@@ -1500,7 +1500,7 @@ async fn lsd_and_ipv6_on_a_real_network() {
     let global = *dm_core::global_ipv6(net.index).first().expect("the network has IPv6");
     let opts = TorrentOptions { dht: false, trackers: false, ..TorrentOptions::default() };
     let off = Listen { port: None, upnp: false };
-    let a = torrents::new_session(&net, &opts, SpeedLimits::default(), off, d.join("a"), None).await.unwrap();
+    let a = torrents::new_session(&net, &opts, SpeedLimits::default(), off, None, d.join("a"), None).await.unwrap();
     let add = |folder: PathBuf| AddTorrentOptions { output_folder: Some(folder.display().to_string()), overwrite: true, ..Default::default() };
     a.add_torrent(AddTorrent::from_bytes(bytes.clone()), Some(add(d.join("seed").join("movie")))).await.unwrap();
     let port = a.listen_addr().unwrap().port();
@@ -1516,7 +1516,7 @@ async fn lsd_and_ipv6_on_a_real_network() {
     assert!(matches!(r, Ok(Ok(0)) | Ok(Err(_))), "the connection to [::1] wasn't dropped: {r:?}");
 
     // LSD: the second session knows no peer, yet finds the first.
-    let b = torrents::new_session(&net, &opts, SpeedLimits::default(), off, d.join("b"), None).await.unwrap();
+    let b = torrents::new_session(&net, &opts, SpeedLimits::default(), off, None, d.join("b"), None).await.unwrap();
     let h = b.add_torrent(AddTorrent::from_bytes(bytes.clone()), Some(add(d.join("b").join("movie")))).await.unwrap().into_handle().unwrap();
     let t = Instant::now();
     while !h.stats().finished {
@@ -1542,7 +1542,7 @@ async fn dht_nodes_are_kept_on_a_real_network() {
     let keep = dir("t-dht");
     let opts = TorrentOptions { trackers: false, ..TorrentOptions::default() };
     let off = Listen { port: None, upnp: false };
-    let s = torrents::new_session(&net, &opts, SpeedLimits::default(), off, keep.join("dl"), Some(&keep)).await.unwrap();
+    let s = torrents::new_session(&net, &opts, SpeedLimits::default(), off, None, keep.join("dl"), Some(&keep)).await.unwrap();
     let file = torrents::dht_file(&keep);
     let t = Instant::now();
     while !file.exists() {
@@ -2700,4 +2700,104 @@ async fn a_torrent_made_here_is_shared_from_its_files() {
     assert_eq!(std::fs::read(got.join("sub").join("b.bin")).unwrap(), b);
     wait_for("dm counted the upload", || job(&m, id).torrent.unwrap().uploaded > 0).await;
     s.stop().await;
+}
+
+/// Block lists as sites give them: P2P lines, eMule .dat (leading zeros; a level above
+/// 127 means allowed), CIDR, bare ranges and single addresses; comments and junk skipped.
+#[tokio::test]
+async fn block_lists_in_every_format() {
+    let list = b"# a comment
+// another
+Some ISP, Inc:1.2.3.0-1.2.3.255
+localv6:2001:db8::1-2001:db8::ffff
+010.000.000.000 - 010.000.000.255 , 000 , Bogon
+010.000.001.000 - 010.000.001.255 , 200 , Allowed
+172.20.0.0/16
+2001:db9::/32
+5.6.7.8
+9.9.9.0 - 9.9.9.9
+this is not an address
+1.1.1.1-1.1.1.0
+";
+    let l = librqbit::IpRanges::dm_from_bytes(list).await.unwrap();
+    let has = |a: &str| l.has(a.parse().unwrap());
+    for yes in ["1.2.3.0", "1.2.3.200", "2001:db8::5", "10.0.0.7", "172.20.255.1", "2001:db9:ffff::1", "5.6.7.8", "9.9.9.5"] {
+        assert!(has(yes), "{yes} blocked");
+    }
+    for no in ["1.2.4.0", "10.0.1.7", "172.21.0.1", "2001:dba::1", "5.6.7.9", "9.9.9.10", "1.1.1.1", "8.8.8.8"] {
+        assert!(!has(no), "{no} not blocked");
+    }
+    assert_eq!(l.len(), 7, "the allowed .dat line and the backwards range are left out");
+}
+
+/// A peer on the block list is never reached; once the list changes (while torrents run)
+/// it is, after the torrent starts again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn blocked_peers_are_left_alone() {
+    let d = dir("t-block");
+    let (bytes, _seed, addr, ..) = seeder(&d).await;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![addr]));
+    let file = d.join("list.txt");
+    std::fs::write(&file, "me:127.0.0.1-127.0.0.1\n").unwrap();
+    assert!(m.set_blocklist(Some("list.txt".into())).is_err(), "a full path");
+    assert!(m.set_blocklist(Some(d.join("none.txt").display().to_string())).is_err());
+    m.set_blocklist(Some(file.display().to_string())).unwrap();
+    wait_for("the list", || m.view().blocklist.ranges == 1).await;
+
+    let id = add_t(&m, &bytes, &d.join("got"), None, 0.0);
+    wait_for("refused peers", || m.view().blocklist.blocked > 0).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(job(&m, id).done, 0, "nothing from a blocked peer");
+
+    std::fs::write(&file, "elsewhere:10.9.9.9-10.9.9.9\n").unwrap();
+    m.update_blocklist().await.unwrap();
+    m.pause(id);
+    m.resume(id);
+    wait_for("done", || job(&m, id).state == State::Done).await;
+
+    // No list: none in use, and none kept.
+    m.set_blocklist(None).unwrap();
+    assert_eq!(m.view().blocklist.ranges, 0);
+    let saved = std::fs::read_to_string(d.join("state.json")).unwrap();
+    assert!(saved.contains("\"blocklist\": null"));
+}
+
+/// A list from the web is fetched over the torrents' network, kept, and read from the
+/// copy at the next start (not fetched again within the week).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_block_list_from_the_web_is_kept() {
+    let asked = Arc::new(AtomicU64::new(0));
+    let app = Router::new()
+        .route(
+            "/list.p2p",
+            get(|AxState(n): AxState<Arc<AtomicU64>>| async move {
+                n.fetch_add(1, SeqCst);
+                "a:203.0.113.0-203.0.113.255\nb:198.51.100.7-198.51.100.7\n"
+            }),
+        )
+        .route("/empty", get(|| async { "nothing here\n" }))
+        .with_state(asked.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let d = dir("t-block-web");
+    let m = manager(&d);
+    m.set_blocklist(Some(format!("{base}/empty"))).unwrap();
+    wait_for("the error", || m.view().blocklist.error.is_some()).await;
+    assert!(m.view().blocklist.error.unwrap().contains("No addresses"));
+    m.set_blocklist(Some(format!("{base}/list.p2p"))).unwrap();
+    wait_for("the list", || m.view().blocklist.ranges == 2).await;
+    let v = m.view().blocklist;
+    assert!(v.updated.is_some() && v.error.is_none());
+    assert_eq!(asked.load(SeqCst), 1);
+    drop(m);
+
+    let m = manager(&d);
+    wait_for("the kept copy", || m.view().blocklist.ranges == 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(asked.load(SeqCst), 1, "not fetched again");
+    m.update_blocklist().await.unwrap();
+    assert_eq!(asked.load(SeqCst), 2, "fetched when asked");
 }

@@ -302,6 +302,8 @@ commands! { q;
     set_schedule(schedule: crate::schedule::Schedule) => q.set_schedule(schedule);
     set_torrent_limits(limits: t::SpeedLimits) => q.set_torrent_limits(limits);
     set_watch_folder(folder: Option<String>) => q.set_watch_folder(folder);
+    set_blocklist(source: Option<String>) => q.set_blocklist(source);
+    update_blocklist() => q.update_blocklist().await;
     feeds() => ok(q.feeds());
     add_feed(url: String) => q.add_feed(&url);
     remove_feed(url: String) => ok(q.remove_feed(&url));

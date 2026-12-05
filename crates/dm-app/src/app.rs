@@ -595,6 +595,19 @@ fn set_torrent_limits(q: State<'_, Queue>, limits: crate::torrents::SpeedLimits)
     q.set_torrent_limits(limits)
 }
 
+/// The IP block list for torrents: an http(s) address or a file's full path (None: none).
+#[tauri::command]
+fn set_blocklist(q: State<'_, Queue>, source: Option<String>) -> Result<(), String> {
+    q.set_blocklist(source)
+}
+
+/// Fetch (or read) the block list again now.
+#[tauri::command]
+async fn update_blocklist(q: State<'_, Queue>) -> Result<(), String> {
+    let q = q.inner().clone();
+    q.update_blocklist().await
+}
+
 #[tauri::command]
 fn set_watch_folder(q: State<'_, Queue>, folder: Option<String>) -> Result<(), String> {
     q.set_watch_folder(folder)
@@ -1113,6 +1126,8 @@ pub fn run() {
             move_torrent,
             set_torrent_limit,
             set_watch_folder,
+            set_blocklist,
+            update_blocklist,
             feeds,
             add_feed,
             remove_feed,

@@ -138,7 +138,8 @@ pub struct Session {
     pub(crate) concurrent_initialize_semaphore: Arc<tokio::sync::Semaphore>,
     pub ratelimits: Limits,
 
-    pub blocklist: IpRanges,
+    /// dm patch: replaceable while the session runs (see `dm_set_blocklist`).
+    pub blocklist: arc_swap::ArcSwap<IpRanges>,
     pub allowlist: Option<IpRanges>,
 
     // Monitoring / tracing / logging
@@ -485,6 +486,8 @@ pub struct SessionOptions {
 
     pub blocklist_url: Option<String>,
     pub allowlist_url: Option<String>,
+    /// dm patch: a block list already loaded, used when there is no `blocklist_url`.
+    pub dm_blocklist: Option<Arc<IpRanges>>,
 
     // The list of tracker URLs to always use for each torrent.
     pub trackers: HashSet<url::Url>,
@@ -527,6 +530,7 @@ impl Default for SessionOptions {
             ratelimits: LimitsConfig::default(),
             blocklist_url: None,
             allowlist_url: None,
+            dm_blocklist: None,
             trackers: HashSet::new(),
             peer_limit: None,
             #[cfg(feature = "disable-upload")]
@@ -574,6 +578,12 @@ struct InternalAddResult {
 }
 
 impl Session {
+    /// dm patch: replace the block list. New connections, both ways, are checked against
+    /// it; peers already connected stay.
+    pub fn dm_set_blocklist(&self, list: Arc<IpRanges>) {
+        self.blocklist.store(list);
+    }
+
     /// Create a new session with default options.
     /// The passed in folder will be used as a default unless overridden per torrent.
     /// It will run a DHT server/client, a TCP listener and .
@@ -780,10 +790,11 @@ impl Session {
                     .await
                     .with_context(|| format!("error reading blocklist from {blocklist_url}"))?;
                 info!(len = bl.len(), "loaded blocklist");
-                bl
+                Arc::new(bl)
             } else {
-                IpRanges::default()
+                opts.dm_blocklist.clone().unwrap_or_default()
             };
+            let blocklist = arc_swap::ArcSwap::new(blocklist);
 
             let allowlist = if let Some(allowlist_url) = opts.allowlist_url {
                 info!(url = allowlist_url, "loading p2p allowlist");
@@ -968,7 +979,7 @@ impl Session {
             .unwrap_or_else(|| Duration::from_secs(10));
 
         let incoming_ip = addr.ip();
-        if self.blocklist.has(incoming_ip) {
+        if self.blocklist.load().has(incoming_ip) {
             self.stats
                 .counters
                 .blocked_incoming

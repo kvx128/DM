@@ -288,6 +288,7 @@ pub async fn new_session(
     opts: &TorrentOptions,
     limits: SpeedLimits,
     listen: Listen,
+    blocklist: Option<Arc<librqbit::IpRanges>>,
     folder: PathBuf,
     keep: Option<&Path>,
 ) -> Result<Arc<Session>, String> {
@@ -344,6 +345,8 @@ pub async fn new_session(
         dm_bitv_folder: keep.map(pieces_folder),
         persistence: None,
         ratelimits: limits.config(),
+        // Peers at these addresses are neither connected to nor taken in.
+        dm_blocklist: blocklist,
         ..Default::default()
     };
     Session::new_with_opts(folder, so).await.map_err(|e| {

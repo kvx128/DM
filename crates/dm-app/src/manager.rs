@@ -472,6 +472,7 @@ pub struct View {
     pub watch: Option<String>,
     pub watch_error: Option<String>,
     pub remote: RemoteView,
+    pub blocklist: BlockView,
 }
 
 /// What survives a restart.
@@ -532,6 +533,11 @@ struct Saved {
     logins: Vec<SavedLogin>,
     #[serde(default)]
     remote: Option<remote::SavedRemote>,
+    /// The IP block list's address or file, and when the copy kept of it was fetched.
+    #[serde(default)]
+    blocklist: Option<String>,
+    #[serde(default)]
+    blocklist_updated: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1087,6 +1093,8 @@ struct Inner {
     logins: BTreeMap<String, Login>,
     /// Remote control's settings and logins.
     remote: remote::Remote,
+    /// The IP block list for torrents.
+    block: blocklist::Block,
 }
 
 impl Inner {
@@ -1327,6 +1335,7 @@ impl Manager {
                     })
                     .collect(),
                 remote: remote::Remote::load(saved.remote),
+                block: blocklist::Block::load(saved.blocklist, saved.blocklist_updated),
             }),
             rt,
             discover,
@@ -1380,7 +1389,10 @@ impl Manager {
             loop {
                 every.tick().await;
                 match weak.upgrade() {
-                    Some(m) => m.check_feeds().await,
+                    Some(m) => {
+                        m.check_feeds().await;
+                        m.check_blocklist().await;
+                    }
                     None => break,
                 }
             }
@@ -2709,6 +2721,7 @@ impl Manager {
             watch: g.watch.as_ref().map(|w| w.display().to_string()),
             watch_error: g.watch_error.clone(),
             remote: self.remote_view_in(&mut g),
+            blocklist: self.block_view(&g),
         }
     }
 
@@ -3214,11 +3227,11 @@ impl Manager {
             self.end_forward().await;
         }
         let opts = self.torrent_opts.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let (limits, listen) = {
+        let (limits, listen, block) = {
             let g = self.lock();
-            (g.torrent_limits, g.listen)
+            (g.torrent_limits, g.listen, g.block.list.clone())
         };
-        let s = torrents::new_session(net, &opts, limits, listen, self.folder.clone(), self.keep().as_deref()).await?;
+        let s = torrents::new_session(net, &opts, limits, listen, block, self.folder.clone(), self.keep().as_deref()).await?;
         let port = s.listen_addr().map(|a| a.port());
         self.lock().listening = port;
         if let Some(port) = port {
@@ -3526,6 +3539,8 @@ impl Manager {
                 })
                 .collect(),
             remote: Some(g.remote.saved()),
+            blocklist: g.block.source.clone(),
+            blocklist_updated: g.block.updated,
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&saved) else { return };
         if let Some(dir) = path.parent() {
@@ -3611,10 +3626,12 @@ fn per_network(links: &[LinkProgress]) -> Vec<NetLive> {
     out
 }
 
+mod blocklist;
 mod create;
 mod feeds;
 mod remote;
 mod search;
+pub use blocklist::BlockView;
 pub use create::{CreatedView, MakingView, NewCreate};
 pub use remote::{private_peer, Bind, LoginError, RemoteView, DEFAULT_PORT as REMOTE_PORT};
 pub use feeds::{FeedView, FeedsView, ItemView, Matched};

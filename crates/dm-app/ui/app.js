@@ -2246,6 +2246,7 @@ async function openSettings() {
   fillLogins();
   if (!remote) try { $("s-autostart").checked = settingsAutostart = !!await call("autostart"); } catch (e) { $("s-autostart").checked = settingsAutostart = false; }
   fillRemote();
+  fillBlock();
   $("s-folder").value = view.folder || "";
   $("s-bycat").checked = !!view.by_category;
   $("s-wdown").value = view.web_limit ? String(Math.round(view.web_limit / 1024)) : "";
@@ -2315,6 +2316,36 @@ async function saveProxy() {
   return call("set_proxy", { proxy: { kind, host: $("s-proxy-host").value.trim(), port, user, password }, skip });
 }
 
+// IP block list (Settings).
+function fillBlock() {
+  const b = view.blocklist || {};
+  $("s-block").value = b.source || "";
+  const parts = [];
+  if (b.loading) parts.push("Loading…");
+  else if (b.source && b.ranges) parts.push(`${b.ranges.toLocaleString()} address ranges${b.updated ? `, updated ${fmtWhen(b.updated)}` : ""}.`);
+  if (b.error) parts.push(`Not updated: ${b.error}.`);
+  if (b.blocked) parts.push(`${b.blocked.toLocaleString()} connections refused since torrents started.`);
+  parts.push("Peers at its addresses are neither connected to nor taken in (P2P, eMule .dat, CIDR or one address a line; gzipped too). " +
+    "A list from the web is fetched over the torrents' network, and again each week.");
+  setText($("s-block-note"), parts.join(" "));
+  $("s-block-update").hidden = !b.source;
+}
+
+$("s-block-update").addEventListener("click", async () => {
+  $("s-block-update").disabled = true;
+  try {
+    await call("update_blocklist");
+    view = await call("state");
+    toast("Block list updated");
+  } catch (e) {
+    showErr("s-error", String(e));
+    try { view = await call("state"); } catch (_) { /* keep the last view */ }
+  } finally {
+    $("s-block-update").disabled = false;
+    fillBlock();
+  }
+});
+
 // Remote control (Settings): changed only in the window, never from a remote page.
 function fillRemote() {
   const r = view.remote;
@@ -2375,6 +2406,8 @@ $("settings-form").addEventListener("submit", async (e) => {
     await saveProxy();
     if (!remote && $("s-autostart").checked !== settingsAutostart) await call("set_autostart", { on: $("s-autostart").checked });
     await saveRemote();
+    const block = $("s-block").value.trim() || null;
+    if (block !== (view.blocklist?.source ?? null)) await call("set_blocklist", { source: block });
     const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
     const folder = $("s-folder").value.trim();
     await call("set_folder", { folder: folder && folder !== view.system_folder ? folder : null, byCategory: $("s-bycat").checked });
@@ -2599,6 +2632,7 @@ function previewBackend() {
         proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [],
         listen: s.listen || { port: null, upnp: true }, seed_default: s.seed_default || { ratio: 1, time: null }, listening: (s.listen && s.listen.port) || 51413,
         watch: s.watch || null, watch_error: s.watch_error || null,
+        blocklist: { source: s.block || null, ranges: s.block ? 41234 : 0, updated: s.block ? Math.floor(Date.now() / 1000) - 3600 : null, error: null, loading: false, blocked: s.block ? 17 : 0 },
         remote: { possible: true, on: !!s.remote_on, port: s.remote_port || 8765, others: !!s.remote_others, has_password: !!s.remote_pass, error: null,
           addresses: s.remote_on ? ["http://127.0.0.1:" + (s.remote_port || 8765) + "/", ...(s.remote_others ? ["http://192.168.1.5:" + (s.remote_port || 8765) + "/"] : [])] : [] },
         forwarded: s.listen && s.listen.upnp === false ? null : `the router forwards 203.0.113.5:${(s.listen && s.listen.port) || 51413} (NAT-PMP)` };
@@ -2749,6 +2783,8 @@ function previewBackend() {
             { title: `${q} 23.10 desktop amd64`, torrent: "https://indexer.example/dl/3", page: null, size: null, seeders: null, leechers: null, date: null, source: on[0].name }] };
       }
       case "fetch_result": return { bytes: null, magnet: a.url.startsWith("magnet:") ? a.url : "magnet:?xt=urn:btih:" + "b".repeat(40) };
+      case "set_blocklist": s.block = a.source; return;
+      case "update_blocklist": if (!s.block) return; await new Promise((r) => setTimeout(r, 400)); return;
       case "set_remote":
         if (a.password && a.password.length < 8) throw "The password needs at least 8 characters";
         if (a.on && !a.password && !s.remote_pass) throw "Choose a password first";
