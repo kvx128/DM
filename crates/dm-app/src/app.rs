@@ -640,6 +640,43 @@ async fn add_feed_item(q: State<'_, Queue>, url: String, id: String) -> Result<(
 }
 
 #[tauri::command]
+fn search_sources(q: State<'_, Queue>) -> Vec<crate::manager::SearchSourceView> {
+    q.search_sources()
+}
+
+/// Add a search source, or change the one called `old` (keeping its key if none is given).
+#[tauri::command]
+fn set_search_source(q: State<'_, Queue>, old: Option<String>, name: String, url: String, key: Option<String>) -> Result<(), String> {
+    q.set_search_source(old.as_deref(), &name, &url, key)
+}
+
+#[tauri::command]
+fn remove_search_source(q: State<'_, Queue>, name: String) {
+    q.remove_search_source(&name)
+}
+
+#[tauri::command]
+fn enable_search_source(q: State<'_, Queue>, name: String, on: bool) {
+    q.enable_search_source(&name, on)
+}
+
+#[tauri::command]
+async fn search_torrents(q: State<'_, Queue>, query: String) -> Result<crate::manager::SearchResults, String> {
+    if cfg!(target_os = "android") {
+        return Err("Torrents aren't available on Android yet: dm can't keep them off mobile data there".into());
+    }
+    let q = q.inner().clone();
+    q.search(&query).await
+}
+
+/// A search result's .torrent file, or the magnet link it leads to.
+#[tauri::command]
+async fn fetch_result(q: State<'_, Queue>, url: String) -> Result<crate::manager::Fetched, String> {
+    let q = q.inner().clone();
+    q.fetch_result(&url).await
+}
+
+#[tauri::command]
 fn set_torrent_limit(q: State<'_, Queue>, id: u64, limits: crate::torrents::SpeedLimits) -> Result<(), String> {
     q.set_torrent_limit(id, limits)
 }
@@ -1055,6 +1092,12 @@ pub fn run() {
             set_feed_interval,
             preview_rule,
             add_feed_item,
+            search_sources,
+            set_search_source,
+            remove_search_source,
+            enable_search_source,
+            search_torrents,
+            fetch_result,
             set_login,
             remove_login,
             autostart,

@@ -440,9 +440,46 @@ impl reqwest::dns::Resolve for FamilyResolver {
 /// (pinned to its network, through the user's proxy if it has one): at most `max`
 /// bytes, or an error. Not for files: no resuming, no other networks.
 pub async fn fetch(url: &str, link: &Link, max: usize) -> Result<Vec<u8>, Error> {
-    use futures_util::StreamExt;
     let client = build_client_with(link, 1, &[])?;
     let resp = client.get(url).send().await.map_err(|e| Error::Unreachable(err_chain(&e)))?;
+    read_capped(resp, max).await
+}
+
+/// What a link to a .torrent file gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TorrentFile {
+    Bytes(Vec<u8>),
+    /// It redirected to a magnet link (search proxies such as Jackett do this for
+    /// torrents they only know by magnet).
+    Magnet(String),
+}
+
+/// [`fetch`] a .torrent file, taking a redirect to a magnet link as the answer.
+pub async fn fetch_torrent(url: &str, link: &Link, max: usize) -> Result<TorrentFile, Error> {
+    let client = client_builder(link, 1, &[])?
+        .redirect(reqwest::redirect::Policy::custom(|a| {
+            if a.url().scheme().eq_ignore_ascii_case("magnet") {
+                a.stop()
+            } else if a.previous().len() >= 10 {
+                a.error("too many redirects")
+            } else {
+                a.follow()
+            }
+        }))
+        .build()
+        .map_err(|e| Error::Client(err_chain(&e)))?;
+    let resp = client.get(url).send().await.map_err(|e| Error::Unreachable(err_chain(&e)))?;
+    if resp.status().is_redirection()
+        && let Some(m) = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok())
+        && m.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
+    {
+        return Ok(TorrentFile::Magnet(m.to_string()));
+    }
+    read_capped(resp, max).await.map(TorrentFile::Bytes)
+}
+
+async fn read_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, Error> {
+    use futures_util::StreamExt;
     if !resp.status().is_success() {
         return Err(Error::Status(resp.status().as_u16()));
     }
@@ -482,6 +519,10 @@ pub(crate) fn header_map(headers: &[(String, String)]) -> Result<header::HeaderM
 
 /// A link's client, sending `headers` with every request (see [`Options::headers`]).
 pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, String)]) -> Result<Client, Error> {
+    client_builder(link, conns, headers)?.build().map_err(|e| Error::Client(err_chain(&e)))
+}
+
+fn client_builder(link: &Link, conns: usize, headers: &[(String, String)]) -> Result<reqwest::ClientBuilder, Error> {
     let extra = header_map(headers)?;
     let ua = extra.get(header::USER_AGENT).cloned().unwrap_or(header::HeaderValue::from_static(USER_AGENT));
     let builder = Client::builder();
@@ -527,7 +568,7 @@ pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, S
             // on the phone aren't trusted.
             .tls_certs_only(android_roots().iter().cloned())
     };
-    builder
+    Ok(builder
         .default_headers(extra)
         .dns_resolver(Arc::new(FamilyResolver { v4: link.local_ip.is_ipv4() }))
         // Separate TCP connections (not HTTP/2 streams on one connection), because
@@ -539,9 +580,7 @@ pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, S
         .pool_max_idle_per_host(conns * 2)
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
-        .user_agent(ua)
-        .build()
-        .map_err(|e| Error::Client(err_chain(&e)))
+        .user_agent(ua))
 }
 
 #[cfg(target_os = "android")]

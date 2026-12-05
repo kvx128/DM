@@ -509,6 +509,8 @@ struct Saved {
     #[serde(default)]
     feeds: feeds::SavedFeeds,
     #[serde(default)]
+    search_sources: Vec<search::SavedSource>,
+    #[serde(default)]
     web_limit: Option<u32>,
     #[serde(default)]
     folder: Option<PathBuf>,
@@ -1061,6 +1063,8 @@ struct Inner {
     /// The size and time of each .torrent file there at the last look.
     watch_seen: BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)>,
     feeds: feeds::Feeds,
+    /// Torrent search sources.
+    sources: Vec<search::Source>,
     /// The port the torrent session listens on, while there is one.
     listening: Option<u16>,
     forwarded: Option<String>,
@@ -1292,6 +1296,7 @@ impl Manager {
                 watch_error: None,
                 watch_seen: BTreeMap::new(),
                 feeds: feeds::Feeds::load(saved.feeds),
+                sources: search::load(saved.search_sources),
                 listening: None,
                 forwarded: None,
                 web_limit,
@@ -3493,6 +3498,7 @@ impl Manager {
             seed_default: g.seed_default,
             watch: g.watch.clone(),
             feeds: g.feeds.saved(),
+            search_sources: search::saved(&g.sources),
             web_limit: g.web_limit,
             folder: g.folder.clone(),
             by_category: g.by_category,
@@ -3595,7 +3601,9 @@ fn per_network(links: &[LinkProgress]) -> Vec<NetLive> {
 }
 
 mod feeds;
+mod search;
 pub use feeds::{FeedView, FeedsView, ItemView, Matched};
+pub use search::{Asked, Fetched, SearchHit, SearchResults, SearchSourceView};
 
 #[cfg(test)]
 mod tests;

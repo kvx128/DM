@@ -15,7 +15,7 @@ pub mod pinned;
 pub mod ratelimit;
 
 pub use engine::{
-    download, fetch, proxy_on_this_computer, Budget, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn,
+    download, fetch, fetch_torrent, proxy_on_this_computer, TorrentFile, Budget, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn,
     RampMode, ServerSpeed, Summary, DATA_CAP_REACHED,
 };
 pub use journal::{journal_path, part_path};

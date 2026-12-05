@@ -2499,3 +2499,115 @@ async fn feeds_add_what_the_rules_match_once() {
     assert!(m.feeds().feeds.is_empty());
     seed.stop().await;
 }
+
+/// The requests a test site got: path and query.
+type Asks = Arc<std::sync::Mutex<Vec<(String, BTreeMap<String, String>)>>>;
+
+/// A search site: an RSS search at /rss, a Torznab one at /torznab (needs apikey
+/// "s3 cret&"), a .torrent at /dl/a.torrent and a redirect to a magnet link at /dl/m.
+/// Keeps each request's path and query.
+async fn search_server() -> (String, Asks) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    async fn answer(AxState(seen): AxState<Asks>, uri: axum::http::Uri) -> Response {
+        let q: BTreeMap<String, String> = url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()).into_owned().collect();
+        seen.lock().unwrap().push((uri.path().to_string(), q.clone()));
+        let ok = |b: Vec<u8>| Response::builder().status(StatusCode::OK).body(Body::from(b)).unwrap();
+        match uri.path() {
+            "/rss" => ok(format!(
+                r#"<rss version="2.0" xmlns:nyaa="https://nyaa.si/xmlns/nyaa"><channel><title>Site</title>
+<item><title>{0} one</title><link>/dl/a.torrent</link><nyaa:seeders>20</nyaa:seeders><nyaa:size>1 GiB</nyaa:size></item>
+<item><title>{0} two</title><link>magnet:?xt=urn:btih:{1}</link></item></channel></rss>"#,
+                q["q"].replace('&', "&amp;"),
+                "1".repeat(40)
+            )
+            .into_bytes()),
+            "/torznab" if q.get("apikey").map(String::as_str) == Some("s3 cret&") => ok(br#"<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>
+<item><title>Idx low</title><link>http://idx.example/dl/low</link><torznab:attr name="seeders" value="5"/></item>
+<item><title>Idx high</title><link>http://idx.example/dl/high</link><torznab:attr name="seeders" value="50"/><torznab:attr name="peers" value="60"/></item>
+</channel></rss>"#
+                .to_vec()),
+            "/torznab" => Response::builder().status(StatusCode::UNAUTHORIZED).body(Body::empty()).unwrap(),
+            "/dl/a.torrent" => ok(b"d4:infod4:name1:xee".to_vec()),
+            "/dl/m" => Response::builder().status(StatusCode::FOUND).header(header::LOCATION, CAM).body(Body::empty()).unwrap(),
+            _ => Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap(),
+        }
+    }
+    let app = Router::new().fallback(answer).with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen)
+}
+
+/// Torrent search: every turned-on source is asked once, with the words (and key) put
+/// in its address; results come most seeders first; a source that fails says why
+/// without its key; sources are kept; nothing is asked without a network torrents may use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn search_asks_every_source_once() {
+    dm_core::install_tls();
+    let d = dir("t-search");
+    let (base, seen) = search_server().await;
+    let m = manager(&d);
+    let torznab = format!("{base}/torznab?apikey={{key}}&t=search&q={{query}}");
+    assert!(m.search("distro").await.is_err(), "no sources yet");
+    assert!(m.set_search_source(None, "site", &format!("{base}/rss"), None).is_err(), "no {{query}}");
+    assert!(m.set_search_source(None, "site", "ftp://example.org/{query}", None).is_err());
+    assert!(m.set_search_source(None, "idx", &torznab, None).is_err(), "no key");
+    m.set_search_source(None, "site", &format!("{base}/rss?q={{query}}"), None).unwrap();
+    m.set_search_source(None, "idx", &torznab, Some("s3 cret&".into())).unwrap();
+    assert!(m.set_search_source(None, "site", &format!("{base}/rss?q={{query}}"), None).is_err(), "same name");
+    // Nothing listens on port 1: the error names the address, which has the key.
+    m.set_search_source(None, "down", "http://127.0.0.1:1/s?k={key}&q={query}", Some("s3 cret&".into())).unwrap();
+
+    let r = m.search(" distro a&b ").await.unwrap();
+    let asked: Vec<_> = seen.lock().unwrap().drain(..).collect();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked.iter().any(|(p, q)| p == "/rss" && q["q"] == "distro a&b"));
+    assert!(asked.iter().any(|(p, q)| p == "/torznab" && q["q"] == "distro a&b" && q["apikey"] == "s3 cret&"));
+    let got: Vec<_> = r.results.iter().map(|f| (f.title.as_str(), f.seeders, f.source.as_str())).collect();
+    assert_eq!(
+        got,
+        [("Idx high", Some(50), "idx"), ("distro a&b one", Some(20), "site"), ("Idx low", Some(5), "idx"), ("distro a&b two", None, "site")]
+    );
+    assert_eq!(r.results[0].leechers, Some(10));
+    assert_eq!(r.results[1].torrent, format!("{base}/dl/a.torrent"), "relative to the source's address");
+    assert_eq!(r.results[1].size, Some(1 << 30));
+    assert_eq!(r.network, "net-a");
+    let down = r.sources.iter().find(|s| s.name == "down").unwrap();
+    let e = down.error.as_deref().expect("why it failed");
+    assert!(!e.contains("s3") && !e.contains("cret"), "{e}");
+    assert_eq!(r.sources.iter().map(|s| (s.name.as_str(), s.found)).collect::<Vec<_>>(), [("site", 2), ("idx", 2), ("down", 0)]);
+
+    // A turned-off source isn't asked.
+    m.enable_search_source("idx", false);
+    m.enable_search_source("down", false);
+    m.search("x").await.unwrap();
+    assert_eq!(seen.lock().unwrap().drain(..).map(|(p, _)| p).collect::<Vec<_>>(), ["/rss"]);
+
+    // A result's torrent: the file, or the magnet link its address leads to.
+    let f = m.fetch_result(&format!("{base}/dl/a.torrent")).await.unwrap();
+    assert_eq!(f.bytes.as_deref(), Some(&b"d4:infod4:name1:xee"[..]));
+    assert_eq!(m.fetch_result(&format!("{base}/dl/m")).await.unwrap().magnet.as_deref(), Some(CAM));
+
+    // Kept across a restart; the key too where it can be sealed.
+    drop(m);
+    let m = manager(&d);
+    let v = m.search_sources();
+    assert_eq!(v.iter().map(|s| (s.name.as_str(), s.enabled, s.needs_key)).collect::<Vec<_>>(), [("site", true, false), ("idx", false, true), ("down", false, true)]);
+    assert_eq!(v[1].has_key, cfg!(windows));
+    // Changing the address keeps the key unless a new one is given.
+    m.set_search_source(Some("idx"), "indexer", &torznab, Some("s3 cret&".into())).unwrap();
+    m.set_search_source(Some("indexer"), "indexer", &format!("{torznab}&cat=1"), None).unwrap();
+    assert!(m.search_sources()[1].has_key);
+    m.remove_search_source("down");
+    assert_eq!(m.search_sources().len(), 2);
+
+    // No network torrents may use: nothing is asked.
+    seen.lock().unwrap().clear();
+    m.set_network("net-a", false);
+    m.set_network("net-b", false);
+    let e = m.search("x").await.unwrap_err();
+    assert!(e.starts_with("Waiting for a network"), "{e}");
+    assert!(m.fetch_result(&format!("{base}/dl/a.torrent")).await.is_err());
+    assert!(seen.lock().unwrap().is_empty());
+}

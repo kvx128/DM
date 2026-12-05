@@ -20,7 +20,7 @@ const FETCH_TIME: Duration = Duration::from_secs(60);
 pub const FEED_TRIES: u32 = 3;
 
 const NO_NETWORK: &str =
-    "Waiting for a network that isn't a phone or mobile connection and has data left (feeds use the torrents' network)";
+    "Waiting for a network that isn't a phone or mobile connection and has data left (feeds and searches use the torrents' network)";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct SavedFeed {
@@ -267,14 +267,15 @@ impl Manager {
             .collect()
     }
 
-    /// The link feeds and their torrents are fetched over: the torrents' network (with
-    /// the web proxy, unless that network skips it).
-    fn feed_link(&self) -> Result<Link, String> {
+    /// The torrents' network and a link for fetching over it (feeds, search results and
+    /// their .torrent files), with the web proxy unless that network skips it. Never a
+    /// mobile network, nor one at its cap.
+    pub(super) fn torrents_link(&self) -> Result<(String, Link), String> {
         let mut g = self.lock();
         let net = self.torrent_net(&mut g).ok_or(NO_NETWORK)?;
         let nets = self.networks(&mut g);
         let info = nets.iter().find(|n| n.name == net.name).ok_or(NO_NETWORK)?;
-        g.link(info).ok_or_else(|| NO_NETWORK.to_string())
+        Ok((net.name, g.link(info).ok_or(NO_NETWORK)?))
     }
 
     /// Fetch the feeds that are due, one at a time, and add what the rules match.
@@ -290,8 +291,8 @@ impl Manager {
         if due.is_empty() && !apply {
             return;
         }
-        let link = match self.feed_link() {
-            Ok(l) => l,
+        let link = match self.torrents_link() {
+            Ok((_, l)) => l,
             Err(e) => {
                 // Nothing is fetched; tried again at the next tick.
                 let mut g = self.lock();
@@ -368,7 +369,7 @@ impl Manager {
             let f = g.feeds.list.iter().find(|f| f.s.url == url).ok_or("The feed was removed")?;
             f.items.iter().find(|i| i.id == id).cloned().ok_or("The feed no longer lists it")?
         };
-        let link = self.feed_link()?;
+        let (_, link) = self.torrents_link()?;
         let r = self.add_item(url, &item, None, &link).await;
         let mut g = self.lock();
         if let Some(f) = g.feeds.get(url) {

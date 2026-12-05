@@ -386,6 +386,9 @@ input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var
 .feed-row .status.bad { color: var(--bad); }
 .feed-items { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; }
 .feed-items.short { max-height: 160px; }
+.feed-items.tall { max-height: 300px; min-height: 60px; }
+#sr-table td.t { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sr-table td, #sr-table th { padding: 4px 8px; font-size: 12.5px; }
 .files-head .limit input { width: 5em; margin: 0 4px; }
 .feed-item { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
 .feed-item .t { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

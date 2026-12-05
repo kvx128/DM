@@ -33,6 +33,9 @@
         <button class="tool" id="t-torrent" title="Open a .torrent file or a magnet link (Ctrl+O, or drop a .torrent file on the window)">
           <svg viewBox="0 0 24 24"><path d="M12 3v11M7 9l5 5 5-5M5 15v4h14v-4"/></svg><span>Torrent</span>
         </button>
+        <button class="tool" id="t-search" title="Search for torrents on the sites you add">
+          <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg><span>Search</span>
+        </button>
         <button class="tool" id="t-feeds" title="RSS feeds: add the torrents your rules pick">
           <svg viewBox="0 0 24 24"><path d="M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8"/><circle cx="6" cy="18" r="1.5"/></svg><span>Feeds</span>
         </button>
@@ -598,6 +601,63 @@
 
   <div class="toast" id="toast" role="status" hidden></div>
   <div class="dropping" id="dropping" hidden><div>Drop the .torrent file to add it</div></div>
+
+  <dialog id="dlg-search" class="dialog wide">
+    <form method="dialog" id="search-form">
+      <header class="dlg-head">
+        <h2>Search for torrents</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <div class="row tight feed-add">
+          <input id="sr-query" type="search" placeholder="What to look for" spellcheck="false" autocomplete="off">
+          <button type="submit" class="btn primary" id="sr-go">Search</button>
+        </div>
+        <p class="muted small" id="sr-status"></p>
+        <div class="feed-items tall">
+          <table class="grid" id="sr-table" hidden>
+            <thead><tr><th>Name</th><th class="num">Size</th><th class="num" title="Peers sharing all of it">Seeders</th><th class="num" title="Peers getting it">Leechers</th><th>Source</th><th></th></tr></thead>
+            <tbody id="sr-results"></tbody>
+          </table>
+        </div>
+        <div class="files-head"><h3>Sources</h3><span class="grow"></span>
+          <button type="button" class="btn small" id="sr-add-source">Add source…</button>
+        </div>
+        <div class="logins" id="sr-sources"></div>
+        <p class="muted small">dm comes with no sources. Add a site's RSS search address with <code>{query}</code> where the words go, or a Torznab address from Jackett or Prowlarr, with <code>{key}</code> where its API key goes. Searches go over the torrents' network (never a phone or mobile connection), through the proxy if one is set.</p>
+        <p class="error" id="sr-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Close</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-source" class="dialog wide">
+    <form method="dialog" id="source-form">
+      <header class="dlg-head">
+        <h2 id="source-title">Search source</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <label class="field"><span>Name</span><input id="so-name" type="text" spellcheck="false" autocomplete="off" required></label>
+        <label class="field"><span>Search address</span>
+          <input id="so-url" type="text" spellcheck="false" autocomplete="off" required placeholder="https://indexer.example/api?apikey={key}&amp;t=search&amp;q={query}">
+        </label>
+        <label class="field"><span>Key, if the address has <code>{key}</code></span>
+          <input id="so-key" type="password" autocomplete="new-password">
+        </label>
+        <p class="muted small" id="so-note"></p>
+        <p class="error" id="so-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
 
   <dialog id="dlg-feeds" class="dialog wide">
     <form method="dialog" id="feeds-form">

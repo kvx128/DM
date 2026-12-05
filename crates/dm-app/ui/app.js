@@ -1007,6 +1007,107 @@ $("rule-form").addEventListener("submit", async (e) => {
   catch (err) { showErr("rl-error", String(err)); }
 });
 
+// ---------------------------------------------------------------------------
+// Torrent search over the user's own sources
+// ---------------------------------------------------------------------------
+
+let sources = [], sourceOld = null, searching = 0;
+
+async function loadSources() {
+  sources = await call("search_sources");
+  $("sr-sources").replaceChildren(...sources.map((src) => {
+    const row = el("div", "login-row");
+    const on = el("input");
+    on.type = "checkbox";
+    on.checked = src.enabled;
+    on.title = "Ask this source";
+    on.addEventListener("change", async () => { await call("enable_search_source", { name: src.name, on: on.checked }); loadSources(); });
+    const note = src.needs_key && !src.has_key ? " (give its key again)" : "";
+    row.append(on, el("span", "grow", `${src.name} — ${hostOf(src.url.replace(/\{(query|key)\}/g, "x"))}${note}`),
+      linkBtn("Change…", () => openSource(src)),
+      linkBtn("Remove", async () => { await call("remove_search_source", { name: src.name }); loadSources(); }));
+    return row;
+  }));
+  if (!sources.length) $("sr-sources").append(el("span", "muted small", "None yet: add one to search."));
+}
+
+function openSearch() {
+  $("sr-error").hidden = true;
+  $("dlg-search").showModal();
+  loadSources();
+  $("sr-query").focus();
+}
+$("t-search").addEventListener("click", openSearch);
+
+$("search-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const query = $("sr-query").value.trim();
+  if (!query) return;
+  const token = ++searching;
+  $("sr-error").hidden = true;
+  $("sr-go").disabled = true;
+  setText($("sr-status"), "Searching…");
+  try {
+    const r = await call("search_torrents", { query });
+    if (token !== searching) return;
+    const said = r.sources.map((a) => a.error ? `${a.name}: ${a.error}` : `${a.name}: ${a.found}`).join(" · ");
+    setText($("sr-status"), `${r.results.length} found over ${r.network}. ${said}`);
+    $("sr-results").replaceChildren(...r.results.map((f) => {
+      const tr = el("tr");
+      const name = el("td", "t", f.title);
+      name.title = [f.title, f.date, f.page].filter(Boolean).join("\n");
+      const num = (v, fmt) => el("td", "num", v === null || v === undefined ? "–" : fmt ? fmt(v) : String(v));
+      const dl = linkBtn("Download…", async () => {
+        dl.disabled = true;
+        try {
+          const got = await call("fetch_result", { url: f.torrent });
+          if (got.magnet) openTorrent(got.magnet);
+          else { openTorrent(); inspect({ bytes: got.bytes, name: `${f.title}.torrent` }); }
+        } catch (err) { showErr("sr-error", String(err)); }
+        dl.disabled = false;
+      });
+      const act = el("td");
+      act.append(dl);
+      tr.append(name, num(f.size, fmtBytes), num(f.seeders), num(f.leechers), el("td", "muted", f.source), act);
+      return tr;
+    }));
+    $("sr-table").hidden = !r.results.length;
+  } catch (err) {
+    if (token !== searching) return;
+    setText($("sr-status"), "");
+    showErr("sr-error", String(err));
+  } finally {
+    if (token === searching) $("sr-go").disabled = false;
+  }
+});
+
+$("sr-add-source").addEventListener("click", () => openSource(null));
+
+function openSource(src) {
+  sourceOld = src ? src.name : null;
+  $("source-title").textContent = src ? `Source: ${src.name}` : "New search source";
+  $("so-name").value = src?.name || "";
+  $("so-url").value = src?.url || "";
+  $("so-key").value = "";
+  $("so-key").placeholder = src?.has_key ? "kept (type a new one to change it)" : "";
+  setText($("so-note"), view.secrets_kept === false
+    ? "The key is kept only until dm closes on this system."
+    : "The key is sealed for your user account before it is saved.");
+  $("so-error").hidden = true;
+  $("dlg-source").showModal();
+}
+
+$("source-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await call("set_search_source", { old: sourceOld, name: $("so-name").value, url: $("so-url").value, key: $("so-key").value || null });
+    $("dlg-source").close();
+    loadSources();
+  } catch (err) {
+    showErr("so-error", String(err));
+  }
+});
+
 // A field in KiB/s: the same value for all, or empty.
 function kibField(id, vals) {
   const u = [...new Set(vals.map((v) => v ?? null))];
@@ -2432,6 +2533,33 @@ function previewBackend() {
         if (i) { i.state = "added"; i.error = null; }
         return;
       }
+      case "search_sources": return (s.sources ||= [
+        { name: "Sample indexer", url: "https://indexer.example/api?apikey={key}&t=search&q={query}", enabled: true, needs_key: true, has_key: true },
+        { name: "Sample site", url: "https://site.example/rss/search/{query}", enabled: false, needs_key: false, has_key: false }]);
+      case "set_search_source": {
+        if (!a.name.trim()) throw "Give the source a name";
+        if (!a.url.includes("{query}")) throw "Put {query} in the address where the search words go";
+        if (!/^https?:\/\/./.test(a.url)) throw "The address must start with http:// or https://";
+        const old = s.sources.find((x) => x.name === a.old);
+        if (a.url.includes("{key}") && !a.key && !old?.has_key) throw "The address has {key}: give the key";
+        const v = { name: a.name.trim(), url: a.url.trim(), enabled: old ? old.enabled : true, needs_key: a.url.includes("{key}"), has_key: !!a.key || !!old?.has_key };
+        s.sources = old ? s.sources.map((x) => (x === old ? v : x)) : s.sources.concat([v]);
+        return;
+      }
+      case "remove_search_source": s.sources = s.sources.filter((x) => x.name !== a.name); return;
+      case "enable_search_source": { const x = s.sources.find((y) => y.name === a.name); if (x) x.enabled = a.on; return; }
+      case "search_torrents": {
+        await new Promise((r) => setTimeout(r, 500));
+        const on = (s.sources || []).filter((x) => x.enabled);
+        if (!on.length) throw "Add a search source first (and turn it on)";
+        const q = a.query.trim();
+        return { network: "Sample network A", sources: on.map((x) => ({ name: x.name, found: 3, error: null })),
+          results: [
+            { title: `${q} 24.04 desktop amd64`, torrent: "magnet:?xt=urn:btih:" + "a".repeat(40), page: null, size: 5.7 * 1024 * MiB, seeders: 812, leechers: 40, date: null, source: on[0].name },
+            { title: `${q} 24.04 server amd64`, torrent: "https://indexer.example/dl/2", page: null, size: 2.6 * 1024 * MiB, seeders: 231, leechers: 12, date: null, source: on[0].name },
+            { title: `${q} 23.10 desktop amd64`, torrent: "https://indexer.example/dl/3", page: null, size: null, seeders: null, leechers: null, date: null, source: on[0].name }] };
+      }
+      case "fetch_result": return { bytes: null, magnet: a.url.startsWith("magnet:") ? a.url : "magnet:?xt=urn:btih:" + "b".repeat(40) };
       case "set_watch_folder":
         if (a.folder && !/^([a-z]:[\\/]|[\\/])/i.test(a.folder)) throw "Give the watch folder's full path";
         s.watch = a.folder; s.watch_error = null; return;
