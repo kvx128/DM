@@ -413,6 +413,11 @@ fn set_priority(q: State<'_, Queue>, id: u64, files: Vec<usize>, priority: crate
 }
 
 #[tauri::command]
+fn set_trackers(q: State<'_, Queue>, id: u64, trackers: Vec<String>) -> Result<(), String> {
+    q.set_trackers(id, trackers)
+}
+
+#[tauri::command]
 fn recheck(q: State<'_, Queue>, id: u64) -> Result<(), String> {
     q.recheck(id)
 }
@@ -977,6 +982,7 @@ pub fn run() {
             reannounce,
             set_files,
             set_priority,
+            set_trackers,
             set_login,
             remove_login,
             autostart,

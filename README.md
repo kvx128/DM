@@ -94,6 +94,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Sequential:** files download one after another, each from its start, so a video can be played while it downloads.
 - **Seeding rules:** share until a ratio (1.0 by default) or for a time, per torrent and changeable later, with a default in Settings.
 - **Check files again** and **ask for peers now**, from the right-click menu.
+- **Details:** a torrent's peers, its pieces as a bar, and its trackers, which you can add and remove.
 - **Fast resume:** after a restart a torrent checks a sample of its pieces, not every file, and the DHT's nodes are remembered.
 - **Download and upload speed limits.**
 - **A fixed port**, if you want one, which dm asks the router to forward (UPnP), on the torrents' network only.

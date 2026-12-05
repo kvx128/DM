@@ -1065,9 +1065,21 @@ function buildTab(tab, j) {
   } else if (tab === "peers") {
     box.innerHTML = `<table class="grid"><thead><tr><th>Peer</th><th>Network</th><th>Client</th><th class="num">Down</th><th class="num">Up</th><th class="num">Has</th></tr></thead><tbody></tbody></table>`;
   } else if (tab === "files") {
-    box.innerHTML = `<table class="grid"><thead><tr><th title="Download this file"></th><th>File</th><th class="num">Size</th><th>Progress</th><th>Priority</th></tr></thead><tbody></tbody></table>`;
+    box.innerHTML = `<div class="pieces-row"><span class="muted small pieces-label"></span><div class="pieces"></div></div>` +
+      `<table class="grid"><thead><tr><th title="Download this file"></th><th>File</th><th class="num">Size</th><th>Progress</th><th>Priority</th></tr></thead><tbody></tbody></table>`;
   } else if (tab === "trackers") {
-    box.innerHTML = `<table class="grid"><thead><tr><th>Tracker</th><th>Status</th></tr></thead><tbody></tbody></table>`;
+    box.innerHTML = `<table class="grid"><thead><tr><th>Tracker</th><th>Status</th><th></th></tr></thead><tbody></tbody></table>` +
+      `<form class="row tight pad tracker-add"><input type="text" placeholder="udp://tracker.example.org:1337/announce" spellcheck="false"><button class="btn" type="submit">Add tracker</button></form>`;
+    const form = box.querySelector("form");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = form.querySelector("input");
+      const add = input.value.split(/\s+/).filter(Boolean);
+      if (!add.length) return;
+      const now = (view.jobs.find((x) => x.id === j.id)?.trackers || []).map((t) => t.url || t);
+      try { await call("set_trackers", { id: j.id, trackers: [...now, ...add] }); input.value = ""; } catch (err) { toast(String(err)); }
+      refresh();
+    });
   }
   return box;
 }
@@ -1190,6 +1202,15 @@ function updateTab(tab, j, body) {
     if (!peers.length) tb.replaceChildren(rowNote(6, j.peers ? `${j.peers.connected} connected, ${j.peers.seen || 0} known.` : "No peers yet."));
   } else if (tab === "files") {
     const tb = body.querySelector("tbody");
+    const cells = j.pieces || [];
+    const done = j.state === "done" && !cells.length;
+    const strip = body.querySelector(".pieces");
+    const key = done ? "done" : cells.join(",");
+    if (strip.dataset.key !== key) {
+      strip.dataset.key = key;
+      strip.replaceChildren(...(done ? [255] : cells).map((v) => { const c = el("i"); c.style.opacity = String(0.08 + (v / 255) * 0.92); return c; }));
+    }
+    setText(body.querySelector(".pieces-label"), j.piece_count ? `Pieces (${j.piece_count})` : done ? "Pieces" : "Pieces: shown while it runs");
     // Not while a priority list is open: rebuilding it would close it.
     if (tb.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
     const files = j.files || [];
@@ -1233,12 +1254,25 @@ function updateTab(tab, j, body) {
     if (!files.length) tb.replaceChildren(rowNote(5, "The file list comes with the torrent's metadata, from peers."));
   } else if (tab === "trackers") {
     const tb = body.querySelector("tbody");
-    tb.replaceChildren(...(j.trackers || []).map((t) => {
-      const tr = el("tr");
-      tr.append(el("td", "url", t.url || t), el("td", "muted", t.status || ""));
-      return tr;
-    }));
-    if (!(j.trackers || []).length) tb.replaceChildren(rowNote(2, "Peers are found through DHT and other peers."));
+    const list = (j.trackers || []).map((t) => t.url || t);
+    const key = list.join(" ") + (j.trackers || []).map((t) => t.status || "").join("|");
+    if (tb.dataset.key !== key) {
+      tb.dataset.key = key;
+      tb.replaceChildren(...(j.trackers || []).map((t) => {
+        const tr = el("tr");
+        const rm = el("button", "link small", "Remove");
+        rm.type = "button";
+        rm.addEventListener("click", async () => {
+          try { await call("set_trackers", { id: j.id, trackers: list.filter((u) => u !== (t.url || t)) }); } catch (err) { toast(String(err)); }
+          refresh();
+        });
+        const c = el("td");
+        c.append(rm);
+        tr.append(el("td", "url", t.url || t), el("td", "muted", t.status || ""), c);
+        return tr;
+      }));
+      if (!list.length) tb.replaceChildren(rowNote(3, "No trackers: peers are found through the DHT and other peers."));
+    }
   }
 }
 
@@ -2028,7 +2062,7 @@ function previewBackend() {
           { index: 1, path: "subtitles/en.srt", size: 90 * 1024, done: 90 * 1024, wanted: true, priority: "high" }],
         peer_list: [{ addr: "198.51.100.23:51413", network: "Sample network A", client: "Example client 4.6", down_bps: 4.2e6, up_bps: 0.4e6, has: 1 },
           { addr: "203.0.113.77:6881", network: "Sample network A", client: "Example client 2.1", down_bps: 2.8e6, up_bps: 0, has: 0.62 }],
-        trackers: [{ url: "udp://tracker.example.net:1337/announce", status: "in use" }], sources: [], seed_ratio: 1, seed_time: 86400, seeded_secs: 4520, network: "Sample network A", checking: false },
+        trackers: [{ url: "udp://tracker.example.net:1337/announce", status: "in use" }], sources: [], pieces: Array.from({ length: 160 }, (_, i) => (i < 48 ? 255 : i < 60 ? 128 : i % 7 === 0 ? 255 : 0)), piece_count: 13824, seed_ratio: 1, seed_time: 86400, seeded_secs: 4520, network: "Sample network A", checking: false },
       { id: 3, kind: "http", name: "report-2026.pdf", category: "Documents", url: "https://files.example.com/report-2026.pdf", mirrors: [], sha256: null,
         out: "C:\\Users\\you\\Downloads\\report-2026.pdf", state: "done", error: null, total: 8.4 * MiB, done: 8.4 * MiB, bps: 0, eta: null, added: now - 86400, completed: now - 86390,
         active_secs: 3.2, finished: { secs: 3.2, bps: 22e6, resumed: 0 },
@@ -2107,6 +2141,9 @@ function previewBackend() {
       case "set_files": {
         if (!a.wanted.length) throw "Pick at least one file.";
         const j = job(a.id); if (j) j.files.forEach((f) => { f.wanted = a.wanted.includes(f.index); }); return;
+      }
+      case "set_trackers": {
+        const j = job(a.id); if (j) j.trackers = a.trackers.map((url) => ({ url, status: "in use" })); return;
       }
       case "set_priority": {
         const j = job(a.id); if (j) j.files.forEach((f) => { if (a.files.includes(f.index)) f.priority = a.priority; }); return;

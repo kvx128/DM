@@ -359,6 +359,9 @@ pub struct TorrentView {
     pub peer_list: Vec<PeerView>,
     pub files: Vec<FileView>,
     pub trackers: Vec<TrackerView>,
+    /// Which pieces it has (cells of 0 to 255; empty if not known), of how many.
+    pub pieces: Vec<u8>,
+    pub piece_count: u32,
     /// The network it runs on.
     pub network: Option<String>,
     /// Checking the data already on disk.
@@ -671,6 +674,9 @@ struct Tor {
     recheck: bool,
     /// Files that aren't of normal priority.
     priority: BTreeMap<usize, Priority>,
+    /// The pieces it had at the last report.
+    piece_map: Vec<u8>,
+    piece_count: u32,
 }
 
 impl Tor {
@@ -701,6 +707,8 @@ impl Tor {
             checking: false,
             recheck: false,
             priority: BTreeMap::new(),
+            piece_map: Vec::new(),
+            piece_count: 0,
         }
     }
 
@@ -894,6 +902,8 @@ impl Job {
                     status: if running { "in use".into() } else { String::new() },
                 })
                 .collect(),
+            pieces: t.piece_map.clone(),
+            piece_count: t.piece_count,
             network: t.net.clone().filter(|_| running),
             checking: t.checking && running,
         })
@@ -1742,6 +1752,35 @@ impl Manager {
             }
         } else if j.state == State::Done && more {
             j.state = State::Queued;
+        }
+        self.pump(&mut g);
+        self.save(&mut g);
+        Ok(())
+    }
+
+    /// Replace a torrent's trackers (http, https or udp). A running one restarts to
+    /// use them, quickly (fast resume).
+    pub fn set_trackers(&self, id: u64, trackers: Vec<String>) -> Result<(), String> {
+        let mut list: Vec<String> = Vec::new();
+        for u in trackers.iter().map(|u| u.trim()).filter(|u| !u.is_empty()) {
+            let ok = url::Url::parse(u).is_ok_and(|p| matches!(p.scheme(), "http" | "https" | "udp") && p.host().is_some());
+            if !ok {
+                return Err(format!("{u:?} isn't a tracker address (http://, https:// or udp://)"));
+            }
+            if !list.iter().any(|x| x == u) {
+                list.push(u.to_string());
+            }
+        }
+        let mut g = self.lock();
+        let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
+        let t = j.t.as_mut().ok_or("Only torrents have trackers")?;
+        if t.trackers == list {
+            return Ok(());
+        }
+        t.trackers = list;
+        if j.task.is_some() {
+            j.state = State::Queued;
+            self.stop(j, AfterStop::Restart);
         }
         self.pump(&mut g);
         self.save(&mut g);
@@ -2811,6 +2850,8 @@ impl Manager {
             overwrite: true,
             initial_peers: (!peers.is_empty()).then_some(peers),
             dm_file_order: Some(t.file_order()),
+            // The list as the user has it (trackers can be added and removed).
+            dm_trackers: Some(t.trackers.clone()),
             ..Default::default()
         };
         // Asked to check every file: what fast resume noted goes first. (A stopped
@@ -3000,6 +3041,10 @@ impl Manager {
         t.seen = s.seen;
         t.peers = s.peers;
         t.file_done = s.file_done;
+        if s.piece_count > 0 {
+            t.piece_map = s.pieces;
+            t.piece_count = s.piece_count;
+        }
         t.checking = s.checking;
         // A finished torrent whose files turn out incomplete (checked again, or changed
         // on disk) downloads again.

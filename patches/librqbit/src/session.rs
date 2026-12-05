@@ -299,6 +299,11 @@ pub struct AddTorrentOptions {
     // Custom trackers
     pub trackers: Option<Vec<String>>,
 
+    /// dm patch: use exactly these trackers, in place of the torrent's or the magnet's
+    /// own (so trackers can be removed as well as added).
+    #[serde(default)]
+    pub dm_trackers: Option<Vec<String>>,
+
     /// dm patch: files to download first, in this order (file indexes); the others
     /// follow in name order. Pieces are taken file by file in this order.
     #[serde(default)]
@@ -1205,6 +1210,10 @@ impl Session {
                 }
             };
 
+            let mut add_res = add_res;
+            if let Some(list) = opts.dm_trackers.as_ref() {
+                add_res.trackers = list.iter().filter_map(|t| url::Url::parse(t).ok()).collect();
+            }
             self.add_torrent_internal(add_res, opts).await
         }
         .instrument(debug_span!(parent: self.rs(), "add_torrent"))

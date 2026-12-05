@@ -1248,6 +1248,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-notification",
  "tokio",
+ "url",
  "windows-sys 0.61.2",
 ]
 

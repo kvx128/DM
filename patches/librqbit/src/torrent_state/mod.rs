@@ -617,6 +617,20 @@ impl ManagedTorrent {
 
     // Returns true if needed to unpause torrent.
     // This is just implementation detail - it's easier to pause/unpause than to tinker with internals.
+    /// dm patch: the pieces it has (a bitfield, most significant bit first), while it
+    /// runs or is paused in the session.
+    pub fn dm_have_pieces(&self) -> Option<Vec<u8>> {
+        self.with_state(|s| match s {
+            ManagedTorrentState::Live(l) => l
+                .lock_read("dm_have_pieces")
+                .get_chunks()
+                .ok()
+                .map(|c| c.get_have_pieces().as_bytes().to_vec()),
+            ManagedTorrentState::Paused(p) => Some(p.chunk_tracker.get_have_pieces().as_bytes().to_vec()),
+            _ => None,
+        })
+    }
+
     /// dm patch: change which files are downloaded first while it runs (see
     /// `AddTorrentOptions::dm_file_order`).
     pub fn dm_set_file_order(&self, first: &[usize]) -> anyhow::Result<()> {

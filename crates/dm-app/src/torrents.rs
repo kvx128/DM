@@ -363,6 +363,26 @@ pub struct Snapshot {
     pub error: Option<String>,
     /// Still checking the files already on disk.
     pub checking: bool,
+    /// Which pieces it has, as [`piece_map`] gives them, and how many there are.
+    pub pieces: Vec<u8>,
+    pub piece_count: u32,
+}
+
+/// Most cells in a piece map.
+pub const PIECE_CELLS: usize = 160;
+
+/// A torrent's pieces in at most `cells` cells, each the share of its pieces present
+/// (0 to 255). `bits`: one bit per piece, most significant first.
+pub fn piece_map(bits: &[u8], pieces: usize, cells: usize) -> Vec<u8> {
+    let cells = cells.min(pieces);
+    let have = |i: usize| bits.get(i / 8).is_some_and(|b| b & (0x80 >> (i % 8)) != 0);
+    (0..cells)
+        .map(|c| {
+            let (a, b) = (c * pieces / cells, (c + 1) * pieces / cells);
+            let n = (a..b).filter(|i| have(*i)).count();
+            ((n * 255 + (b - a) / 2) / (b - a).max(1)) as u8
+        })
+        .collect()
 }
 
 /// Turns counters into speeds between reads.
@@ -399,6 +419,10 @@ pub fn snapshot(h: &ManagedTorrent, m: &mut Meter, net: &str) -> Snapshot {
         checking: matches!(st.state, librqbit::TorrentStatsState::Initializing { .. }),
         ..Default::default()
     };
+    if let (Some(bits), Ok(n)) = (h.dm_have_pieces(), h.with_metadata(|m| m.lengths().total_pieces())) {
+        s.piece_count = n;
+        s.pieces = piece_map(&bits, n as usize, PIECE_CELLS);
+    }
     let now = Instant::now();
     if let Some(live) = h.live() {
         let snap = live.stats_snapshot();

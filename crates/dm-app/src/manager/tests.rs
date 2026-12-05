@@ -633,6 +633,18 @@ async fn torrent_downloads_shares_to_its_ratio_and_is_kept() {
     assert_eq!(d.join("torrents").read_dir().unwrap().count(), 1, "a copy of the .torrent is kept");
 }
 
+/// The pieces (of 256 KiB) a file of the seeder's torrent spans. The files' order in
+/// the torrent follows the folder listing, which isn't by name everywhere.
+fn pieces_of(bytes: &[u8], path: &str) -> std::ops::Range<usize> {
+    let info = torrents::parse_meta(bytes).unwrap();
+    let mut files = info.files.clone();
+    files.sort_by_key(|f| f.index);
+    let start: u64 = files.iter().take_while(|f| f.path != path).map(|f| f.size).sum();
+    let size = files.iter().find(|f| f.path == path).unwrap().size;
+    let p = 256 * 1024;
+    (start / p) as usize..(start + size).div_ceil(p) as usize
+}
+
 fn running(m: &Manager, id: u64) -> bool {
     m.lock().jobs.iter().any(|j| j.id == id && j.task.is_some())
 }
@@ -702,13 +714,16 @@ async fn a_torrent_started_again_trusts_the_pieces_it_noted() {
     m.pause(id);
     wait_for("session stopped", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
     drop(m);
-    // The only peer leaves. The note now says the last piece (in b.bin) is missing,
-    // though it is on disk: only a torrent that trusts its note thinks so.
+    // The only peer leaves. The note now says b.bin's last piece is missing, though
+    // it is on disk: only a torrent that trusts its note thinks so.
     seed.stop().await;
+    let last = pieces_of(&bytes, "b.bin").end - 1;
+    let mut note = [0xffu8, 0xff];
+    note[last / 8] &= !(0x80 >> (last % 8));
     // A new file renamed over the note: the old one's last flush (librqbit writes it
     // out when the torrent is dropped, perhaps after this) goes to the file replaced.
     let edited = noted.with_extension("edited");
-    std::fs::write(&edited, [0xff, 0xfe]).unwrap();
+    std::fs::write(&edited, note).unwrap();
     std::fs::rename(&edited, &noted).unwrap();
     let b_done = |m: &Manager| {
         let t = job(m, id).torrent.unwrap();
@@ -869,6 +884,70 @@ async fn counting_tracker() -> (String, Arc<AtomicU64>) {
     let url = format!("http://{}/announce", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     (url, n)
+}
+
+/// Trackers can be added to and removed from a torrent, and are kept; the pieces it
+/// has are shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn trackers_can_be_changed_and_the_pieces_are_shown() {
+    let d = dir("t-trackers");
+    let (bytes, seed, seed_addr, ..) = seeder(&d).await;
+    let (tracker, announces) = counting_tracker().await;
+    let info = torrents::parse_meta(&bytes).unwrap();
+    let ib = info.files.iter().find(|f| f.path == "b.bin").unwrap().index;
+    let m = manager(&d);
+    m.set_torrent_options(TorrentOptions { trackers: true, ..local_torrents(vec![seed_addr]) });
+    // Only b.bin, 4 of the 16 pieces; ratio 1 keeps it running.
+    let id = add_t(&m, &bytes, &d.join("dl"), Some(vec![ib]), 1.0);
+    wait_for("b.bin downloaded and sharing", || job(&m, id).torrent.unwrap().seeding).await;
+    let t = job(&m, id).torrent.unwrap();
+    assert_eq!(t.piece_count, 16);
+    let b_pieces = pieces_of(&bytes, "b.bin");
+    let want: Vec<u8> = (0..16).map(|i| if b_pieces.contains(&i) { 255 } else { 0 }).collect();
+    assert_eq!(t.pieces, want, "the pieces of b.bin only");
+    assert!(t.trackers.is_empty());
+    assert_eq!(announces.load(SeqCst), 0);
+
+    assert!(m.set_trackers(id, vec!["ftp://x/announce".into()]).is_err());
+    assert!(m.set_trackers(id, vec!["not a url".into()]).is_err());
+    m.set_trackers(id, vec![tracker.clone(), format!(" {tracker} "), String::new()]).unwrap();
+    assert_eq!(job(&m, id).torrent.unwrap().trackers.iter().map(|t| t.url.clone()).collect::<Vec<_>>(), vec![tracker.clone()]);
+    wait_for("the added tracker is told about it", || announces.load(SeqCst) > 0).await;
+    wait_for("sharing again", || job(&m, id).torrent.unwrap().seeding).await;
+
+    m.set_trackers(id, vec![]).unwrap();
+    assert!(job(&m, id).torrent.unwrap().trackers.is_empty());
+    wait_for("sharing without trackers", || job(&m, id).torrent.unwrap().seeding).await;
+    // Removed: even asked to announce, it doesn't reach that tracker.
+    let mut n = announces.load(SeqCst);
+    loop {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let now = announces.load(SeqCst);
+        if now == n {
+            break;
+        }
+        n = now;
+    }
+    m.reannounce(id).unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(announces.load(SeqCst), n, "a removed tracker isn't asked");
+    m.set_trackers(id, vec!["udp://tracker.example:1337/announce".into()]).unwrap();
+    m.pause(id);
+    wait_for("stopped", || !running(&m, id)).await;
+    drop(m);
+    let m = manager(&d);
+    let t = job(&m, id).torrent.unwrap();
+    assert_eq!(t.trackers.iter().map(|t| t.url.clone()).collect::<Vec<_>>(), vec!["udp://tracker.example:1337/announce"], "kept");
+    seed.stop().await;
+}
+
+#[test]
+fn piece_maps_show_the_share_of_each_cell() {
+    // 10 pieces: 1111 0000 01.
+    let bits = [0b1111_0000, 0b0100_0000];
+    assert_eq!(torrents::piece_map(&bits, 10, 160), vec![255, 255, 255, 255, 0, 0, 0, 0, 0, 255]);
+    assert_eq!(torrents::piece_map(&bits, 10, 5), vec![255, 255, 0, 0, 128]);
+    assert_eq!(torrents::piece_map(&[], 0, 160), Vec::<u8>::new());
 }
 
 /// Force re-announce: the trackers are asked again now, not at their next interval.
