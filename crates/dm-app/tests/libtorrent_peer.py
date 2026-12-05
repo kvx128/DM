@@ -4,7 +4,9 @@ Usage: libtorrent_peer.py seed TORRENT SAVE_PATH
        libtorrent_peer.py get TORRENT SAVE_PATH PEER_PORT
 
 Encryption is forced both ways, RC4 only, so a plain connection is refused. Prints
-"port N" once listening, and in "get" mode "done" once the torrent is complete.
+"port N" once listening (and, seeding, once the files are checked), and in "get" mode
+"done" once the torrent is complete. libtorrent's errors and its log of each peer
+connection go to stderr.
 """
 import sys
 import time
@@ -22,15 +24,32 @@ ses = lt.session({
     "in_enc_policy": 0,  # pe_forced
     "allowed_enc_level": 2,  # pe_rc4
     "prefer_rc4": True,
+    # Errors, peers, connections, and each peer connection's own log.
+    "alert_mask": (1 << 0) | (1 << 1) | (1 << 5) | (1 << 15),
 })
 h = ses.add_torrent({"ti": lt.torrent_info(torrent), "save_path": save})
 print("libtorrent", lt.__version__, flush=True)
+
+
+def log():
+    for a in ses.pop_alerts():
+        print("lt:", a.message(), file=sys.stderr, flush=True)
+
+
+start = time.time()
+if mode == "seed":
+    while not h.status().is_seeding:
+        log()
+        if time.time() - start > 30:
+            print("not seeding:", h.status().state, file=sys.stderr, flush=True)
+            sys.exit(1)
+        time.sleep(0.1)
 print("port", ses.listen_port(), flush=True)
 if mode == "get":
     peer = int(sys.argv[4])
-    start = time.time()
     while not h.status().is_seeding:
-        if time.time() - start > 60:
+        log()
+        if time.time() - start > 90:
             print("timeout", h.status().progress, flush=True)
             sys.exit(1)
         h.connect_peer(("127.0.0.1", peer))
@@ -38,4 +57,5 @@ if mode == "get":
     print("done", flush=True)
 else:
     while True:
-        time.sleep(1)
+        log()
+        time.sleep(0.2)

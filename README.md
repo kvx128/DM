@@ -104,6 +104,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **RSS feeds:** rules (words a title must and mustn't have, which feeds, which folder) add matching torrents, each once; the rule dialog shows what matches before you save. Feeds are fetched over the torrents' network.
 - **IPv6 peers and local peer discovery**, on the torrents' network only.
 - **An IP block list:** the address of a list on the web (P2P, eMule .dat or CIDR lines, gzipped or not), updated weekly, or a file; peers at its addresses are left alone.
+- **Protocol encryption** (MSE/PE): take encrypted peers, or prefer or require encryption; tested against libtorrent.
 - **Super-seeding:** for a torrent you are first to share, each peer is offered one piece at a time, so more of it gets out sooner.
 - **Fast resume:** after a restart a torrent checks a sample of its pieces, not every file, and the DHT's nodes are remembered.
 - **Download and upload speed limits**, for all torrents and for each one.

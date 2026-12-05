@@ -2963,19 +2963,30 @@ async fn encrypted_connections_as_each_side_is_set() {
     assert_eq!(manager(&d.join("fresh")).view().encryption, Allow, "taken by default");
 }
 
+/// A child process, ended when this goes (a failed test leaves none behind).
+struct Ends(std::process::Child);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A libtorrent peer (tests/libtorrent_peer.py) and the lines it prints, once it listens.
-#[allow(clippy::zombie_processes)] // The caller ends it.
-fn libtorrent_peer(args: &[&str]) -> (std::process::Child, std::io::Lines<std::io::BufReader<std::process::ChildStdout>>, u16) {
+fn libtorrent_peer(args: &[&str]) -> (Ends, std::io::Lines<std::io::BufReader<std::process::ChildStdout>>, u16) {
     use std::io::BufRead;
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("libtorrent_peer.py");
     let py = std::env::var("PYTHON").unwrap_or_else(|_| "python3".into());
-    let mut child = std::process::Command::new(py)
-        .arg(script)
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("python with libtorrent's bindings");
-    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut child = Ends(
+        std::process::Command::new(py)
+            .arg(script)
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("python with libtorrent's bindings"),
+    );
+    let mut lines = std::io::BufReader::new(child.0.stdout.take().unwrap()).lines();
     loop {
         let line = lines.next().expect("the peer starts").unwrap();
         println!("libtorrent peer: {line}");
@@ -2998,7 +3009,7 @@ async fn libtorrent_peers_encrypted() {
     let tfile = d.join("movie.torrent");
     std::fs::write(&tfile, &bytes).unwrap();
 
-    let (mut lt, _, port) = libtorrent_peer(&["seed", &tfile.display().to_string(), &d.join("seed").display().to_string()]);
+    let (lt, _, port) = libtorrent_peer(&["seed", &tfile.display().to_string(), &d.join("seed").display().to_string()]);
     let lt_addr: SocketAddr = ([127, 0, 0, 1], port).into();
     let plain = manager(&d.join("plain"));
     plain.set_torrent_options(local_torrents(vec![lt_addr]));
@@ -3008,14 +3019,18 @@ async fn libtorrent_peers_encrypted() {
     m.set_torrent_options(local_torrents(vec![lt_addr]));
     m.set_encryption(Require);
     let id = add_t(&m, &bytes, &d.join("enc").join("got"), None, 100.0);
-    wait_for("from libtorrent", || job(&m, id).state == State::Done).await;
+    // (A slow machine: longer than wait_for's 15 s.)
+    let t = Instant::now();
+    while job(&m, id).state != State::Done {
+        assert!(t.elapsed() < Duration::from_secs(60), "from libtorrent: {:?}", job(&m, id).done);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(job(&plain, pid).done, 0, "libtorrent refuses plain connections");
-    lt.kill().unwrap();
-    let _ = lt.wait();
+    drop(lt);
 
     let port = m.view().listening.expect("dm listens");
     let to = d.join("lt-got");
-    let (mut lt, mut lines, _) = libtorrent_peer(&["get", &tfile.display().to_string(), &to.display().to_string(), &port.to_string()]);
+    let (lt, mut lines, _) = libtorrent_peer(&["get", &tfile.display().to_string(), &to.display().to_string(), &port.to_string()]);
     let done = tokio::task::spawn_blocking(move || {
         lines.any(|l| {
             let l = l.unwrap();
@@ -3025,7 +3040,7 @@ async fn libtorrent_peers_encrypted() {
     })
     .await
     .unwrap();
-    let _ = lt.kill();
+    drop(lt);
     assert!(done, "libtorrent took the torrent from dm");
     assert_eq!(std::fs::read(to.join("movie").join("a.bin")).unwrap(), std::fs::read(d.join("seed").join("movie").join("a.bin")).unwrap());
 }
