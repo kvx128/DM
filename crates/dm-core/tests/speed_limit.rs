@@ -87,8 +87,10 @@ async fn a_download_keeps_to_its_limit_over_both_networks() {
     let secs = t.elapsed().as_secs_f64();
     assert_eq!(std::fs::read(&out).unwrap(), body);
     println!("3 MiB at 1 MiB/s took {secs:.2} s; per network: {:?}", s.links.iter().map(|l| l.bytes).collect::<Vec<_>>());
-    // 3 MiB, less the first burst (64 KiB… 256 KiB), at 1 MiB/s.
-    assert!((2.6..4.5).contains(&secs), "took {secs} s");
+    // 3 MiB, less the first burst (64 KiB… 256 KiB), at 1 MiB/s: never faster. The
+    // upper bound only catches a limiter that is far too slow: a busy CI machine's
+    // timers wake late (a Windows runner once took 6.8 s for the 4 s below).
+    assert!((2.6..7.0).contains(&secs), "took {secs} s");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -107,7 +109,8 @@ async fn two_downloads_share_one_limit_and_a_change_applies_at_once() {
     rb.unwrap();
     let secs = t.elapsed().as_secs_f64();
     println!("2 × 2 MiB sharing 1 MiB/s took {secs:.2} s");
-    assert!((3.4..6.0).contains(&secs), "took {secs} s");
+    // About 4 s; see above for the upper bound.
+    assert!((3.4..9.0).contains(&secs), "took {secs} s");
     assert_eq!(std::fs::read(&a).unwrap(), body);
     assert_eq!(std::fs::read(&b).unwrap(), body);
 
