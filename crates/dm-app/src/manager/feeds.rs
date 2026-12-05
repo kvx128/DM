@@ -14,6 +14,8 @@ pub const MIN_FEED_EVERY: u32 = 5;
 pub(super) const FEED_TICK: Duration = Duration::from_secs(5);
 /// Feeds and .torrent files larger than this are refused.
 const MAX_FEED: usize = 10 << 20;
+/// The longest a feed or .torrent fetch may take (checks hold one lock).
+const FETCH_TIME: Duration = Duration::from_secs(60);
 /// An entry whose torrent can't be added is tried at this many checks, then left.
 pub const FEED_TRIES: u32 = 3;
 
@@ -304,7 +306,7 @@ impl Manager {
         };
         for url in &due {
             self.lock().feeds.checking = Some(url.clone());
-            let r = dm_core::fetch(url, &link, MAX_FEED).await.map_err(|e| e.to_string()).and_then(|b| rss::parse(&b));
+            let r = get(url, &link).await.and_then(|b| rss::parse(&b));
             let mut g = self.lock();
             g.feeds.checking = None;
             let Some(f) = g.feeds.get(url) else { continue };
@@ -397,7 +399,7 @@ impl Manager {
             if !matches!(u.scheme(), "http" | "https") {
                 return Err(format!("Not a torrent link: {t}"));
             }
-            let bytes = dm_core::fetch(u.as_str(), link, MAX_FEED).await.map_err(|e| format!("Couldn't get the torrent: {e}"))?;
+            let bytes = get(u.as_str(), link).await.map_err(|e| format!("Couldn't get the torrent: {e}"))?;
             Source { bytes: Some(bytes), ..Default::default() }
         };
         let seed = self.lock().seed_default;
@@ -413,6 +415,14 @@ impl Manager {
             Err(e) if e.contains("already in the list") => Ok(None),
             Err(e) => Err(e),
         }
+    }
+}
+
+/// A feed or .torrent file, within [`MAX_FEED`] and [`FETCH_TIME`].
+async fn get(url: &str, link: &Link) -> Result<Vec<u8>, String> {
+    match tokio::time::timeout(FETCH_TIME, dm_core::fetch(url, link, MAX_FEED)).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err(format!("no answer within {} s", FETCH_TIME.as_secs())),
     }
 }
 
