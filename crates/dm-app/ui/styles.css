@@ -292,6 +292,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft
 textarea { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; resize: vertical; }
 input.tiny { width: 64px; padding: 2px 6px; display: inline-block; }
 .check.indent { margin-left: 22px; }
+select.tiny { width: auto; padding: 1px 4px; }
+.tab-files td:first-child, .tab-files th:first-child { width: 24px; }
 .check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
 .error { color: var(--bad); margin: 8px 0 0; }
 .row { display: flex; gap: 8px; margin-top: 6px; }

@@ -118,6 +118,8 @@ pub(crate) struct ManagedTorrentOptions {
     pub ratelimits: LimitsConfig,
     pub initial_peers: Vec<SocketAddr>,
     pub peer_limit: Option<usize>,
+    /// dm patch: see `AddTorrentOptions::dm_file_order`.
+    pub dm_file_order: Vec<usize>,
     #[cfg(feature = "disable-upload")]
     pub _disable_upload: bool,
 }
@@ -615,6 +617,15 @@ impl ManagedTorrent {
 
     // Returns true if needed to unpause torrent.
     // This is just implementation detail - it's easier to pause/unpause than to tinker with internals.
+    /// dm patch: change which files are downloaded first while it runs (see
+    /// `AddTorrentOptions::dm_file_order`).
+    pub fn dm_set_file_order(&self, first: &[usize]) -> anyhow::Result<()> {
+        if let Some(live) = self.live() {
+            live.dm_set_file_order(first);
+        }
+        Ok(())
+    }
+
     pub(crate) fn update_only_files(&self, only_files: &HashSet<usize>) -> anyhow::Result<()> {
         let metadata = self.metadata.load();
         let metadata = metadata.as_ref().context("torrent is not resolved")?;

@@ -243,19 +243,9 @@ impl TorrentStateLive {
         let have_bytes = paused.chunk_tracker.get_hns().have_bytes;
         let lengths = *paused.chunk_tracker.get_lengths();
 
-        // TODO: make it configurable
-        let file_priorities = {
-            let mut pri = (0..paused.metadata.file_infos.len()).collect::<Vec<usize>>();
-            // sort by filename, cause many torrents have random sort order.
-            pri.sort_unstable_by_key(|id| {
-                paused
-                    .metadata
-                    .file_infos
-                    .get(*id)
-                    .map(|fi| fi.relative_filename.as_path())
-            });
-            pri
-        };
+        // dm patch: the files asked for first, then the rest by name.
+        let file_priorities =
+            dm_file_order(&paused.metadata.file_infos, &paused.shared.options.dm_file_order);
 
         let (have_broadcast_tx, _) = tokio::sync::broadcast::channel(128);
 
@@ -807,6 +797,12 @@ impl TorrentStateLive {
             warn!(id=self.shared.id, info_hash=?self.shared.info_hash, "there's nowhere to send fatal error, receiver is dead");
         }
         Err(res)
+    }
+
+    /// dm patch: download these files first, in this order; the rest by name.
+    pub(crate) fn dm_set_file_order(&self, first: &[usize]) {
+        let order = dm_file_order(&self.metadata.file_infos, first);
+        self.lock_write("dm_set_file_order").file_priorities = order;
     }
 
     pub(crate) fn update_only_files(&self, only_files: &HashSet<usize>) -> anyhow::Result<()> {
@@ -2104,4 +2100,19 @@ fn format_peer_client_name(value: &ByteBuf<'_>) -> Option<String> {
     }
 
     Some(client_name)
+}
+
+/// dm patch: the order files are downloaded in: `first` (valid, unrepeated indexes), then
+/// the others sorted by name, as librqbit does (many torrents list files in random order).
+fn dm_file_order(file_infos: &crate::type_aliases::FileInfos, first: &[usize]) -> Vec<usize> {
+    let mut order: Vec<usize> = Vec::with_capacity(file_infos.len());
+    for &i in first {
+        if i < file_infos.len() && !order.contains(&i) {
+            order.push(i);
+        }
+    }
+    let mut rest: Vec<usize> = (0..file_infos.len()).filter(|i| !order.contains(i)).collect();
+    rest.sort_unstable_by_key(|id| file_infos.get(*id).map(|fi| fi.relative_filename.as_path()));
+    order.extend(rest);
+    order
 }

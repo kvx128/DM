@@ -190,6 +190,17 @@ impl Default for TorrentOptions {
     }
 }
 
+/// Which of a torrent's files download first: high, then normal, then low (each file
+/// from its start, after its first and last pieces).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
 /// How long a finished torrent shares: until it has uploaded `ratio` times its size
 /// (0: not at all), and for at most `time` seconds (None: no limit).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

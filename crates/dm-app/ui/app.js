@@ -1065,7 +1065,7 @@ function buildTab(tab, j) {
   } else if (tab === "peers") {
     box.innerHTML = `<table class="grid"><thead><tr><th>Peer</th><th>Network</th><th>Client</th><th class="num">Down</th><th class="num">Up</th><th class="num">Has</th></tr></thead><tbody></tbody></table>`;
   } else if (tab === "files") {
-    box.innerHTML = `<table class="grid"><thead><tr><th>File</th><th class="num">Size</th><th>Progress</th></tr></thead><tbody></tbody></table>`;
+    box.innerHTML = `<table class="grid"><thead><tr><th title="Download this file"></th><th>File</th><th class="num">Size</th><th>Progress</th><th>Priority</th></tr></thead><tbody></tbody></table>`;
   } else if (tab === "trackers") {
     box.innerHTML = `<table class="grid"><thead><tr><th>Tracker</th><th>Status</th></tr></thead><tbody></tbody></table>`;
   }
@@ -1190,17 +1190,47 @@ function updateTab(tab, j, body) {
     if (!peers.length) tb.replaceChildren(rowNote(6, j.peers ? `${j.peers.connected} connected, ${j.peers.seen || 0} known.` : "No peers yet."));
   } else if (tab === "files") {
     const tb = body.querySelector("tbody");
-    tb.replaceChildren(...(j.files || []).map((f) => {
+    // Not while a priority list is open: rebuilding it would close it.
+    if (tb.contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
+    const files = j.files || [];
+    tb.replaceChildren(...files.map((f) => {
       const tr = el("tr");
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = f.wanted !== false;
+      box.title = "Download this file";
+      box.addEventListener("change", async () => {
+        const wanted = [...tb.querySelectorAll("input[type=checkbox]")].filter((b) => b.checked).map((b) => Number(b.dataset.i));
+        try { await call("set_files", { id: j.id, wanted }); } catch (e) { toast(String(e)); }
+        refresh();
+      });
+      box.dataset.i = String(f.index);
       const p = el("td");
       const mb = el("span", "minibar"), fill = el("i");
       fill.style.width = `${f.size ? (f.done * 100) / f.size : 0}%`;
       mb.append(fill);
       p.append(mb, el("span", "muted", ` ${f.size ? Math.floor((f.done * 100) / f.size) : 0}%`));
-      if (f.wanted === false) p.replaceChildren(el("span", "muted", "skipped"));
-      tr.append(el("td", "url", f.path), el("td", "num", fmtBytes(f.size)), p);
+      if (f.wanted === false) p.replaceChildren(el("span", "muted", f.done ? `skipped (${fmtBytes(f.done)} kept)` : "skipped"));
+      const pri = el("select", "tiny");
+      for (const [v, label] of [["high", "First"], ["normal", "Normal"], ["low", "Last"]]) {
+        const o = el("option", null, label);
+        o.value = v;
+        pri.append(o);
+      }
+      pri.value = f.priority || "normal";
+      pri.disabled = f.wanted === false;
+      pri.addEventListener("change", async () => {
+        try { await call("set_priority", { id: j.id, files: [f.index], priority: pri.value }); } catch (e) { toast(String(e)); }
+        pri.blur();
+        refresh();
+      });
+      const c0 = el("td"), c4 = el("td");
+      c0.append(box);
+      c4.append(pri);
+      tr.append(c0, el("td", "url", f.path), el("td", "num", fmtBytes(f.size)), p, c4);
       return tr;
     }));
+    if (!files.length) tb.replaceChildren(rowNote(5, "The file list comes with the torrent's metadata, from peers."));
   } else if (tab === "trackers") {
     const tb = body.querySelector("tbody");
     tb.replaceChildren(...(j.trackers || []).map((t) => {
@@ -1994,7 +2024,8 @@ function previewBackend() {
         out: "C:\\Users\\you\\Downloads\\Sample Open Movie (1080p)", state: "running", error: null, total: 3.4 * 1024 * MiB, done: 1.1 * 1024 * MiB, bps: 28e6, up_bps: 3.1e6,
         eta: 690, added: now - 1200, completed: null, active_secs: 400, finished: null, uploaded: 210 * MiB, ratio: 0.19, peers: { connected: 23, seen: 140 },
         nets: [{ name: "Sample network A", bps: 28e6, connections: 23, bytes: 1130 * MiB, note: null }],
-        files: [{ path: "movie.mkv", size: 3.3 * 1024 * MiB, done: 1.05 * 1024 * MiB }, { path: "subtitles/en.srt", size: 90 * 1024, done: 90 * 1024 }],
+        files: [{ index: 0, path: "movie.mkv", size: 3.3 * 1024 * MiB, done: 1.05 * 1024 * MiB, wanted: true, priority: "normal" },
+          { index: 1, path: "subtitles/en.srt", size: 90 * 1024, done: 90 * 1024, wanted: true, priority: "high" }],
         peer_list: [{ addr: "198.51.100.23:51413", network: "Sample network A", client: "Example client 4.6", down_bps: 4.2e6, up_bps: 0.4e6, has: 1 },
           { addr: "203.0.113.77:6881", network: "Sample network A", client: "Example client 2.1", down_bps: 2.8e6, up_bps: 0, has: 0.62 }],
         trackers: [{ url: "udp://tracker.example.net:1337/announce", status: "in use" }], sources: [], seed_ratio: 1, seed_time: 86400, seeded_secs: 4520, network: "Sample network A", checking: false },
@@ -2072,6 +2103,13 @@ function previewBackend() {
       case "set_limit": {
         if (a.limit !== null && a.limit < 16384) throw "A speed limit must be at least 16 KiB/s";
         const j = s.jobs.find((x) => x.id === a.id); if (j) j.limit = a.limit; return;
+      }
+      case "set_files": {
+        if (!a.wanted.length) throw "Pick at least one file.";
+        const j = job(a.id); if (j) j.files.forEach((f) => { f.wanted = a.wanted.includes(f.index); }); return;
+      }
+      case "set_priority": {
+        const j = job(a.id); if (j) j.files.forEach((f) => { if (a.files.includes(f.index)) f.priority = a.priority; }); return;
       }
       case "recheck": { const j = job(a.id); if (j) { j.checking = true; setTimeout(() => { j.checking = false; }, 1500); } return; }
       case "reannounce": return;

@@ -298,6 +298,11 @@ pub struct AddTorrentOptions {
 
     // Custom trackers
     pub trackers: Option<Vec<String>>,
+
+    /// dm patch: files to download first, in this order (file indexes); the others
+    /// follow in name order. Pieces are taken file by file in this order.
+    #[serde(default)]
+    pub dm_file_order: Option<Vec<usize>>,
 }
 
 pub struct ListOnlyResponse {
@@ -1390,6 +1395,7 @@ impl Session {
                     ratelimits: opts.ratelimits,
                     initial_peers: opts.initial_peers.clone().unwrap_or_default(),
                     peer_limit: opts.peer_limit.or(self.peer_limit),
+                    dm_file_order: opts.dm_file_order.clone().unwrap_or_default(),
                     #[cfg(feature = "disable-upload")]
                     _disable_upload: self._disable_upload,
                 },

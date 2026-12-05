@@ -403,6 +403,16 @@ fn set_seeding(q: State<'_, Queue>, id: u64, rule: crate::torrents::SeedRule) ->
 }
 
 #[tauri::command]
+fn set_files(q: State<'_, Queue>, id: u64, wanted: Vec<usize>) -> Result<(), String> {
+    q.set_files(id, wanted)
+}
+
+#[tauri::command]
+fn set_priority(q: State<'_, Queue>, id: u64, files: Vec<usize>, priority: crate::torrents::Priority) -> Result<(), String> {
+    q.set_priority(id, files, priority)
+}
+
+#[tauri::command]
 fn recheck(q: State<'_, Queue>, id: u64) -> Result<(), String> {
     q.recheck(id)
 }
@@ -965,6 +975,8 @@ pub fn run() {
             set_seed_default,
             recheck,
             reannounce,
+            set_files,
+            set_priority,
             set_login,
             remove_login,
             autostart,

@@ -3,7 +3,7 @@
 //! each network's data use. It knows nothing about Tauri, so it is tested directly.
 
 use crate::caps::{Cap, CapView, Period, SavedCap};
-use crate::torrents::{self, Info, Listen, Meter, Net, NewTorrent, PeerView, SeedRule, Snapshot, SpeedLimits, TFile, TorrentOptions};
+use crate::torrents::{self, Info, Listen, Meter, Net, NewTorrent, PeerView, Priority, SeedRule, Snapshot, SpeedLimits, TFile, TorrentOptions};
 use crate::schedule::{Schedule, WhenDone};
 use chrono::{NaiveDate, NaiveDateTime};
 use dm_core::mirrors::{Found, MirrorGroup, Tested};
@@ -378,6 +378,7 @@ pub struct FileView {
     pub size: u64,
     pub done: u64,
     pub wanted: bool,
+    pub priority: Priority,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -567,6 +568,8 @@ struct SavedTorrent {
     #[serde(default)]
     seeded_secs: f64,
     #[serde(default)]
+    priority: BTreeMap<usize, Priority>,
+    #[serde(default)]
     uploaded: u64,
 }
 
@@ -666,6 +669,8 @@ struct Tor {
     checking: bool,
     /// Check every file when it next starts (forget what fast resume noted).
     recheck: bool,
+    /// Files that aren't of normal priority.
+    priority: BTreeMap<usize, Priority>,
 }
 
 impl Tor {
@@ -695,7 +700,23 @@ impl Tor {
             net: None,
             checking: false,
             recheck: false,
+            priority: BTreeMap::new(),
         }
+    }
+
+    /// The files to download first, in order: high, normal, then low; by name in each.
+    fn file_order(&self) -> Vec<usize> {
+        let mut fs: Vec<&TFile> = self.files.iter().collect();
+        fs.sort_by(|a, b| {
+            let p = |f: &TFile| self.priority.get(&f.index).copied().unwrap_or_default();
+            p(a).cmp(&p(b)).then_with(|| a.path.cmp(&b.path))
+        });
+        fs.into_iter().map(|f| f.index).collect()
+    }
+
+    /// The size of the files chosen.
+    fn wanted_total(&self) -> u64 {
+        self.files.iter().filter(|f| self.only_files.as_ref().is_none_or(|o| o.contains(&f.index))).map(|f| f.size).sum()
     }
 
     fn out_folder(&self) -> PathBuf {
@@ -862,6 +883,7 @@ impl Job {
                     size: f.size,
                     done: t.file_done.get(f.index).copied().unwrap_or(if self.state == State::Done { f.size } else { 0 }),
                     wanted: t.only_files.as_ref().is_none_or(|o| o.contains(&f.index)),
+                    priority: t.priority.get(&f.index).copied().unwrap_or_default(),
                 })
                 .collect(),
             trackers: t
@@ -1138,6 +1160,7 @@ impl Manager {
                     seed_ratio: st.seed_ratio,
                     seed_time: st.seed_time,
                     seeded_secs: st.seeded_secs,
+                    priority: st.priority,
                     uploaded: st.uploaded,
                     ..Tor::new(
                         &Info {
@@ -1685,6 +1708,79 @@ impl Manager {
                 let _ = s.dm_reannounce(&handle, Duration::from_secs(60));
             }
         });
+        Ok(())
+    }
+
+    /// Choose again which of a torrent's files download. Files no longer wanted stay on
+    /// disk as they are. A running torrent restarts on the new choice (quickly, from what
+    /// fast resume noted); a finished one with new files starts for them.
+    pub fn set_files(&self, id: u64, wanted: Vec<usize>) -> Result<(), String> {
+        let mut g = self.lock();
+        let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
+        let t = j.t.as_mut().ok_or("Only torrents have files to choose")?;
+        if t.files.is_empty() {
+            return Err("The torrent's file list isn't known yet".into());
+        }
+        if wanted.is_empty() {
+            return Err("Pick at least one file.".into());
+        }
+        if let Some(bad) = wanted.iter().find(|i| !t.files.iter().any(|f| f.index == **i)) {
+            return Err(format!("The torrent has no file number {bad}"));
+        }
+        let all = t.files.iter().all(|f| wanted.contains(&f.index));
+        let before: Vec<usize> = t.files.iter().filter(|f| t.only_files.as_ref().is_none_or(|o| o.contains(&f.index))).map(|f| f.index).collect();
+        let more = wanted.iter().any(|i| !before.contains(i));
+        let mut wanted = wanted;
+        wanted.sort_unstable();
+        wanted.dedup();
+        t.only_files = (!all).then_some(wanted);
+        j.total = Some(t.wanted_total());
+        if j.task.is_some() {
+            if j.state == State::Running || more {
+                j.state = State::Queued;
+                self.stop(j, AfterStop::Restart);
+            }
+        } else if j.state == State::Done && more {
+            j.state = State::Queued;
+        }
+        self.pump(&mut g);
+        self.save(&mut g);
+        Ok(())
+    }
+
+    /// Set files' priority. A running torrent takes the new order at once.
+    pub fn set_priority(&self, id: u64, files: Vec<usize>, priority: Priority) -> Result<(), String> {
+        let (hash, order, running) = {
+            let mut g = self.lock();
+            let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
+            let running = j.task.is_some();
+            let t = j.t.as_mut().ok_or("Only torrents have files")?;
+            for i in files {
+                if !t.files.iter().any(|f| f.index == i) {
+                    return Err(format!("The torrent has no file number {i}"));
+                }
+                if priority == Priority::Normal {
+                    t.priority.remove(&i);
+                } else {
+                    t.priority.insert(i, priority);
+                }
+            }
+            let r = (t.info_hash.clone(), t.file_order(), running);
+            self.save(&mut g);
+            r
+        };
+        if running {
+            let me = self.me.clone();
+            self.rt.spawn(async move {
+                let Some(m) = me.upgrade() else { return };
+                let sw = m.swarm.lock().await;
+                let Some((_, s)) = &*sw else { return };
+                let Ok(h) = librqbit_core::hash_id::Id20::from_str(&hash) else { return };
+                if let Some(handle) = s.get(h.into()) {
+                    let _ = handle.dm_set_file_order(&order);
+                }
+            });
+        }
         Ok(())
     }
 
@@ -2714,6 +2810,7 @@ impl Manager {
             // Resume (or seed) from the files already there.
             overwrite: true,
             initial_peers: (!peers.is_empty()).then_some(peers),
+            dm_file_order: Some(t.file_order()),
             ..Default::default()
         };
         // Asked to check every file: what fast resume noted goes first. (A stopped
@@ -3046,6 +3143,7 @@ impl Manager {
                         seed_ratio: t.seed_ratio,
                         seed_time: t.seed_time,
                         seeded_secs: t.seeded_secs + t.seed_mark.map_or(0.0, |m| m.elapsed().as_secs_f64()),
+                        priority: t.priority.clone(),
                         uploaded: t.uploaded(),
                     }),
                 })

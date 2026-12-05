@@ -773,6 +773,84 @@ async fn a_recheck_finds_a_damaged_piece_and_fetches_it_again() {
     seed.stop().await;
 }
 
+/// Files chosen again after adding: a finished torrent fetches the new ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_can_be_chosen_again_after_adding() {
+    let d = dir("t-files");
+    let (bytes, seed, seed_addr, a, b) = seeder(&d).await;
+    let info = torrents::parse_meta(&bytes).unwrap();
+    let idx = |p: &str| info.files.iter().find(|f| f.path == p).unwrap().index;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    let id = add_t(&m, &bytes, &d.join("dl"), Some(vec![idx("a.bin")]), 0.0);
+    wait_for("a.bin downloaded", || job(&m, id).state == State::Done && !running(&m, id)).await;
+    assert!(m.set_files(id, vec![]).is_err());
+    assert!(m.set_files(id, vec![99]).is_err());
+
+    m.set_files(id, vec![idx("a.bin"), idx("b.bin")]).unwrap();
+    assert_eq!(job(&m, id).total, Some(4 * 1024 * 1024));
+    wait_for("b.bin downloaded too", || job(&m, id).state == State::Done && !running(&m, id)).await;
+    let dl = d.join("dl").join("movie");
+    assert_eq!(std::fs::read(dl.join("a.bin")).unwrap(), a);
+    assert_eq!(std::fs::read(dl.join("b.bin")).unwrap(), b);
+    assert!(job(&m, id).torrent.unwrap().files.iter().all(|f| f.wanted));
+
+    // Leaving a file out keeps it on disk.
+    m.set_files(id, vec![idx("b.bin")]).unwrap();
+    assert_eq!(job(&m, id).total, Some(1024 * 1024));
+    assert_eq!(job(&m, id).state, State::Done);
+    assert!(dl.join("a.bin").exists());
+    seed.stop().await;
+}
+
+/// Priorities: files of high priority download first, set before starting or while
+/// running. (librqbit takes files one after another, so the order shows.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn high_priority_files_download_first() {
+    let d = dir("t-prio");
+    let (bytes, seed, seed_addr, ..) = seeder(&d).await;
+    let info = torrents::parse_meta(&bytes).unwrap();
+    let idx = |p: &str| info.files.iter().find(|f| f.path == p).unwrap().index;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    // Slow enough that the order shows: a.bin (3 MiB) takes 6 s, b.bin (1 MiB) 2 s.
+    m.set_torrent_limits(SpeedLimits { down: Some(512 * 1024), up: None }).unwrap();
+    let done = |m: &Manager, id: u64, p: &str| {
+        let f = job(m, id).torrent.unwrap().files.into_iter().find(|f| f.path == p).unwrap();
+        (f.done, f.size)
+    };
+
+    // Set before it starts: b.bin (after a.bin by name) comes first.
+    let id = m
+        .add_torrent(NewTorrent {
+            source: Source { bytes: Some(bytes.clone()), ..Default::default() },
+            folder: Some(d.join("dl").display().to_string()),
+            only_files: None,
+            seed_ratio: 0.0,
+            seed_time: None,
+            paused: true,
+        })
+        .unwrap();
+    m.set_priority(id, vec![idx("b.bin")], Priority::High).unwrap();
+    assert!(m.set_priority(id, vec![99], Priority::High).is_err());
+    assert_eq!(job(&m, id).torrent.unwrap().files.iter().find(|f| f.path == "b.bin").unwrap().priority, Priority::High);
+    m.resume(id);
+    wait_for("b.bin first", || { let (d, s) = done(&m, id, "b.bin"); d == s }).await;
+    let (a_done, a_size) = done(&m, id, "a.bin");
+    assert!(a_done < a_size, "a.bin waits: {a_done} of {a_size}");
+    m.remove(id);
+    wait_for("removed", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
+
+    // Changed while it runs: a.bin goes last, so b.bin comes next.
+    let id = add_t(&m, &bytes, &d.join("dl2"), None, 0.0);
+    wait_for("a.bin started", || done(&m, id, "a.bin").0 >= 512 * 1024).await;
+    m.set_priority(id, vec![idx("a.bin")], Priority::Low).unwrap();
+    wait_for("b.bin next", || { let (d, s) = done(&m, id, "b.bin"); d == s }).await;
+    let (a_done, a_size) = done(&m, id, "a.bin");
+    assert!(a_done < a_size, "a.bin waits: {a_done} of {a_size}");
+    seed.stop().await;
+}
+
 /// A tracker that counts announces and knows no peers.
 async fn counting_tracker() -> (String, Arc<AtomicU64>) {
     let n = Arc::new(AtomicU64::new(0));
