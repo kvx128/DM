@@ -192,3 +192,172 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   else r = { ok: false, error: "dm downloads http(s) and magnet links" };
   await report(r, "a link");
 });
+
+// ---------------------------------------------------------------------------------------
+// Video and sound on pages
+//
+// The extension watches the responses pages get (their addresses and content types,
+// never their contents) to spot HLS playlists and the files <video> and <audio>
+// elements play, and lists them per tab in its popup. Nothing goes to dm until the
+// user picks one there. A playlist found is fetched once more, as the page did, to tell
+// its qualities and length, and whether dm can download it (not live, not DRM).
+
+const MAX_FOUND = 30;
+const MAX_PLAYLIST = 4 * MiB;
+const HLS_MIME = "application/vnd.apple.mpegurl";
+
+function header(d, name) {
+  return (d.responseHeaders || []).find((h) => h.name.toLowerCase() === name)?.value || "";
+}
+
+/** "hls", "media" or null. Media only from <video>/<audio> elements: a player's own
+ *  requests for video (segments, DASH pieces) are parts, not files. */
+function kindOf(d, mime) {
+  let path = "";
+  try { path = new URL(d.url).pathname.toLowerCase(); } catch { return null; }
+  if (/mpegurl/i.test(mime) || /\.m3u8?$/.test(path)) return "hls";
+  if (d.type === "media" && /^(video|audio)\//i.test(mime) && !/mp2t|iso\.segment/i.test(mime) && !/\.(ts|m4s)$/.test(path)) return "media";
+  return null;
+}
+
+/** The whole file's size: from Content-Range on a partial answer, else Content-Length. */
+function sizeOf(d) {
+  const total = header(d, "content-range").match(/\/(\d+)\s*$/)?.[1];
+  const n = Number(total || header(d, "content-length") || 0);
+  return n > 0 ? n : null;
+}
+
+/** What a playlist says: a master's qualities (and the playlists they're in), or a
+ *  quality's length; live and DRM marked. */
+function describe(text, base) {
+  const out = { parts: [] };
+  if (!/^﻿?#EXTM3U/.test(text)) return { notPlaylist: true };
+  let next = false;
+  const abs = (u) => { try { return new URL(u.trim(), base).href; } catch { return null; } };
+  let duration = 0, segments = 0, ended = false, height = 0, qualities = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith("#EXT-X-STREAM-INF:")) {
+      next = true;
+      qualities++;
+      const h = Number(line.match(/RESOLUTION=\d+x(\d+)/i)?.[1] || 0);
+      if (h > height) height = h;
+    } else if (line.startsWith("#EXT-X-MEDIA:") || line.startsWith("#EXT-X-I-FRAME-STREAM-INF:")) {
+      const u = line.match(/URI="([^"]+)"/)?.[1];
+      if (u && abs(u)) out.parts.push(abs(u));
+    } else if (/^#EXT-X-(SESSION-)?KEY:/.test(line)) {
+      const method = line.match(/METHOD=([A-Z0-9-]+)/)?.[1] || "NONE";
+      const format = line.match(/KEYFORMAT="([^"]+)"/)?.[1] || "identity";
+      if (method !== "NONE" && (method !== "AES-128" || format !== "identity")) out.drm = true;
+    } else if (line.startsWith("#EXTINF:")) {
+      duration += parseFloat(line.slice(8)) || 0;
+    } else if (line === "#EXT-X-ENDLIST" || line === "#EXT-X-PLAYLIST-TYPE:VOD") {
+      ended = true;
+    } else if (!line.startsWith("#")) {
+      if (next) { if (abs(line)) out.parts.push(abs(line)); next = false; }
+      else segments++;
+    }
+  }
+  if (qualities) return { ...out, master: true, qualities, height: height || null };
+  return { ...out, duration, segments, live: !ended };
+}
+
+async function inspectPlaylist(url) {
+  try {
+    const r = await fetch(url, { credentials: "include" });
+    if (!r.ok) return {};
+    const text = await r.text();
+    if (text.length > MAX_PLAYLIST) return {};
+    return describe(text, r.url || url);
+  } catch {
+    return {};
+  }
+}
+
+const key = (tabId) => `found:${tabId}`;
+
+async function foundIn(tabId) {
+  return (await chrome.storage.session.get(key(tabId)))[key(tabId)] || [];
+}
+
+async function setFound(tabId, list) {
+  await chrome.storage.session.set({ [key(tabId)]: list });
+  const shown = list.filter((f) => !f.notPlaylist).length;
+  await chrome.action.setBadgeBackgroundColor({ tabId, color: "#2563eb" }).catch(() => {});
+  await chrome.action.setBadgeText({ tabId, text: shown ? String(shown) : "" }).catch(() => {});
+}
+
+// Changes to a tab's list, one at a time (responses come in bursts).
+let queue = Promise.resolve();
+const serial = (fn) => (queue = queue.then(fn, fn));
+
+async function record(tabId, item) {
+  const s = await settings();
+  if (!s.enabled) return;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || (tab.incognito && !s.incognito)) return;
+  let list = await foundIn(tabId);
+  if (list.some((f) => f.url === item.url || (f.parts || []).includes(item.url))) return;
+  if (item.kind === "hls") Object.assign(item, await inspectPlaylist(item.url));
+  if (item.notPlaylist) return;
+  // A master playlist stands for the playlists of its qualities and sound tracks.
+  if (item.master) list = list.filter((f) => !item.parts.includes(f.url));
+  list.push({ ...item, title: tab.title || "", page: tab.url || "", at: Date.now() });
+  await setFound(tabId, list.slice(-MAX_FOUND));
+}
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (d) => {
+    if (d.tabId < 0 || d.statusCode >= 300) return;
+    const mime = header(d, "content-type");
+    const kind = kindOf(d, mime);
+    if (!kind) return;
+    serial(() => record(d.tabId, { url: d.url, kind, mime, size: sizeOf(d) })).catch((e) => console.warn("dm:", e));
+  },
+  { urls: ["http://*/*", "https://*/*"], types: ["xmlhttprequest", "media", "other"] },
+  ["responseHeaders"],
+);
+
+// A new page in the tab starts a new list.
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === "loading" && info.url) serial(() => setFound(tabId, []));
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  serial(() => chrome.storage.session.remove(key(tabId)));
+});
+
+/** A file name from the page's title. */
+function nameFrom(title, url, kind) {
+  const clean = (title || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+  if (!clean) return null;
+  if (kind === "hls") return `${clean}.mp4`;
+  const ext = (() => { try { return new URL(url).pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]; } catch { return null; } })();
+  return ext ? `${clean}.${ext}` : null;
+}
+
+// The popup's Download button.
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.type !== "found") return false;
+  (async () => {
+    const f = (await foundIn(msg.tabId)).find((x) => x.url === msg.url);
+    if (!f) return { ok: false, error: "it isn't on this page any more" };
+    const tab = await chrome.tabs.get(msg.tabId).catch(() => null);
+    let origin = null;
+    try { origin = new URL(f.page).origin; } catch {}
+    const r = await send({
+      type: "download",
+      url: f.url,
+      file_name: nameFrom(f.title, f.url, f.kind),
+      referrer: f.page || null,
+      origin,
+      cookies: await cookiesFor(f.url, tab?.cookieStoreId),
+      user_agent: navigator.userAgent,
+      size: f.kind === "media" ? f.size : null,
+      mime: f.kind === "hls" ? HLS_MIME : f.mime || null,
+    });
+    await report(r, f.kind === "hls" ? "a video stream" : "a video");
+    return r;
+  })().then(reply, (e) => reply({ ok: false, error: String(e) }));
+  return true;
+});

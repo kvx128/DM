@@ -46,6 +46,9 @@ pub struct Caught {
     pub size: Option<u64>,
     #[serde(default)]
     pub mime: Option<String>,
+    /// The page's origin (`https://site.example`), which a video player's requests carry.
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

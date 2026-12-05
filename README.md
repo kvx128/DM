@@ -120,7 +120,8 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
   - it catches downloads of 1 MiB or more (you can change the size);
   - it skips sites and file types you list;
   - it adds **Download with dm** to the right-click menu;
-  - it sends magnet links and `.torrent` links to dm.
+  - it sends magnet links and `.torrent` links to dm;
+  - it lists the video streams (HLS) and video files a page plays, with their qualities and length; one click sends one to dm, with the page's cookies, Referer and Origin. Live and DRM-protected streams are shown but not offered.
 - **Logged-in downloads work:**
   - the site's cookies, Referer and User-Agent go with the link, but only to that exact URL, never to a mirror;
   - on Windows, cookies kept for later are encrypted so only your user account can read them.

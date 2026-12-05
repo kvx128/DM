@@ -45,6 +45,7 @@ and release a new dm installer. Firefox needs nothing: AMO keeps `extension@dm.a
 >
 > • Downloads of 1 MiB or more go to dm instead of the browser (you can change the size, turn it off, or skip sites and file types).
 > • Downloads that need you to be signed in still work: the site's cookies for that one link go with it to dm on your computer.
+> • Video streams (HLS) and video files a page plays are listed in the popup, to download with dm in one click.
 > • Clicking a magnet link or a .torrent link opens it in dm.
 > • "Download with dm" in the right-click menu sends any link.
 > • If dm isn't running, it starts; if dm can't take a download, the browser keeps it.
@@ -63,7 +64,7 @@ and release a new dm installer. Firefox needs nothing: AMO keeps `extension@dm.a
 
 **Single purpose:**
 
-> Hands the browser's downloads, .torrent files and magnet links to the dm download manager app installed on the same computer.
+> Hands the browser's downloads, the videos pages play, .torrent files and magnet links to the dm download manager app installed on the same computer.
 
 **Permission justifications:**
 
@@ -73,6 +74,7 @@ and release a new dm installer. Firefox needs nothing: AMO keeps `extension@dm.a
 | nativeMessaging | To pass downloads and links to the dm app on the same computer, through its native messaging host. |
 | contextMenus | The "Download with dm" item on links. |
 | storage | The extension's settings (minimum size, sites and file types to skip, on/off) and the last error, shown in its popup. |
+| webRequest | To spot video streams (HLS playlists) and video files a page plays, by the address and content type of its responses (observing only; nothing is blocked or changed), and list them in the popup. |
 | cookies | To pass the site's cookies for the one link being downloaded to the dm app, so downloads that need a sign-in still work. |
 | Host permission `<all_urls>` | Downloads and magnet links can come from any site, and the cookies read are those of the site the file is on. The content script only watches for clicks on magnet links. |
 | Remote code | No. All code is in the package. |

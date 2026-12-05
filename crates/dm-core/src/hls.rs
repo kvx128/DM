@@ -638,6 +638,12 @@ fn live() -> Error {
     Error::Unsupported("this is a live stream (its playlist has no end yet); dm downloads only finished videos".into())
 }
 
+/// Whether a content type is an HLS playlist's (`application/vnd.apple.mpegurl`,
+/// `application/x-mpegURL`, `audio/mpegurl`…).
+pub fn is_playlist_mime(mime: &str) -> bool {
+    mime.to_ascii_lowercase().contains("mpegurl")
+}
+
 /// Whether `url` looks like an HLS playlist (its path ends in `.m3u8`).
 pub fn is_playlist_url(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| {

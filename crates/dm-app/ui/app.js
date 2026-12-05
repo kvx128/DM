@@ -2022,8 +2022,10 @@ function caughtFor(url) {
   return add.caught && add.caught.url === url ? add.caught : null;
 }
 
-// An HLS playlist: downloaded as a video stream (see stream.rs).
+// An HLS playlist: downloaded as a video stream (see stream.rs). Known by its address,
+// or by the type the browser saw for it.
 function isStreamUrl(url) {
+  if (/mpegurl/i.test(caughtFor(url)?.mime || "")) return true;
   try { return /\.m3u8?$/i.test(new URL(url).pathname); } catch { return false; }
 }
 

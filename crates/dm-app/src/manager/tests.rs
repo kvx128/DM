@@ -1575,6 +1575,7 @@ async fn caught_link_sends_the_browsers_cookie_and_keeps_it_sealed() {
         user_agent: Some("TestBrowser/1.0".into()),
         size: Some(700 * 1024),
         mime: Some("application/octet-stream".into()),
+        origin: Some("https://example.test".into()),
     };
     let v = m.catch(&caught).unwrap();
     assert!(v.cookies);
@@ -1593,7 +1594,7 @@ async fn caught_link_sends_the_browsers_cookie_and_keeps_it_sealed() {
         .unwrap();
     let j = job(&m, id);
     assert!(j.out.ends_with("Report_ 2026.bin"), "{}", j.out);
-    assert_eq!(j.sends, ["Cookie", "Referer", "User-Agent"]);
+    assert_eq!(j.sends, ["Cookie", "Referer", "Origin", "User-Agent"]);
     wait_for("caught download finishes", || job(&m, id).state == State::Done).await;
     assert_eq!(std::fs::read(&j.out).unwrap(), srv.data);
     // A token works once.
@@ -1612,9 +1613,9 @@ async fn caught_link_sends_the_browsers_cookie_and_keeps_it_sealed() {
     let m = manager(&d);
     if cfg!(windows) {
         assert!(saved.contains("\"sealed\""));
-        assert_eq!(job(&m, id).sends, ["Referer", "User-Agent", "Cookie"]);
+        assert_eq!(job(&m, id).sends, ["Referer", "Origin", "User-Agent", "Cookie"]);
     } else {
-        assert_eq!(job(&m, id).sends, ["Referer", "User-Agent"]);
+        assert_eq!(job(&m, id).sends, ["Referer", "Origin", "User-Agent"]);
     }
     m.shutdown();
 }

@@ -2,10 +2,10 @@
   "manifest_version": 3,
   "name": "dm",
   "short_name": "dm",
-  "version": "0.1.0",
-  "description": "Hands downloads, .torrent files and magnet links to the dm app, which downloads over every network at once.",
+  "version": "0.2.0",
+  "description": "Hands downloads, video streams, .torrent files and magnet links to the dm app, which downloads over every network at once.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6HsEc2/TTy5iKCADWiMGSGZXeg5NnMXCfBn/LTiimILP1bIK8WlHQVTSs09aC0QbTdAQxb02kvOsvlE7yFCLMWNx/WHv4B/KHFMvMC4myLdNCfHCHhfe0FHiGcTug8IqlI8C/kQjTK1LwXGiNyzYKfIS9wVPhsVm8n3rPD5m00T5pw+UsbaLPuRztS81QopbMrVZIJYAv8xkNtZn0zMq2Elz5CP7yITILSEi9x0wLw0vHTfL5CB8qUO47buL5WnrUaSKdR9LNo9cUXw3qI40+AnUHJejqCA8wiVCaSa7cQHFJ77OzCb6IbW7DTr7xdUnqeB/rAcUjFoqdZBq9/l3bQIDAQAB",
-  "permissions": ["downloads", "nativeMessaging", "contextMenus", "storage", "cookies"],
+  "permissions": ["downloads", "nativeMessaging", "contextMenus", "storage", "cookies", "webRequest"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js",

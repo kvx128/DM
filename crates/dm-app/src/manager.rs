@@ -251,6 +251,7 @@ fn browser_headers(c: &dm_host::Caught) -> Vec<(String, String)> {
     };
     add("Cookie", &c.cookies);
     add("Referer", &c.referrer.clone().filter(|r| r.starts_with("http://") || r.starts_with("https://")));
+    add("Origin", &c.origin.clone().filter(|r| r.starts_with("http://") || r.starts_with("https://")));
     add("User-Agent", &c.user_agent);
     h
 }

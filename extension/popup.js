@@ -45,4 +45,57 @@ $("open").addEventListener("click", async () => {
   window.close();
 });
 
+function fmtSize(n) {
+  if (!n) return null;
+  const u = ["B", "KB", "MB", "GB"];
+  let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
+}
+
+function fmtLength(s) {
+  if (!s) return null;
+  const m = Math.floor(s / 60), h = Math.floor(m / 60);
+  return h ? `${h} h ${m % 60} min` : m ? `${m} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
+}
+
+/** What the page played: HLS streams and video or sound files, newest last. */
+async function found() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab) return;
+  const list = (await chrome.storage.session.get(`found:${tab.id}`))[`found:${tab.id}`] || [];
+  $("found").hidden = !list.length;
+  $("found-list").replaceChildren(...list.map((f) => {
+    const li = document.createElement("li");
+    const what = document.createElement("div");
+    what.className = "what";
+    const name = document.createElement("div");
+    let file = "";
+    try { file = decodeURIComponent(new URL(f.url).pathname.split("/").pop()); } catch {}
+    name.textContent = f.title || file || f.url;
+    name.title = f.url;
+    const info = document.createElement("div");
+    info.className = "muted small";
+    const why = f.live ? "live: dm downloads only finished videos" : f.drm ? "protected (DRM): dm can't download it" : null;
+    const bits = f.kind === "hls"
+      ? ["Stream", f.master ? `${f.qualities} qualities${f.height ? `, up to ${f.height}p` : ""}` : null, fmtLength(f.duration), why]
+      : [/^audio/i.test(f.mime) ? "Sound file" : "Video file", fmtSize(f.size)];
+    info.textContent = bits.filter(Boolean).join(" · ");
+    what.append(name, info);
+    const b = document.createElement("button");
+    b.textContent = "Download";
+    b.disabled = !!why;
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      b.textContent = "Sending…";
+      const r = await chrome.runtime.sendMessage({ type: "found", tabId: tab.id, url: f.url }).catch((e) => ({ ok: false, error: String(e) }));
+      b.textContent = r?.ok ? "Sent to dm" : "Failed";
+      if (!r?.ok) { $("error").textContent = `dm couldn't take it: ${r?.error || "no answer"}`; $("error").hidden = false; b.disabled = false; }
+    });
+    li.append(what, b);
+    return li;
+  }));
+}
+
 load();
+found();
