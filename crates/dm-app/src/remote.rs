@@ -303,6 +303,8 @@ commands! { q;
     set_torrent_limits(limits: t::SpeedLimits) => q.set_torrent_limits(limits);
     set_encryption(encryption: crate::manager::DmEncryption) => ok(q.set_encryption(encryption));
     set_slow(on: bool) => ok(q.set_slow(on));
+    set_tags(ids: Vec<u64>, add: Vec<String>, remove: Vec<String>) => q.set_tags(&ids, add, remove);
+    rename_tag(from: String, to: Option<String>) => q.rename_tag(&from, to);
     set_slow_settings(limits: crate::manager::SlowLimits, schedule: crate::schedule::Schedule) => q.set_slow_settings(limits, schedule);
     set_watch_folder(folder: Option<String>) => q.set_watch_folder(folder);
     set_blocklist(source: Option<String>) => q.set_blocklist(source);

@@ -3168,3 +3168,45 @@ async fn made_torrents_have_one_hash_per_piece() {
         assert_eq!(t.info.data.pieces.as_ref().len(), pieces * 20, "{name}");
     }
 }
+
+/// Tags: put on and taken off several downloads at once; the same tag in any case (the
+/// spelling in use kept); cleaned and checked; renamed, merged and removed everywhere;
+/// kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tags_on_downloads() {
+    let d = dir("tags");
+    let m = manager(&d);
+    let ids: Vec<u64> = (0..3).map(|i| add(&m, &format!("http://127.0.0.1:9/f{i}.bin"))).collect();
+    for &id in &ids {
+        m.pause(id);
+    }
+    let tags = |m: &Manager, id| job(m, id).tags;
+
+    m.set_tags(&ids[..2], vec!["  Work   files ".into(), "big".into()], vec![]).unwrap();
+    assert_eq!(tags(&m, ids[0]), vec!["big", "Work files"], "cleaned, in order");
+    assert!(tags(&m, ids[2]).is_empty(), "only those asked");
+    m.set_tags(&ids[1..], vec!["WORK FILES".into()], vec!["BIG".into()]).unwrap();
+    assert_eq!(tags(&m, ids[1]), vec!["Work files"], "any case: the same tag, its spelling kept");
+    assert_eq!(tags(&m, ids[2]), vec!["Work files"]);
+    assert_eq!(tags(&m, ids[0]), vec!["big", "Work files"], "not asked: unchanged");
+
+    assert!(m.set_tags(&ids, vec!["   ".into()], vec![]).is_err(), "empty");
+    assert!(m.set_tags(&ids, vec!["x".repeat(41)], vec![]).is_err(), "too long");
+    assert!(m.set_tags(&ids, vec!["a\tb\u{7}".into()], vec![]).is_err(), "control characters");
+    let many: Vec<String> = (0..19).map(|i| format!("t{i}")).collect();
+    assert!(m.set_tags(&ids, many, vec![]).is_err(), "more than 20 on one");
+    assert_eq!(tags(&m, ids[1]), vec!["Work files"], "nothing changed when refused");
+
+    m.rename_tag("work FILES", Some("Office".into())).unwrap();
+    assert_eq!(tags(&m, ids[0]), vec!["big", "Office"]);
+    m.rename_tag("office", Some("BIG".into())).unwrap();
+    assert_eq!(tags(&m, ids[0]), vec!["big"], "merged, in the spelling in use");
+    assert_eq!(tags(&m, ids[2]), vec!["big"]);
+    m.rename_tag("Big", None).unwrap();
+    assert!(ids.iter().all(|&id| tags(&m, id).is_empty()), "removed everywhere");
+
+    m.set_tags(&[ids[1]], vec!["keep me".into()], vec![]).unwrap();
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(tags(&m, ids[1]), vec!["keep me"], "kept");
+}

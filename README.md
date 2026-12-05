@@ -75,6 +75,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Queue:** 1–4 downloads at a time, in an order you set (move to the top, up, down, to the bottom); pause, resume, retry, remove; pause all and resume all. After a restart, downloads come back paused, so nothing uses data until you say so.
 - **Organised:**
   - filters by state, kind and category (video, music, documents, compressed, programs, disk images, pictures);
+  - tags of your own on downloads and torrents (several each), to filter and search by;
   - search, sortable columns and multi-select;
   - a context menu and keyboard shortcuts.
 - **Details per download:** speed, time left, and bytes per network and per server.

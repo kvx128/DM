@@ -329,6 +329,7 @@ pub struct JobView {
     pub retry: Option<RetryView>,
     /// Its own speed limit, bytes per second.
     pub limit: Option<u32>,
+    pub tags: Vec<String>,
     /// Its place in the queue (1 starts first), unless it has finished.
     pub queue: Option<usize>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -560,6 +561,8 @@ struct SavedJob {
     /// Browser headers that aren't secret (Referer, User-Agent).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     headers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
     /// The secret ones (Cookie), sealed for this Windows user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<String>,
@@ -682,6 +685,8 @@ struct Job {
     /// The address it had before the user changed it: what was downloaded from there
     /// is kept if the new address serves the same file.
     moved_from: Option<String>,
+    /// The user's own words for it (see tags.rs).
+    tags: Vec<String>,
 }
 
 struct Tor {
@@ -857,6 +862,7 @@ impl Job {
             limit: None,
             limiter: Arc::new(RateLimit::new(0)),
             moved_from: None,
+            tags: Vec::new(),
         }
     }
 
@@ -1286,6 +1292,7 @@ impl Manager {
                 },
                 limit: s.limit,
                 moved_from: s.moved_from,
+                tags: s.tags,
                 limiter: Arc::new(RateLimit::new(s.limit.unwrap_or(0).into())),
                 ..Job::new(s.id, s.url, s.mirrors, s.sha256, s.out)
             })
@@ -2746,6 +2753,7 @@ impl Manager {
                         of: retry_count + 1,
                     }),
                     limit: j.limit,
+                    tags: j.tags.clone(),
                     torrent: j.torrent_view(),
                     queue: (j.state != State::Done).then(|| {
                         place += 1;
@@ -3535,6 +3543,7 @@ impl Manager {
                     },
                     limit: j.limit,
                     moved_from: j.moved_from.clone(),
+                    tags: j.tags.clone(),
                     id: j.id,
                     url: j.url.clone(),
                     mirrors: j.mirrors.clone(),
@@ -3716,6 +3725,7 @@ mod feeds;
 mod remote;
 mod search;
 mod slow;
+mod tags;
 pub use blocklist::BlockView;
 pub use create::{CreatedView, MakingView, NewCreate};
 pub use remote::{private_peer, Bind, LoginError, RemoteView, DEFAULT_PORT as REMOTE_PORT};

@@ -89,6 +89,10 @@
         <div class="side-title">Categories</div>
         <ul class="filters" id="f-cat"></ul>
       </div>
+      <div class="side-group" id="tags-group" hidden>
+        <div class="side-title" title="Right-click a tag to rename or remove it">Tags</div>
+        <ul class="filters" id="f-tag"></ul>
+      </div>
       <div class="side-group nets-group">
         <div class="side-title">Networks <button class="link small" id="reset-usage" title="Set the data-used counters back to zero">reset counts</button></div>
         <div id="nets" class="nets"></div>
@@ -541,6 +545,51 @@
         <p class="error" id="seed-error" hidden></p>
       </div>
       <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-tags" class="dialog">
+    <form method="dialog" id="tags-form">
+      <header class="dlg-head">
+        <h2 id="tags-title">Tags</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <div class="tag-list" id="tags-list"></div>
+        <label class="field">
+          <span>New tags</span>
+          <input type="text" id="tags-new" placeholder="separate them with commas" spellcheck="false">
+        </label>
+        <p class="error" id="tags-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-tag" class="dialog">
+    <form method="dialog" id="tag-form">
+      <header class="dlg-head">
+        <h2>Rename tag</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <label class="field">
+          <span>New name</span>
+          <input type="text" id="tag-name" required spellcheck="false">
+        </label>
+        <p class="muted small">Every download with the tag gets the new name; where a tag by that name is there already, the two become one.</p>
+        <p class="error" id="tag-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <button type="button" class="btn danger" id="tag-remove">Remove from all</button>
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary">Save</button>

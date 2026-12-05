@@ -190,7 +190,12 @@ table.jobs { width: 100%; border-collapse: separate; border-spacing: 0; table-la
 .jobs tbody tr.sel:first-child td, .jobs tbody tr.sel td { border-bottom-color: var(--sel-line); }
 .name-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .name-cell .cat { flex: none; width: 20px; text-align: center; }
-.name-cell .nm { overflow: hidden; text-overflow: ellipsis; }
+.name-cell .nm { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 6em; }
+/* Tags give way to the name: they shrink (and are cut) first. */
+.name-cell .chips { display: inline-flex; gap: 4px; flex: 0 100 auto; min-width: 0; overflow: hidden; }
+.name-cell .chip { flex: none; white-space: nowrap; }
+.name-cell .chip { font-size: 10.5px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line-strong); color: var(--muted); }
+.tag-list { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 12px; }
 .name-cell .tag { flex: none; font-size: 10.5px; padding: 0 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); }
 
 .bar { position: relative; height: 14px; border-radius: 4px; background: var(--track); overflow: hidden; display: flex; }

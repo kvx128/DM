@@ -590,6 +590,18 @@ fn set_schedule(q: State<'_, Queue>, schedule: crate::schedule::Schedule) -> Res
     q.set_schedule(schedule)
 }
 
+/// Add and take off tags on downloads.
+#[tauri::command]
+fn set_tags(q: State<'_, Queue>, ids: Vec<u64>, add: Vec<String>, remove: Vec<String>) -> Result<(), String> {
+    q.set_tags(&ids, add, remove)
+}
+
+/// Rename a tag everywhere, or (to None) take it off everything.
+#[tauri::command]
+fn rename_tag(q: State<'_, Queue>, from: String, to: Option<String>) -> Result<(), String> {
+    q.rename_tag(&from, to)
+}
+
 /// Slow mode on or off (until its set times next switch it).
 #[tauri::command]
 fn set_slow(q: State<'_, Queue>, on: bool) {
@@ -1114,6 +1126,8 @@ pub fn run() {
             set_torrent_limits,
             set_encryption,
             set_slow,
+            set_tags,
+            rename_tag,
             set_slow_settings,
             set_web_limit,
             set_limit,

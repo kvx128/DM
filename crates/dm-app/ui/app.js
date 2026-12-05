@@ -155,8 +155,9 @@ function matches(j) {
   if (!f[3](j)) return false;
   if (prefs.kind && j.kind !== prefs.kind) return false;
   if (prefs.cat && j.category !== prefs.cat) return false;
+  if (prefs.tag && !(j.tags || []).some((t) => sameTag(t, prefs.tag))) return false;
   const q = $("search").value.trim().toLowerCase();
-  if (q && !(j.name.toLowerCase().includes(q) || (j.url || "").toLowerCase().includes(q))) return false;
+  if (q && !(j.name.toLowerCase().includes(q) || (j.url || "").toLowerCase().includes(q) || (j.tags || []).some((t) => t.toLowerCase().includes(q)))) return false;
   return true;
 }
 
@@ -178,6 +179,15 @@ function filterItem(list, key, label, icon, count, on, onClick) {
   setText(li.querySelector(".count"), count ? String(count) : "");
 }
 
+const sameTag = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+// Every tag in use, once each (in its spelling), in order.
+function allTags() {
+  const out = [];
+  for (const j of view.jobs) for (const t of j.tags || []) if (!out.some((o) => sameTag(o, t))) out.push(t);
+  return out.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+}
+
 function renderSidebar() {
   const jobs = view.jobs;
   for (const [key, label, icon, test] of FILTERS) {
@@ -195,7 +205,78 @@ function renderSidebar() {
       prefs.cat = prefs.cat === key ? null : key; savePrefs(); render();
     });
   }
+  const tags = allTags();
+  if (prefs.tag && !tags.some((t) => sameTag(t, prefs.tag))) { prefs.tag = null; savePrefs(); }
+  $("tags-group").hidden = !tags.length;
+  const list = $("f-tag");
+  for (const li of [...list.children]) if (!tags.includes(li.dataset.key)) li.remove();
+  for (const t of tags) {
+    filterItem(list, t, t, "🏷", jobs.filter((j) => (j.tags || []).some((x) => sameTag(x, t))).length, !!prefs.tag && sameTag(prefs.tag, t), () => {
+      prefs.tag = prefs.tag && sameTag(prefs.tag, t) ? null : t; savePrefs(); render();
+    });
+    const li = list.querySelector(`[data-key="${CSS.escape(t)}"]`);
+    li.oncontextmenu = (e) => { e.preventDefault(); openTagEdit(t); };
+  }
+  // In order, as tags come and go.
+  for (const t of tags) list.append(list.querySelector(`[data-key="${CSS.escape(t)}"]`));
 }
+
+function openTagEdit(tag) {
+  $("tag-name").value = tag;
+  $("tag-error").hidden = true;
+  $("dlg-tag").dataset.tag = tag;
+  $("dlg-tag").showModal();
+  $("tag-name").select();
+}
+
+async function renameTag(to) {
+  try {
+    await call("rename_tag", { from: $("dlg-tag").dataset.tag, to });
+    if (prefs.tag && sameTag(prefs.tag, $("dlg-tag").dataset.tag)) { prefs.tag = to; savePrefs(); }
+    $("dlg-tag").close();
+    refresh();
+  } catch (e) { showErr("tag-error", String(e)); }
+}
+$("tag-form").addEventListener("submit", (e) => { e.preventDefault(); renameTag($("tag-name").value); });
+$("tag-remove").addEventListener("click", () => renameTag(null));
+
+// The tags of the selected downloads: ticked if all have one, half-ticked if some do.
+function openTags(js) {
+  const box = $("tags-list");
+  box.replaceChildren();
+  for (const t of allTags()) {
+    const n = js.filter((j) => (j.tags || []).some((x) => sameTag(x, t))).length;
+    const l = el("label", "check");
+    const c = el("input");
+    c.type = "checkbox";
+    c.dataset.tag = t;
+    c.checked = n === js.length;
+    c.indeterminate = n > 0 && n < js.length;
+    l.append(c, ` ${t}`);
+    box.append(l);
+  }
+  if (!box.children.length) box.append(el("span", "muted small", "No tags yet."));
+  setText($("tags-title"), js.length === 1 ? `Tags of ${js[0].name}` : `Tags of ${js.length} downloads`);
+  $("tags-new").value = "";
+  $("tags-error").hidden = true;
+  $("dlg-tags").ids = js.map((j) => j.id);
+  $("dlg-tags").showModal();
+}
+
+$("tags-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const add = [], remove = [];
+  for (const c of $("tags-list").querySelectorAll("input")) {
+    if (c.indeterminate) continue;
+    (c.checked ? add : remove).push(c.dataset.tag);
+  }
+  for (const t of $("tags-new").value.split(",")) if (t.trim()) add.push(t.trim());
+  try {
+    await call("set_tags", { ids: $("dlg-tags").ids, add, remove });
+    $("dlg-tags").close();
+    refresh();
+  } catch (err) { showErr("tags-error", String(err)); }
+});
 
 // ---------------------------------------------------------------------------
 // Networks
@@ -434,7 +515,7 @@ const rows = new Map();
 function makeRow(j) {
   const tr = el("tr");
   tr.dataset.id = j.id;
-  tr.innerHTML = `<td class="num c-queue"></td><td class="c-name"><div class="name-cell"><span class="cat"></span><span class="nm"></span><span class="tag" hidden>torrent</span></div></td>
+  tr.innerHTML = `<td class="num c-queue"></td><td class="c-name"><div class="name-cell"><span class="cat"></span><span class="nm"></span><span class="tag" hidden>torrent</span><span class="chips"></span></div></td>
     <td class="num c-size"></td><td class="c-progress"></td><td class="c-status"><span class="status"><span class="dot"></span><span class="st"></span></span></td>
     <td class="num c-down"></td><td class="num c-up"></td><td class="num c-eta"></td><td class="c-nets"><span class="netdots"></span></td><td class="num c-added"></td>`;
   tr.querySelector(".c-progress").append(progressBar(j));
@@ -455,6 +536,11 @@ function updateRow(tr, j) {
   setText(tr.querySelector(".nm"), j.name);
   tr.querySelector(".nm").title = `${j.name}\n${j.url || ""}`;
   tr.querySelector(".tag").hidden = j.kind !== "torrent";
+  const chips = tr.querySelector(".chips"), tagKey = (j.tags || []).join("\n");
+  if (chips.dataset.key !== tagKey) {
+    chips.dataset.key = tagKey;
+    chips.replaceChildren(...(j.tags || []).map((t) => el("span", "chip", t)));
+  }
   setText(tr.querySelector(".c-size"), j.total ? fmtBytes(j.total) : "–");
   updateBar(tr.querySelector(".bar"), j);
   const st = tr.querySelector(".status");
@@ -1267,6 +1353,7 @@ function openMenu(x, y) {
       () => act("reannounce", js.filter((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)).map((j) => j.id))
         .then(() => toast("Asking the trackers and the DHT for peers"))],
     ["Speed limit…", "", js.some(limitable), () => openLimit(js.filter(limitable))],
+    ["Tags…", "", true, () => openTags(js)],
     ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
     ["Copy link", "", one && !!one.url, () => copy(one.url)],
     ["Copy SHA-256", "", one && !!one.sha256, () => copy(one.sha256)],
@@ -2624,7 +2711,7 @@ function previewBackend() {
           { url: "https://mirror-one.example/os/example-os-24.04-x86_64.iso", server: "mirror-one.example", primary: false, bps: 22e6, connections: 2, bytes: 130 * MiB, state: "active", note: null,
             networks: [{ name: "Sample network A", bps: 11e6, connections: 1 }, { name: "Sample network B", bps: 11e6, connections: 1 }] },
         ] },
-      { id: 2, kind: "torrent", name: "Sample Open Movie (1080p)", category: "Video", url: null, mirrors: [], sha256: null, info_hash: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      { id: 2, kind: "torrent", name: "Sample Open Movie (1080p)", category: "Video", tags: ["films"], url: null, mirrors: [], sha256: null, info_hash: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
         out: "C:\\Users\\you\\Downloads\\Sample Open Movie (1080p)", state: "running", error: null, total: 3.4 * 1024 * MiB, done: 1.1 * 1024 * MiB, bps: 28e6, up_bps: 3.1e6,
         eta: 690, added: now - 1200, completed: null, active_secs: 400, finished: null, uploaded: 210 * MiB, ratio: 0.19, peers: { connected: 23, seen: 140 },
         nets: [{ name: "Sample network A", bps: 28e6, connections: 23, bytes: 1130 * MiB, note: null }],
@@ -2633,7 +2720,7 @@ function previewBackend() {
         peer_list: [{ addr: "198.51.100.23:51413", network: "Sample network A", client: "Example client 4.6", down_bps: 4.2e6, up_bps: 0.4e6, has: 1 },
           { addr: "203.0.113.77:6881", network: "Sample network A", client: "Example client 2.1", down_bps: 2.8e6, up_bps: 0, has: 0.62 }],
         trackers: [{ url: "udp://tracker.example.net:1337/announce", status: "in use" }], sources: [], pieces: Array.from({ length: 160 }, (_, i) => (i < 48 ? 255 : i < 60 ? 128 : i % 7 === 0 ? 255 : 0)), piece_count: 13824, seed_ratio: 1, seed_time: 86400, seeded_secs: 4520, network: "Sample network A", checking: false },
-      { id: 3, kind: "http", name: "report-2026.pdf", category: "Documents", url: "https://files.example.com/report-2026.pdf", mirrors: [], sha256: null,
+      { id: 3, kind: "http", name: "report-2026.pdf", category: "Documents", tags: ["work", "to read"], url: "https://files.example.com/report-2026.pdf", mirrors: [], sha256: null,
         out: "C:\\Users\\you\\Downloads\\report-2026.pdf", state: "done", error: null, total: 8.4 * MiB, done: 8.4 * MiB, bps: 0, eta: null, added: now - 86400, completed: now - 86390,
         active_secs: 3.2, finished: { secs: 3.2, bps: 22e6, resumed: 0 },
         nets: [{ name: "Sample network A", bps: 0, connections: 0, bytes: 5 * MiB, note: null }, { name: "Sample network B", bps: 0, connections: 0, bytes: 3.4 * MiB, note: null }],
@@ -2828,6 +2915,27 @@ function previewBackend() {
         s.watch = a.folder; s.watch_error = null; return;
       case "set_encryption": s.encryption = a.encryption; return;
       case "set_slow": s.slow.on = a.on; return;
+      case "set_tags": {
+        const clean = (t) => t.split(/\s+/).filter(Boolean).join(" ");
+        if ([...a.add, ...a.remove].some((t) => !clean(t))) throw "A tag can't be empty";
+        for (const j of s.jobs.filter((x) => a.ids.includes(x.id))) {
+          j.tags = (j.tags || []).filter((t) => !a.remove.some((r) => sameTag(r, t)));
+          for (const t of a.add.map(clean)) if (!j.tags.some((x) => sameTag(x, t))) j.tags.push(t);
+          j.tags.sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()));
+        }
+        return;
+      }
+      case "rename_tag": {
+        const inUse = s.jobs.flatMap((j) => j.tags || []).find((t) => a.to && sameTag(t, a.to) && !sameTag(t, a.from));
+        if (inUse) a.to = inUse;
+        for (const j of s.jobs) {
+          if (!(j.tags || []).some((t) => sameTag(t, a.from))) continue;
+          j.tags = j.tags.filter((t) => !sameTag(t, a.from));
+          if (a.to && !j.tags.some((t) => sameTag(t, a.to))) j.tags.push(a.to.trim());
+          j.tags.sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()));
+        }
+        return;
+      }
       case "set_slow_settings":
         if ([a.limits.web, a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         Object.assign(s.slow, { limits: a.limits, schedule: a.schedule, next: a.schedule.on ? "18:00" : null }); return;
