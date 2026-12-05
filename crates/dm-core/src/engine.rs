@@ -363,6 +363,10 @@ pub enum Error {
     /// Trying again won't help.
     #[error("{0}")]
     Unsupported(String),
+    /// A server of another protocol (FTP, SFTP) turned the request down for good (a
+    /// login refused, no such file), in its own words.
+    #[error("{0}")]
+    Remote(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -372,6 +376,11 @@ pub enum Error {
 /// Re-running with the same `url` and `out` after an interruption resumes from the
 /// journal. If the file changes on the server mid-download, it restarts once.
 pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options) -> Result<Summary, Error> {
+    match url.split_once("://").map(|(s, _)| s.to_ascii_lowercase()).as_deref() {
+        Some("ftp") => return crate::ftp::download(url, out, links, opts).await,
+        Some("ftps") => return Err(Error::Unsupported("FTPS (FTP over TLS) isn't supported: try the ftp:// address".into())),
+        _ => {}
+    }
     if links.is_empty() {
         return Err(Error::NoLinks);
     }
@@ -2678,7 +2687,7 @@ fn final_links(sh: &Shared, elapsed: Duration) -> Vec<LinkProgress> {
 }
 
 /// Verify the checksum (if requested) and move the part file into place.
-async fn finish(part: &Path, out: &Path, opts: &Options) -> Result<(), Error> {
+pub(crate) async fn finish(part: &Path, out: &Path, opts: &Options) -> Result<(), Error> {
     if let Some(expected) = &opts.expected_sha256 {
         let p = part.to_path_buf();
         let actual = tokio::task::spawn_blocking(move || -> std::io::Result<String> {

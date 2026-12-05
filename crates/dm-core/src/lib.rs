@@ -4,9 +4,11 @@
 //! connections, pinned to that link's source address, and pulls chunks from a shared
 //! queue, so faster links naturally take more of the work. See docs/development/plan.md for the design.
 
+mod connect;
 mod engine;
 mod fileio;
 pub mod dash;
+pub mod ftp;
 pub mod hls;
 mod journal;
 pub mod links;
@@ -14,6 +16,7 @@ pub mod mirrors;
 pub mod naming;
 #[cfg(any(target_os = "android", test))]
 pub mod pinned;
+mod ranged;
 pub mod ratelimit;
 pub mod stream;
 

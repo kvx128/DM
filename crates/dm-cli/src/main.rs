@@ -365,7 +365,7 @@ fn pick_links(wanted: &[String]) -> Result<Vec<Link>> {
 /// A path whose download was interrupted doesn't exist yet (only its .dmpart does), so
 /// re-running the same command still picks it and resumes.
 fn file_name_from_url(url: &str) -> Result<String> {
-    dm_core::naming::file_name_from_url(url).context("URL must start with http:// or https://")
+    dm_core::naming::download_file_name(url).context("URL must start with http://, https:// or ftp://")
 }
 
 fn print_progress(p: &Progress) {

@@ -16,6 +16,8 @@ roxmltree = "0.21"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# FTP's connections pinned to a network (bound to its address and interface).
+socket2 = { version = "0.6.5", features = ["all"] }
 sha2 = "0.11.3"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "io-util"] }

@@ -160,6 +160,22 @@ pub fn site_of(s: &str) -> Option<String> {
     }
 }
 
+/// An address without its login, and the login as a Basic Authorization header (how
+/// an FTP download is given a saved login too).
+fn split_login(url: &str) -> (String, Option<(String, String)>) {
+    use base64::Engine as _;
+    let Ok(mut u) = url::Url::parse(url) else { return (url.to_string(), None) };
+    if u.username().is_empty() && u.password().is_none() {
+        return (url.to_string(), None);
+    }
+    let user = dm_core::naming::percent_decode(u.username());
+    let pass = dm_core::naming::percent_decode(u.password().unwrap_or(""));
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+    (u.to_string(), Some(("Authorization".into(), format!("Basic {token}"))))
+}
+
 /// See [`Inner::login_header`] (apart, for when a job of `Inner` is borrowed).
 fn login_header(logins: &BTreeMap<String, Login>, url: &str) -> Option<(String, String)> {
     use base64::Engine as _;
@@ -1473,9 +1489,16 @@ impl Manager {
     /// Queue a download. Returns its id, or why it can't be added.
     pub fn add(&self, d: NewDownload) -> Result<u64, String> {
         let url = d.url.trim().to_string();
-        let name = dm_core::naming::file_name_from_url(&url).ok_or("The address must start with http:// or https://")?;
+        let name = dm_core::naming::download_file_name(&url).ok_or("The address must start with http://, https:// or ftp://")?;
         let name = d.file_name.as_deref().and_then(dm_core::naming::safe_file_name).unwrap_or(name);
-        let is_stream = d.stream || d.quality.is_some() || dm_core::stream::is_stream_url(&url);
+        let ftp = url.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("ftp://"));
+        if ftp && !d.mirrors.iter().all(|m| m.trim().is_empty()) {
+            return Err("Mirrors work for web (http, https) addresses only".into());
+        }
+        // A login in the address is kept apart, sealed like a browser's cookies: not in
+        // the address dm shows and saves.
+        let (url, login) = if ftp { split_login(&url) } else { (url, None) };
+        let is_stream = !ftp && (d.stream || d.quality.is_some() || dm_core::stream::is_stream_url(&url));
         // A stream's file is a video: named so (its real extension, .ts or .mp4, is set
         // when it's joined), so it goes where videos go.
         let name = match name.rsplit_once('.') {
@@ -1513,6 +1536,7 @@ impl Manager {
         let stream = is_stream.then_some(Stream { quality: d.quality });
         let mut j = Job::new(id, url, mirrors, sha256, out);
         j.headers = headers.unwrap_or_default();
+        j.headers.extend(login);
         j.stream = stream;
         if d.paused {
             j.state = State::Paused;
@@ -2265,7 +2289,7 @@ impl Manager {
     /// it starts over when resumed.
     pub fn set_url(&self, id: u64, url: &str) -> Result<(), String> {
         let url = url.trim();
-        dm_core::naming::file_name_from_url(url).ok_or("The address must start with http:// or https://")?;
+        dm_core::naming::download_file_name(url).ok_or("The address must start with http://, https:// or ftp://")?;
         let mut g = self.lock();
         let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return Err("No such download".into()) };
         if j.t.is_some() {
@@ -3726,7 +3750,8 @@ fn retryable(e: &dm_core::Error) -> bool {
         | E::ProxyLogin
         | E::Exists(_)
         | E::Io(_)
-        | E::Unsupported(_) => false,
+        | E::Unsupported(_)
+        | E::Remote(_) => false,
     }
 }
 

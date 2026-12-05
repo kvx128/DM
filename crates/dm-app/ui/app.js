@@ -55,7 +55,7 @@ function hostOf(url) {
 function fileNameOf(url) {
   try {
     const u = new URL(url);
-    if (!/^https?:$/.test(u.protocol)) return null;
+    if (!/^(https?|ftp):$/.test(u.protocol)) return null;
     const last = decodeURIComponent(u.pathname.split("/").pop() || "");
     return last || u.host;
   } catch { return null; }
@@ -1464,7 +1464,7 @@ document.addEventListener("paste", (e) => {
   if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
   const text = (e.clipboardData?.getData("text") || "").trim();
   if (/^magnet:\?/i.test(text)) { e.preventDefault(); openTorrent(text); }
-  else if (/^https?:\/\/\S+$/i.test(text) && !BATCH_RANGE.test(text)) { e.preventDefault(); openAdd(text); }
+  else if (/^(https?|ftp):\/\/\S+$/i.test(text) && !BATCH_RANGE.test(text)) { e.preventDefault(); openAdd(text); }
   else if (linksIn(text).length) { e.preventDefault(); openBatch(text); }
 });
 
@@ -2029,11 +2029,16 @@ function isStreamUrl(url) {
   try { return /\.(m3u8?|mpd)$/i.test(new URL(url).pathname); } catch { return false; }
 }
 
+// FTP: no mirrors (and no stream).
+function isFtpUrl(url) {
+  try { return new URL(url).protocol === "ftp:"; } catch { return false; }
+}
+
 function updateAddFile() {
   const url = $("a-url").value.trim();
-  const stream = isStreamUrl(url);
+  const stream = !isFtpUrl(url) && isStreamUrl(url);
   $("a-stream").hidden = !stream;
-  $("a-mirrors-box").hidden = stream;
+  $("a-mirrors-box").hidden = stream || isFtpUrl(url);
   $("a-sha-field").hidden = stream;
   let name = fileNameOf(url) && (caughtFor(url)?.file_name || fileNameOf(url));
   // Saved as a video (.ts or .mp4, by what the stream holds).
@@ -2058,7 +2063,7 @@ $("a-mirror-in").addEventListener("keydown", (e) => { if (e.key === "Enter") { e
 
 function addTypedMirror() {
   const v = $("a-mirror-in").value.trim();
-  if (!fileNameOf(v)) { toast("A server link starts with http:// or https://"); return; }
+  if (!fileNameOf(v) || isFtpUrl(v)) { toast("A server link starts with http:// or https://"); return; }
   if (!add.servers.has(v) && v !== $("a-url").value.trim()) add.servers.set(v, { url: v, origin: "you", checked: true, test: null });
   $("a-mirror-in").value = "";
   renderAddServers();
@@ -2067,7 +2072,7 @@ function addTypedMirror() {
 
 async function lookup(force) {
   const url = $("a-url").value.trim();
-  if (!fileNameOf(url)) return;
+  if (!fileNameOf(url) || isFtpUrl(url)) return;
   if (add.lookupFor === url && !force) return;
   add.lookupFor = url;
   const token = ++add.token;
@@ -2194,7 +2199,7 @@ function renderAddServers() {
 $("add-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const url = $("a-url").value.trim();
-  if (!fileNameOf(url)) { showErr("a-error", "The link must start with http:// or https://"); return; }
+  if (!fileNameOf(url)) { showErr("a-error", "The link must start with http://, https:// or ftp://"); return; }
   // Already in the list: say so once; a second click adds it anyway.
   if (add.dupOk !== url) {
     const dup = await call("duplicate", { url }).catch(() => null);
@@ -2212,7 +2217,8 @@ $("add-form").addEventListener("submit", async (e) => {
     browser: caughtFor(url)?.token ?? null,
     file_name: caughtFor(url)?.file_name ?? null,
   };
-  if (isStreamUrl(url)) {
+  if (isFtpUrl(url)) download.mirrors = [];
+  else if (isStreamUrl(url)) {
     Object.assign(download, { mirrors: [], sha256: null, stream: true, quality: streamQuality() });
   }
   $("a-start").disabled = true;
@@ -2846,7 +2852,7 @@ function previewBackend() {
       case "set_autostart": s.autostart = a.on; return;
       case "duplicate": return s.jobs.find((j) => j.kind === "http" && (j.url === a.url || (j.mirrors || []).includes(a.url))) || null;
       case "set_url": {
-        if (!/^https?:\/\//.test(a.url)) throw "The address must start with http:// or https://";
+        if (!/^(https?|ftp):\/\//.test(a.url)) throw "The address must start with http://, https:// or ftp://";
         const j = s.jobs.find((x) => x.id === a.id);
         if (j.state === "running") throw "Pause it first";
         j.url = a.url; return;

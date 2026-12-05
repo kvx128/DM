@@ -350,7 +350,7 @@ async fn bad_input_is_refused() {
     let d = dir("bad");
     let m = manager(&d);
     let bad = |n: NewDownload| m.add(n).unwrap_err();
-    assert!(bad(NewDownload { url: "ftp://x/y".into(), ..Default::default() }).contains("http"));
+    assert!(bad(NewDownload { url: "gopher://x/y".into(), ..Default::default() }).contains("http"));
     assert!(
         bad(NewDownload { url: "https://x/y".into(), mirrors: vec!["nope".into()], ..Default::default() })
             .contains("Mirror")
@@ -3298,4 +3298,104 @@ async fn video_streams_are_joined_into_one_file_named_for_what_it_holds() {
     let j = job(&m, id);
     assert_eq!(j.kind, "stream");
     assert!(j.out.ends_with("index.ts"));
+}
+
+/// A small FTP server with one file and one login: enough for the app's side of FTP
+/// (dm-core's tests try FTP itself).
+async fn ftp_server(path: &'static str, file: Vec<u8>, user: &'static str, pass: &'static str) -> u16 {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let file = Arc::new(file);
+    tokio::spawn(async move {
+        loop {
+            let (c, _) = l.accept().await.unwrap();
+            let file = file.clone();
+            tokio::spawn(async move {
+                let (r, mut w) = c.into_split();
+                let mut r = BufReader::new(r);
+                let (mut u, mut ok, mut rest, mut pasv) = (String::new(), false, 0usize, None);
+                w.write_all(b"220 ready\r\n").await?;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await? == 0 {
+                        return Ok::<_, std::io::Error>(());
+                    }
+                    let line = line.trim_end().to_string();
+                    let (cmd, arg) = line.split_once(' ').unwrap_or((&line, ""));
+                    let reply = match cmd {
+                        "USER" => {
+                            u = arg.to_string();
+                            "331 password".to_string()
+                        }
+                        "PASS" if u == user && arg == pass => {
+                            ok = true;
+                            "230 logged in".into()
+                        }
+                        "PASS" => "530 Login incorrect.".into(),
+                        _ if !ok => "530 log in first".into(),
+                        "TYPE" | "NOOP" => "200 ok".into(),
+                        "SIZE" if arg == path => format!("213 {}", file.len()),
+                        "MDTM" if arg == path => "213 20261205000000".into(),
+                        "REST" => {
+                            rest = arg.parse().unwrap();
+                            "350 ok".into()
+                        }
+                        "EPSV" => {
+                            let d = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+                            let p = d.local_addr()?.port();
+                            pasv = Some(d);
+                            format!("229 Extended Passive Mode (|||{p}|)")
+                        }
+                        "RETR" if arg == path => {
+                            w.write_all(b"150 sending\r\n").await?;
+                            let (mut d, _) = pasv.take().expect("EPSV first").accept().await?;
+                            let sent = d.write_all(&file[rest..]).await.is_ok();
+                            drop(d);
+                            rest = 0;
+                            if sent { "226 done".into() } else { "426 aborted".into() }
+                        }
+                        _ => "550 no such file".into(),
+                    };
+                    w.write_all(format!("{reply}\r\n").as_bytes()).await?;
+                }
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ftp_downloads_keep_their_login_apart() {
+    let file: Vec<u8> = (0..900_000u32).map(|i| (i.wrapping_mul(7) ^ (i >> 5)) as u8).collect();
+    let port = ftp_server("pub/os.iso", file.clone(), "me", "hunter2").await;
+    let d = dir("ftp");
+    let m = manager(&d);
+    let id = add(&m, &format!("ftp://me:hunter2@127.0.0.1:{port}/pub/os.iso"));
+    let j = job(&m, id);
+    assert_eq!(j.name, "os.iso");
+    assert_eq!(j.url, format!("ftp://127.0.0.1:{port}/pub/os.iso"), "no login in the address shown");
+    wait_for("done", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(&job(&m, id).out).unwrap(), file);
+    let saved = std::fs::read_to_string(d.join("state.json")).unwrap();
+    // "me:hunter2" in Base64 is bWU6aHVudGVyMg==.
+    assert!(!saved.contains("hunter2") && !saved.contains("bWU6aHVudGVyMg"), "no password saved in the clear");
+
+    let e = m
+        .add(NewDownload {
+            url: format!("ftp://127.0.0.1:{port}/pub/os.iso"),
+            mirrors: vec!["https://mirror.example/os.iso".into()],
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(e.contains("Mirrors"), "{e}");
+
+    // A wrong password fails at once and isn't tried again; the message doesn't hold it.
+    let bad = add(&m, &format!("ftp://me:wrong-pw@127.0.0.1:{port}/pub/os.iso"));
+    wait_for("refused", || job(&m, bad).state == State::Failed).await;
+    let j = job(&m, bad);
+    let why = j.error.clone().unwrap();
+    assert!(why.contains("refused the login"), "{why}");
+    assert!(!why.contains("wrong-pw"));
+    assert!(j.retry.is_none(), "not retried");
 }
