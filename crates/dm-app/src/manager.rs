@@ -28,6 +28,8 @@ const NETWORKS_FRESH: Duration = Duration::from_secs(2);
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 /// How often caps are checked for a new day or month.
 const TICK_EVERY: Duration = Duration::from_secs(15);
+/// How often the watch folder is looked at.
+const WATCH_EVERY: Duration = Duration::from_secs(2);
 /// The lowest speed limit for web downloads, bytes per second (as for torrents).
 pub const MIN_WEB_LIMIT: u32 = 16 * 1024;
 /// A failed download is tried again after these waits, then left failed. The count
@@ -464,6 +466,9 @@ pub struct View {
     pub listening: Option<u16>,
     /// Bytes per second for all web downloads together.
     pub web_limit: Option<u32>,
+    /// The folder whose .torrent files are added, and the last one that couldn't be.
+    pub watch: Option<String>,
+    pub watch_error: Option<String>,
 }
 
 /// What survives a restart.
@@ -496,6 +501,8 @@ struct Saved {
     listen: Listen,
     #[serde(default)]
     seed_default: SeedRule,
+    #[serde(default)]
+    watch: Option<PathBuf>,
     #[serde(default)]
     web_limit: Option<u32>,
     #[serde(default)]
@@ -1044,6 +1051,10 @@ struct Inner {
     torrent_limits: SpeedLimits,
     listen: Listen,
     seed_default: SeedRule,
+    watch: Option<PathBuf>,
+    watch_error: Option<String>,
+    /// The size and time of each .torrent file there at the last look.
+    watch_seen: BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)>,
     /// The port the torrent session listens on, while there is one.
     listening: Option<u16>,
     web_limit: Option<u32>,
@@ -1266,6 +1277,9 @@ impl Manager {
                 torrent_limits: saved.torrent_limits.check().unwrap_or_default(),
                 listen: saved.listen,
                 seed_default: saved.seed_default.check().unwrap_or_default(),
+                watch: saved.watch,
+                watch_error: None,
+                watch_seen: BTreeMap::new(),
                 listening: None,
                 web_limit,
                 folder: saved.folder,
@@ -1315,6 +1329,17 @@ impl Manager {
                         m.check_caps();
                         m.check_schedule();
                     }
+                    None => break,
+                }
+            }
+        });
+        let weak = Arc::downgrade(&m);
+        m.rt.spawn(async move {
+            let mut every = tokio::time::interval(WATCH_EVERY);
+            loop {
+                every.tick().await;
+                match weak.upgrade() {
+                    Some(m) => m.check_watch(),
                     None => break,
                 }
             }
@@ -1923,6 +1948,76 @@ impl Manager {
             });
         }
         Ok(())
+    }
+
+    /// The watch folder: .torrent files saved there are added (None: no folder).
+    pub fn set_watch_folder(&self, folder: Option<String>) -> Result<(), String> {
+        let folder = folder.map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).map(PathBuf::from);
+        if let Some(f) = &folder {
+            if !f.is_absolute() {
+                return Err("Give the watch folder's full path".into());
+            }
+            std::fs::create_dir_all(f).map_err(|e| format!("Can't use folder {}: {e}", f.display()))?;
+        }
+        let mut g = self.lock();
+        if g.watch != folder {
+            g.watch = folder;
+            g.watch_error = None;
+            self.save(&mut g);
+        }
+        Ok(())
+    }
+
+    /// Add the .torrent files in the watch folder, as the add dialog would with its
+    /// defaults (the download folder, the sharing rule for new torrents). Each is then
+    /// renamed `….torrent.added`, or `….torrent.invalid` if it can't be added. A file is
+    /// taken once two looks in a row find the same size and time: one still being
+    /// written waits (a copy can keep the original file's time).
+    pub fn check_watch(&self) {
+        let (watch, seed) = {
+            let g = self.lock();
+            let Some(w) = g.watch.clone() else { return };
+            (w, g.seed_default)
+        };
+        let Ok(entries) = std::fs::read_dir(&watch) else { return };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("torrent")) && p.is_file())
+            .collect();
+        files.sort();
+        let now: BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)> = files
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok().map(|m| (p.clone(), (m.len(), m.modified().ok()))))
+            .collect();
+        let before = std::mem::replace(&mut self.lock().watch_seen, now.clone());
+        for (p, seen) in now {
+            if before.get(&p) != Some(&seen) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&p) else { continue };
+            let r = self.add_torrent(NewTorrent {
+                source: torrents::Source { bytes: Some(bytes), ..Default::default() },
+                folder: None,
+                only_files: None,
+                seed_ratio: seed.ratio,
+                seed_time: seed.time,
+                paused: false,
+            });
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let (ext, error) = match r {
+                Ok(_) => ("added", None),
+                // Added before (perhaps from this folder, if the rename failed).
+                Err(e) if e.contains("already in the list") => ("added", None),
+                Err(e) => ("invalid", Some(format!("{name}: {e}"))),
+            };
+            let to = p.with_file_name(format!("{name}.{ext}"));
+            let _ = std::fs::remove_file(&to);
+            let _ = std::fs::rename(&p, &to);
+            if let Some(e) = error {
+                self.lock().watch_error = Some(e);
+            }
+        }
     }
 
     /// What new torrents share by default (the add dialog starts from it).
@@ -2564,6 +2659,8 @@ impl Manager {
             listen: g.listen,
             listening: g.listening,
             web_limit: g.web_limit,
+            watch: g.watch.as_ref().map(|w| w.display().to_string()),
+            watch_error: g.watch_error.clone(),
         }
     }
 
@@ -3340,6 +3437,7 @@ impl Manager {
             torrent_limits: g.torrent_limits,
             listen: g.listen,
             seed_default: g.seed_default,
+            watch: g.watch.clone(),
             web_limit: g.web_limit,
             folder: g.folder.clone(),
             by_category: g.by_category,

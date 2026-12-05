@@ -1898,6 +1898,9 @@ async function openSettings() {
   setText($("s-tport-note"), (view.listening ? `Listening on port ${view.listening} now. ` : "") +
     "A fixed port, forwarded by the router, lets more peers reach dm. Only the torrents' network's router is asked; " +
     "a change applies when torrents next start after all have stopped.");
+  $("s-watch").value = view.watch || "";
+  setText($("s-watch-note"), ".torrent files saved there are added, with the settings above, and renamed .torrent.added." +
+    (view.watch_error ? ` Not added: ${view.watch_error}` : ""));
   try { $("s-groups").value = groupsToText(await call("mirror_groups")); } catch (e) { $("s-groups").value = ""; }
   $("dlg-settings").showModal();
 }
@@ -1980,6 +1983,7 @@ $("settings-form").addEventListener("submit", async (e) => {
     if (port !== null && (!Number.isInteger(port) || port < 1024 || port > 65535)) throw "Choose a port from 1024 to 65535";
     await call("set_listen", { listen: { port, upnp: $("s-upnp").checked } });
     await call("set_seed_default", { rule: { ratio: Number($("s-sratio").value || 0), time: minutesField("s-sminutes") } });
+    await call("set_watch_folder", { folder: $("s-watch").value.trim() || null });
     $("dlg-settings").close();
     refresh();
   } catch (err) {
@@ -2139,7 +2143,8 @@ function previewBackend() {
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
         torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
         proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [],
-        listen: s.listen || { port: null, upnp: true }, seed_default: s.seed_default || { ratio: 1, time: null }, listening: (s.listen && s.listen.port) || 51413 };
+        listen: s.listen || { port: null, upnp: true }, seed_default: s.seed_default || { ratio: 1, time: null }, listening: (s.listen && s.listen.port) || 51413,
+        watch: s.watch || null, watch_error: s.watch_error || null };
       case "set_notify": s.notify = a.on; return;
       case "set_clipboard": s.clipboard = a.on; return;
       case "set_login": {
@@ -2218,6 +2223,9 @@ function previewBackend() {
         if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         const j = job(a.id); if (j) j.limits = a.limits; return;
       }
+      case "set_watch_folder":
+        if (a.folder && !/^([a-z]:[\\/]|[\\/])/i.test(a.folder)) throw "Give the watch folder's full path";
+        s.watch = a.folder; s.watch_error = null; return;
       case "set_torrent_limits":
         if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         s.torrent_limits = a.limits; return;

@@ -908,6 +908,47 @@ async fn a_torrent_has_its_own_speed_limits() {
     seed.stop().await;
 }
 
+/// The watch folder: .torrent files saved there are added (and renamed .added); one
+/// that isn't a torrent is renamed .invalid and said why; other files stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrents_saved_in_the_watch_folder_are_added() {
+    let d = dir("t-watch");
+    let (bytes, seed, seed_addr, a, _) = seeder(&d).await;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    m.set_folder(Some(d.join("dl").display().to_string()), false).unwrap();
+    m.set_seed_default(SeedRule { ratio: 0.0, time: None }).unwrap();
+    assert!(m.set_watch_folder(Some("relative".into())).is_err());
+    let w = d.join("watch");
+    m.set_watch_folder(Some(w.display().to_string())).unwrap();
+    assert!(w.is_dir(), "made if missing");
+    std::fs::write(w.join("movie.torrent"), &bytes).unwrap();
+    std::fs::write(w.join("bad.torrent"), b"not a torrent").unwrap();
+    std::fs::write(w.join("notes.txt"), b"left alone").unwrap();
+
+    wait_for("added", || m.view().jobs.len() == 1).await;
+    wait_for("renamed", || w.join("movie.torrent.added").exists() && w.join("bad.torrent.invalid").exists()).await;
+    assert!(!w.join("movie.torrent").exists() && w.join("notes.txt").exists());
+    let err = m.view().watch_error.expect("why bad.torrent wasn't added");
+    assert!(err.starts_with("bad.torrent: "), "{err}");
+    let id = m.view().jobs[0].id;
+    wait_for("downloaded", || job(&m, id).state == State::Done && !running(&m, id)).await;
+    assert_eq!(std::fs::read(d.join("dl").join("movie").join("a.bin")).unwrap(), a);
+    assert_eq!(job(&m, id).torrent.unwrap().seed_ratio, 0.0, "the default sharing rule");
+
+    // The same torrent again: not added twice, but taken out of the way.
+    std::fs::write(w.join("again.torrent"), &bytes).unwrap();
+    wait_for("taken", || w.join("again.torrent.added").exists()).await;
+    assert_eq!(m.view().jobs.len(), 1);
+
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(m.view().watch, Some(w.display().to_string()), "kept");
+    m.set_watch_folder(None).unwrap();
+    assert_eq!(m.view().watch, None);
+    seed.stop().await;
+}
+
 /// Priorities: files of high priority download first, set before starting or while
 /// running. (librqbit takes files one after another, so the order shows.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -589,6 +589,11 @@ fn set_torrent_limits(q: State<'_, Queue>, limits: crate::torrents::SpeedLimits)
 }
 
 #[tauri::command]
+fn set_watch_folder(q: State<'_, Queue>, folder: Option<String>) -> Result<(), String> {
+    q.set_watch_folder(folder)
+}
+
+#[tauri::command]
 fn set_torrent_limit(q: State<'_, Queue>, id: u64, limits: crate::torrents::SpeedLimits) -> Result<(), String> {
     q.set_torrent_limit(id, limits)
 }
@@ -995,6 +1000,7 @@ pub fn run() {
             set_trackers,
             move_torrent,
             set_torrent_limit,
+            set_watch_folder,
             set_login,
             remove_login,
             autostart,

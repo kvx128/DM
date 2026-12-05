@@ -96,6 +96,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Check files again** and **ask for peers now**, from the right-click menu.
 - **Details:** a torrent's peers, its pieces as a bar, and its trackers, which you can add and remove.
 - **Move to another folder**, finished or while downloading.
+- **A watch folder:** `.torrent` files saved there are added.
 - **Fast resume:** after a restart a torrent checks a sample of its pieces, not every file, and the DHT's nodes are remembered.
 - **Download and upload speed limits**, for all torrents and for each one.
 - **A fixed port**, if you want one, which dm asks the router to forward (UPnP), on the torrents' network only.
