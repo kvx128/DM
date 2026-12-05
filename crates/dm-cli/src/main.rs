@@ -204,6 +204,8 @@ async fn get(a: GetArgs) -> Result<()> {
         ramp_mode: if steady_ramp { RampMode::Steady } else { RampMode::Quick },
         link_hints: hints.clone(),
         mirrors,
+        // SFTP: a server's host key is learned the first time, checked after.
+        known_hosts: dm_dir().map(|d| d.join("known_hosts")),
         limits: limit.map(|l| Arc::new(dm_core::RateLimit::new(l))).into_iter().collect(),
         events: verbose.then(|| {
             let t0 = std::time::Instant::now();
@@ -308,13 +310,18 @@ fn network_speeds(links: &[LinkProgress]) -> Vec<LinkHint> {
     out.into_iter().filter(|(_, bytes)| *bytes >= 1 << 20).map(|(h, _)| h).collect()
 }
 
-/// Where `--remember-speeds` keeps each network's last speed.
-fn speeds_path() -> Option<PathBuf> {
+/// dm's own folder (for the speeds it remembers and SFTP servers' host keys).
+fn dm_dir() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("dm").join("link-speeds.tsv"))
+    Some(base.join("dm"))
+}
+
+/// Where `--remember-speeds` keeps each network's last speed.
+fn speeds_path() -> Option<PathBuf> {
+    Some(dm_dir()?.join("link-speeds.tsv"))
 }
 
 /// One network per line: name, bits per second, connections (tab-separated).
@@ -365,7 +372,7 @@ fn pick_links(wanted: &[String]) -> Result<Vec<Link>> {
 /// A path whose download was interrupted doesn't exist yet (only its .dmpart does), so
 /// re-running the same command still picks it and resumes.
 fn file_name_from_url(url: &str) -> Result<String> {
-    dm_core::naming::download_file_name(url).context("URL must start with http://, https:// or ftp://")
+    dm_core::naming::download_file_name(url).context("URL must start with http://, https://, ftp:// or sftp://")
 }
 
 fn print_progress(p: &Progress) {

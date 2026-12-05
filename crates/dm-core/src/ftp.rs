@@ -62,7 +62,7 @@ fn io_fail(e: std::io::Error) -> Fail {
 }
 
 /// A Basic Authorization header's user name and password.
-fn basic(headers: &[(String, String)]) -> Option<(String, String)> {
+pub(crate) fn basic(headers: &[(String, String)]) -> Option<(String, String)> {
     let v = headers.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case("authorization"))?.1.trim();
     let token = v.strip_prefix("Basic ").or_else(|| v.strip_prefix("basic "))?;
     let plain = String::from_utf8(base64_decode(token.trim())?).ok()?;
@@ -349,4 +349,4 @@ pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options) -> R
 
 #[cfg(test)]
 #[path = "ftp_tests.rs"]
-mod tests;
+pub(crate) mod tests;

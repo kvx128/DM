@@ -55,7 +55,7 @@ function hostOf(url) {
 function fileNameOf(url) {
   try {
     const u = new URL(url);
-    if (!/^(https?|ftp):$/.test(u.protocol)) return null;
+    if (!/^(https?|s?ftp):$/.test(u.protocol)) return null;
     const last = decodeURIComponent(u.pathname.split("/").pop() || "");
     return last || u.host;
   } catch { return null; }
@@ -1464,7 +1464,7 @@ document.addEventListener("paste", (e) => {
   if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
   const text = (e.clipboardData?.getData("text") || "").trim();
   if (/^magnet:\?/i.test(text)) { e.preventDefault(); openTorrent(text); }
-  else if (/^(https?|ftp):\/\/\S+$/i.test(text) && !BATCH_RANGE.test(text)) { e.preventDefault(); openAdd(text); }
+  else if (/^(https?|s?ftp):\/\/\S+$/i.test(text) && !BATCH_RANGE.test(text)) { e.preventDefault(); openAdd(text); }
   else if (linksIn(text).length) { e.preventDefault(); openBatch(text); }
 });
 
@@ -2029,9 +2029,9 @@ function isStreamUrl(url) {
   try { return /\.(m3u8?|mpd)$/i.test(new URL(url).pathname); } catch { return false; }
 }
 
-// FTP: no mirrors (and no stream).
+// FTP and SFTP: no mirrors (and no stream).
 function isFtpUrl(url) {
-  try { return new URL(url).protocol === "ftp:"; } catch { return false; }
+  try { return ["ftp:", "sftp:"].includes(new URL(url).protocol); } catch { return false; }
 }
 
 function updateAddFile() {
@@ -2199,7 +2199,7 @@ function renderAddServers() {
 $("add-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const url = $("a-url").value.trim();
-  if (!fileNameOf(url)) { showErr("a-error", "The link must start with http://, https:// or ftp://"); return; }
+  if (!fileNameOf(url)) { showErr("a-error", "The link must start with http://, https://, ftp:// or sftp://"); return; }
   // Already in the list: say so once; a second click adds it anyway.
   if (add.dupOk !== url) {
     const dup = await call("duplicate", { url }).catch(() => null);
@@ -2852,7 +2852,7 @@ function previewBackend() {
       case "set_autostart": s.autostart = a.on; return;
       case "duplicate": return s.jobs.find((j) => j.kind === "http" && (j.url === a.url || (j.mirrors || []).includes(a.url))) || null;
       case "set_url": {
-        if (!/^(https?|ftp):\/\//.test(a.url)) throw "The address must start with http://, https:// or ftp://";
+        if (!/^(https?|s?ftp):\/\//.test(a.url)) throw "The address must start with http://, https://, ftp:// or sftp://";
         const j = s.jobs.find((x) => x.id === a.id);
         if (j.state === "running") throw "Pause it first";
         j.url = a.url; return;

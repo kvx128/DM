@@ -14,6 +14,10 @@ netdev = "0.48.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "socks"] }
 roxmltree = "0.21"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# SFTP: SSH on ring (as rustls is here: no aws-lc build), with the older key
+# exchanges, ciphers and keys some servers still have.
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "hash-sha1"] }
+russh-sftp = "4"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # FTP's connections pinned to a network (bound to its address and interface).
@@ -30,5 +34,6 @@ webpki-root-certs = "1"
 [dev-dependencies]
 axum = "0.8.9"
 base64 = "0.23.1"
+rand = { version = "0.10", features = ["thread_rng"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["socks"] }
 tokio = { version = "1.54.1", features = ["full"] }

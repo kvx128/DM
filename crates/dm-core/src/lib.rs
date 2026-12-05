@@ -17,6 +17,7 @@ pub mod naming;
 #[cfg(any(target_os = "android", test))]
 pub mod pinned;
 mod ranged;
+pub mod sftp;
 pub mod ratelimit;
 pub mod stream;
 

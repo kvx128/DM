@@ -1030,7 +1030,9 @@ pub fn run() {
             #[cfg(mobile)]
             let portable: Option<std::path::PathBuf> = None;
             let data = portable.clone().or_else(|| app.path().app_local_data_dir().ok());
-            let store = data.map(|d| d.join("queue.json"));
+            let store = data.as_ref().map(|d| d.join("queue.json"));
+            // SFTP servers' host keys, learned the first time and checked after.
+            let base = dm_core::Options { known_hosts: data.as_ref().map(|d| d.join("known_hosts")), ..Default::default() };
             // The window is made here rather than from tauri.conf.json, so a portable copy
             // can keep the web view's own files (cache, local storage) next to it too.
             let window = app.config().app.windows.first().cloned().ok_or("no window in tauri.conf.json")?;
@@ -1055,7 +1057,7 @@ pub fn run() {
             let discover: crate::manager::Discover = Arc::new(dm_core::discover);
             #[cfg(target_os = "android")]
             let discover: crate::manager::Discover = Arc::new(crate::android::discover);
-            let q = Manager::new(rt.handle().clone(), discover, store, folder, Default::default());
+            let q = Manager::new(rt.handle().clone(), discover, store, folder, base);
             app.manage(q.clone());
             app.manage(Intents::default());
             let handle = app.handle().clone();

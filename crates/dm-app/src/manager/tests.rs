@@ -3399,3 +3399,25 @@ async fn ftp_downloads_keep_their_login_apart() {
     assert!(!why.contains("wrong-pw"));
     assert!(j.retry.is_none(), "not retried");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sftp_downloads_keep_their_login_apart() {
+    let d = dir("sftp");
+    let m = manager(&d);
+    // Nothing listens on port 1: only what's kept matters here.
+    let id = add(&m, "sftp://me:hunter2@127.0.0.1:1/~/pub/os.iso");
+    let j = job(&m, id);
+    assert_eq!(j.name, "os.iso");
+    assert_eq!(j.url, "sftp://127.0.0.1:1/~/pub/os.iso", "no login in the address shown");
+    m.pause(id);
+    let saved = std::fs::read_to_string(d.join("state.json")).unwrap();
+    assert!(saved.contains("sftp://127.0.0.1:1/~/pub/os.iso"));
+    assert!(!saved.contains("hunter2") && !saved.contains("bWU6aHVudGVyMg"), "no password saved in the clear");
+    // Not a stream, whatever its name; no mirrors.
+    let s = add(&m, "sftp://me@127.0.0.1:1/live.m3u8");
+    assert_eq!(job(&m, s).name, "live.m3u8");
+    let e = m
+        .add(NewDownload { url: "sftp://127.0.0.1:1/os.iso".into(), mirrors: vec!["https://mirror.example/os.iso".into()], ..Default::default() })
+        .unwrap_err();
+    assert!(e.contains("Mirrors"), "{e}");
+}

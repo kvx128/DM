@@ -234,7 +234,7 @@ async fn send_file(s: &FtpSrv, l: TcpListener, data: &[u8]) -> bool {
     true
 }
 
-fn data(len: usize, seed: u32) -> Vec<u8> {
+pub(crate) fn data(len: usize, seed: u32) -> Vec<u8> {
     (0..len as u32).map(|i| (i.wrapping_mul(2654435761).wrapping_add(seed) >> 13) as u8).collect()
 }
 
@@ -443,7 +443,7 @@ async fn missing_files_checksums_and_existing_files() {
 }
 
 /// A SOCKS5 proxy that wants a login; counts the connections it made.
-async fn socks_proxy(user: &'static str, pass: &'static str) -> (u16, Arc<AtomicUsize>) {
+pub(crate) async fn socks_proxy(user: &'static str, pass: &'static str) -> (u16, Arc<AtomicUsize>) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     let made = Arc::new(AtomicUsize::new(0));

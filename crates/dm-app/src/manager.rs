@@ -161,7 +161,7 @@ pub fn site_of(s: &str) -> Option<String> {
 }
 
 /// An address without its login, and the login as a Basic Authorization header (how
-/// an FTP download is given a saved login too).
+/// an FTP or SFTP download is given a saved login too).
 fn split_login(url: &str) -> (String, Option<(String, String)>) {
     use base64::Engine as _;
     let Ok(mut u) = url::Url::parse(url) else { return (url.to_string(), None) };
@@ -1489,9 +1489,11 @@ impl Manager {
     /// Queue a download. Returns its id, or why it can't be added.
     pub fn add(&self, d: NewDownload) -> Result<u64, String> {
         let url = d.url.trim().to_string();
-        let name = dm_core::naming::download_file_name(&url).ok_or("The address must start with http://, https:// or ftp://")?;
+        let name = dm_core::naming::download_file_name(&url).ok_or("The address must start with http://, https://, ftp:// or sftp://")?;
         let name = d.file_name.as_deref().and_then(dm_core::naming::safe_file_name).unwrap_or(name);
-        let ftp = url.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("ftp://"));
+        // FTP and SFTP: no mirrors, no streams, and the login kept apart.
+        let scheme = url.split_once("://").map(|(s, _)| s.to_ascii_lowercase()).unwrap_or_default();
+        let ftp = scheme == "ftp" || scheme == "sftp";
         if ftp && !d.mirrors.iter().all(|m| m.trim().is_empty()) {
             return Err("Mirrors work for web (http, https) addresses only".into());
         }
@@ -2289,7 +2291,7 @@ impl Manager {
     /// it starts over when resumed.
     pub fn set_url(&self, id: u64, url: &str) -> Result<(), String> {
         let url = url.trim();
-        dm_core::naming::download_file_name(url).ok_or("The address must start with http://, https:// or ftp://")?;
+        dm_core::naming::download_file_name(url).ok_or("The address must start with http://, https://, ftp:// or sftp://")?;
         let mut g = self.lock();
         let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return Err("No such download".into()) };
         if j.t.is_some() {

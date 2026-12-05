@@ -17,7 +17,8 @@ The extension works only with the dm app on the same computer. It talks to it th
 ## What the app does with it
 
 - The app downloads the file from the site you were downloading from, over your own network connections.
-- Cookies are sent only to the address they came with, never to other servers (mirrors). For a video stream, they go only to the server its playlist or manifest is on, not to the servers of its pieces. They are kept in the app's queue file only while the download is in it, sealed with Windows' data protection so only your Windows account can read them. A user name and password typed into an FTP address (`ftp://user:password@…`) are kept the same way, apart from the address, and sent only to that server.
+- Cookies are sent only to the address they came with, never to other servers (mirrors). For a video stream, they go only to the server its playlist or manifest is on, not to the servers of its pieces. They are kept in the app's queue file only while the download is in it, sealed with Windows' data protection so only your Windows account can read them. A user name and password typed into an FTP or SFTP address (`ftp://user:password@…`, `sftp://…`) are kept the same way, apart from the address, and sent only to that server.
+- For SFTP, dm reads `~/.ssh/known_hosts` and keeps the host keys of servers you download from in a `known_hosts` file in its own folder. Without a password it logs in with the SSH keys in `~/.ssh` that have no passphrase: a key's signature goes only to the server you download from, and the key itself never leaves your computer.
 - To find faster copies of a file, the app may ask well-known mirror services for the file's other locations, and fetch checksum files next to it. These requests carry no cookies.
 - For torrents, the app talks to the torrent's trackers and to other BitTorrent peers, like any BitTorrent client.
 

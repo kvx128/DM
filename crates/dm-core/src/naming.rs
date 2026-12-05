@@ -17,10 +17,10 @@ pub fn file_name_from_url(url: &str) -> Option<String> {
 }
 
 /// [`file_name_from_url`] for an address dm downloads a file from: `http://`,
-/// `https://` or `ftp://` (whose login, if any, isn't part of the name).
+/// `https://`, `ftp://` or `sftp://` (whose login, if any, isn't part of the name).
 pub fn download_file_name(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("ftp") {
+    if !scheme.eq_ignore_ascii_case("ftp") && !scheme.eq_ignore_ascii_case("sftp") {
         return file_name_from_url(url);
     }
     let name = file_name_from_url(&format!("http://{rest}"))?;
@@ -102,7 +102,8 @@ mod tests {
         assert_eq!(d("ftp://me:p%2Fw@x.org:2121/pub/a.iso;type=i").as_deref(), Some("a.iso"));
         assert_eq!(d("FTP://x.org/").as_deref(), Some("download"));
         assert_eq!(d("https://x.org/a/b.zip").as_deref(), Some("b.zip"));
-        assert_eq!(d("sftp://x.org/f"), None);
+        assert_eq!(d("sftp://me:pw@x.org:2222/~/b.tar").as_deref(), Some("b.tar"));
+        assert_eq!(d("gopher://x.org/f"), None);
         assert_eq!(percent_decode("p%40ss%20w%3Ard%2"), "p@ss w:rd%2");
         assert_eq!(n("not a url"), None);
     }

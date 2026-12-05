@@ -179,6 +179,10 @@ pub struct Options {
     /// Speed limits this download keeps to, all at once (its own, and one shared with
     /// other downloads, say). Empty: as fast as the networks go.
     pub limits: Vec<Arc<RateLimit>>,
+    /// SFTP: dm's own known-hosts file, where a server's host key is saved the first
+    /// time and checked after (with `~/.ssh/known_hosts`). None: only servers already
+    /// in `~/.ssh/known_hosts` are accepted.
+    pub known_hosts: Option<std::path::PathBuf>,
 }
 
 /// Why a network was dropped from a download when its data cap ran out (in
@@ -252,6 +256,7 @@ impl Default for Options {
             events: None,
             limits: Vec::new(),
             previous_url: None,
+            known_hosts: None,
         }
     }
 }
@@ -378,6 +383,7 @@ pub enum Error {
 pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options) -> Result<Summary, Error> {
     match url.split_once("://").map(|(s, _)| s.to_ascii_lowercase()).as_deref() {
         Some("ftp") => return crate::ftp::download(url, out, links, opts).await,
+        Some("sftp") => return crate::sftp::download(url, out, links, opts).await,
         Some("ftps") => return Err(Error::Unsupported("FTPS (FTP over TLS) isn't supported: try the ftp:// address".into())),
         _ => {}
     }
