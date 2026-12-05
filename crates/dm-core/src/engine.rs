@@ -544,6 +544,8 @@ pub(crate) fn build_client_with(link: &Link, conns: usize, headers: &[(String, S
 }
 
 fn client_builder(link: &Link, conns: usize, headers: &[(String, String)]) -> Result<reqwest::ClientBuilder, Error> {
+    // Every client, not just downloads' (block lists and feeds may come first).
+    install_crypto();
     let extra = header_map(headers)?;
     let ua = extra.get(header::USER_AGENT).cloned().unwrap_or(header::HeaderValue::from_static(USER_AGENT));
     let builder = Client::builder();
