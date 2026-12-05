@@ -45,6 +45,8 @@ pub mod api;
 mod api_error;
 mod bitv;
 mod bitv_factory;
+/// dm patch: fast resume from a folder of bitfields.
+pub use bitv_factory::FolderBitVFactory;
 mod chunk_tracker;
 mod create_torrent_file;
 mod dht_utils;

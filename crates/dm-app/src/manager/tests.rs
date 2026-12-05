@@ -632,6 +632,59 @@ async fn torrent_downloads_shares_to_its_ratio_and_is_kept() {
     assert_eq!(d.join("torrents").read_dir().unwrap().count(), 1, "a copy of the .torrent is kept");
 }
 
+/// Which file is at a path (a file written anew and renamed over it is another one).
+fn file_identity(p: &Path) -> u64 {
+    let m = std::fs::metadata(p).unwrap();
+    #[cfg(windows)]
+    return std::os::windows::fs::MetadataExt::creation_time(&m);
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::ino(&m);
+}
+
+/// Fast resume: a torrent started again (after dm restarts, here to share again)
+/// trusts the pieces it noted, checking a sample, instead of reading all its files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_started_again_trusts_the_pieces_it_noted() {
+    let d = dir("t-resume");
+    let (bytes, seed, seed_addr, ..) = seeder(&d).await;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    let id = add_t(&m, &bytes, &d.join("dl"), None, 1.0);
+    wait_for("torrent downloaded", || job(&m, id).state == State::Done).await;
+    let hash = job(&m, id).torrent.unwrap().info_hash;
+    let noted = torrents::pieces_file(&d, &hash).unwrap();
+    wait_for("pieces noted", || std::fs::read(&noted).is_ok_and(|b| b.len() == 2 && b[0] == 0xff && b[1] == 0xff)).await;
+    m.pause(id);
+    wait_for("session stopped", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
+    let before = file_identity(&noted);
+    drop(m);
+    // The only peer leaves: whatever dm has now comes from its own files.
+    seed.stop().await;
+
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![]));
+    m.resume(id);
+    wait_for("sharing again, with every piece", || {
+        let j = job(&m, id);
+        let t = j.torrent.unwrap();
+        t.seeding && t.files.iter().all(|f| f.done == f.size)
+    })
+    .await;
+    assert_eq!(file_identity(&noted), before, "the noted pieces were loaded, not checked anew and rewritten");
+
+    // Without them, it checks every file and notes the pieces again.
+    m.pause(id);
+    wait_for("session stopped", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
+    std::fs::remove_file(&noted).unwrap();
+    m.resume(id);
+    wait_for("pieces noted after a full check", || std::fs::read(&noted).is_ok_and(|b| b == [0xff, 0xff])).await;
+    assert_ne!(file_identity(&noted), before);
+
+    // Removing the torrent removes what was noted.
+    m.remove(id);
+    wait_for("noted pieces removed", || !noted.exists()).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn torrents_listen_on_the_port_chosen_and_it_is_kept() {
     let d = dir("t-port");
@@ -785,9 +838,37 @@ async fn bound_session_starts_on_a_real_network() {
         .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone() }))
         .expect("a non-mobile network");
     let opts = TorrentOptions { dht: false, trackers: false, ..TorrentOptions::default() };
-    let s = torrents::new_session(&net, &opts, SpeedLimits::default(), Listen { port: None, upnp: false }, dir("t-bound")).await.expect("bound session starts");
+    let s = torrents::new_session(&net, &opts, SpeedLimits::default(), Listen { port: None, upnp: false }, dir("t-bound"), None).await.expect("bound session starts");
     let addr = s.listen_addr().expect("listens");
     assert_eq!(addr.ip(), std::net::IpAddr::V4(net.ip), "listens on {} only", net.name);
+    s.stop().await;
+}
+
+/// The DHT's nodes are saved (every minute) on the real network, so the next start
+/// doesn't begin from the bootstrap servers alone. Uses the internet for a minute (DHT
+/// only): `cargo test -p dm-app -- --ignored dht_nodes`
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the internet"]
+async fn dht_nodes_are_kept_on_a_real_network() {
+    let net = dm_core::discover()
+        .into_iter()
+        .filter(|n| n.usable && !looks_mobile(n) && n.gateway.is_some())
+        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone() }))
+        .expect("a non-mobile network with a way out");
+    let keep = dir("t-dht");
+    let opts = TorrentOptions { trackers: false, ..TorrentOptions::default() };
+    let off = Listen { port: None, upnp: false };
+    let s = torrents::new_session(&net, &opts, SpeedLimits::default(), off, keep.join("dl"), Some(&keep)).await.unwrap();
+    let file = torrents::dht_file(&keep);
+    let t = Instant::now();
+    while !file.exists() {
+        assert!(t.elapsed() < Duration::from_secs(90), "DHT saved within 90 s");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let nodes = saved.to_string().matches("\"addr\"").count();
+    eprintln!("{} on {}: {nodes} addresses saved", file.display(), net.name);
+    assert!(nodes > 1, "nodes saved: {saved}");
     s.stop().await;
 }
 

@@ -2655,6 +2655,11 @@ impl Manager {
 
     /// The session bound to `net`, made (and an old one on another network stopped)
     /// if need be.
+    /// The folder dm keeps its state in (beside the queue's file), if it keeps any.
+    fn keep(&self) -> Option<PathBuf> {
+        self.store.as_ref().and_then(|s| s.parent()).map(Path::to_path_buf)
+    }
+
     async fn swarm_for(&self, net: &Net) -> Result<Arc<Session>, String> {
         let mut sw = self.swarm.lock().await;
         if let Some((n, s)) = &*sw {
@@ -2670,7 +2675,7 @@ impl Manager {
             let g = self.lock();
             (g.torrent_limits, g.listen)
         };
-        let s = torrents::new_session(net, &opts, limits, listen, self.folder.clone()).await?;
+        let s = torrents::new_session(net, &opts, limits, listen, self.folder.clone(), self.keep().as_deref()).await?;
         self.lock().listening = s.listen_addr().map(|a| a.port());
         *sw = Some((net.clone(), s.clone()));
         Ok(s)
@@ -2711,6 +2716,10 @@ impl Manager {
                 }
                 if let Some((folder, files, own)) = delete {
                     torrents::delete_files(&folder, &files, own);
+                }
+                // What fast resume knew of it goes too.
+                if let Some(f) = self.keep().and_then(|k| torrents::pieces_file(&k, &hash)) {
+                    let _ = std::fs::remove_file(f);
                 }
             }
         }

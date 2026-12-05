@@ -5,6 +5,8 @@ dm has two kinds of tests:
 - **Unit and integration tests** (`cargo test`) run on every push to `main`, on Windows, Linux and macOS ([ci.yml](../../.github/workflows/ci.yml)). They cover the engine, the queue, the CLI and the browser helper against local test servers.
 - **Package tests** ([test-packages.yml](../../.github/workflows/test-packages.yml)) install the files a release ships and use them the way a person and a browser would. The release workflow runs them on the files it has just built and makes the draft only if they pass. They can also be run by hand on a published release: *Actions → Test packages → Run workflow*, with `latest` or a tag such as `v0.1.0`.
 
+Two dm-app tests need a real network, so they run only when asked for, by hand (`cargo test -p dm-app -- --ignored`): a torrent session bound to the first network that isn't a phone (it sends nothing), and the DHT's nodes saved after a minute on the internet.
+
 The package tests are in [scripts/test](../../scripts/test). They install software, replace dm's download list and end running copies of dm, so they refuse to run outside GitHub Actions unless `DM_TEST_ANYWAY=1` is set. Don't run them on a computer where dm is really used.
 
 ## What the package tests cover

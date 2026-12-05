@@ -5,11 +5,13 @@
 //! (patches/) add that, so every peer connection, the DHT, trackers and the listener go
 //! over the chosen network and never fall onto the default route, which may be a phone.
 
-use librqbit::{DhtSessionConfig, ListenerOptions, Magnet, ManagedTorrent, Session, SessionOptions};
+use librqbit::dht::DhtPersistenceConfig;
+use librqbit::{DhtSessionConfig, FolderBitVFactory, ListenerOptions, Magnet, ManagedTorrent, Session, SessionOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -240,12 +242,19 @@ pub async fn new_session(
     limits: SpeedLimits,
     listen: Listen,
     folder: PathBuf,
+    keep: Option<&Path>,
 ) -> Result<Arc<Session>, String> {
     // librqbit's HTTPS client (trackers) uses the rustls provider dm installs.
     dm_core::install_tls();
     let listen_ip = opts.listen_ip.unwrap_or(IpAddr::V4(net.ip));
     let so = SessionOptions {
-        dht: opts.dht.then_some(DhtSessionConfig { bootstrap_addrs: None, port: None, persistence: None }),
+        // The DHT's nodes are saved every minute while torrents run, so the next start
+        // finds peers sooner than from the bootstrap servers alone.
+        dht: opts.dht.then(|| DhtSessionConfig {
+            bootstrap_addrs: None,
+            port: None,
+            persistence: keep.map(|k| DhtPersistenceConfig { dump_interval: None, config_filename: Some(dht_file(k)) }),
+        }),
         // The patched socket library takes Windows' interface index; elsewhere the name.
         bind_device_name: opts
             .bind
@@ -263,7 +272,10 @@ pub async fn new_session(
         }),
         ipv4_only: true,
         disable_local_service_discovery: true,
+        // Fast resume: each torrent's pieces are noted, so a restart checks a sample of
+        // them instead of reading every file again.
         fastresume: false,
+        dm_bitv_folder: keep.map(pieces_folder),
         persistence: None,
         ratelimits: limits.config(),
         ..Default::default()
@@ -431,6 +443,21 @@ pub fn delete_files(out_folder: &Path, files: &[TFile], own_folder: bool) {
         // Only if empty: never a folder that holds anything else.
         let _ = std::fs::remove_dir(d);
     }
+}
+
+/// Where torrents' state is kept, in dm's own data folder.
+fn pieces_folder(keep: &Path) -> PathBuf {
+    keep.join("pieces")
+}
+
+pub fn dht_file(keep: &Path) -> PathBuf {
+    keep.join("dht.json")
+}
+
+/// The file a torrent's pieces are noted in (fast resume).
+pub fn pieces_file(keep: &Path, info_hash: &str) -> Option<PathBuf> {
+    let id = librqbit_core::hash_id::Id20::from_str(info_hash).ok()?;
+    Some(FolderBitVFactory::file(&pieces_folder(keep), &id))
 }
 
 /// Torrent sockets bound to a network on Windows (the patched librqbit-dualstack-sockets).

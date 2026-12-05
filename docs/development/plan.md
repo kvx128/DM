@@ -925,7 +925,7 @@ Torrents:
 
 - [x] A fixed listening port (Settings; empty: a new one each time), forwarded by the router with UPnP (on by default, 60 s leases renewed while torrents run). Only the torrents' network's router is asked: on Windows the patched socket library now also sets IP_MULTICAST_IF, since IP_UNICAST_IF left the SSDP search to the default interface (a test reads the option back; it was 0 before). A port that's taken says so and names the setting. Not tried against a real router.
 - [ ] NAT-PMP / PCP port mapping (librqbit only does UPnP).
-- [ ] Fast resume: no full re-check of the files after a restart; DHT state kept between runs.
+- [x] Fast resume: no full re-check of the files after a restart; DHT state kept between runs. Each torrent's pieces are noted in `pieces/<info hash>.bitv` beside dm's state (a dm patch to librqbit, whose own fast resume needs its session store, which would keep a second list of torrents); a restart checks one piece of each file and a random sample, and checks everything if any fails. Removing a torrent removes its note. The DHT's nodes are saved to `dht.json` every minute while torrents run (125 addresses after a minute on Wi-Fi). Test: a finished torrent started again with no peers loads its note instead of rewriting it, and with the note deleted checks every file and notes them again.
 - [ ] Change which files download after adding, file priorities, and sequential download (watch while it downloads).
 - [ ] Seeding rules: change the ratio after adding, a seeding-time limit, and a default for new torrents.
 - [ ] Force re-check and force re-announce.

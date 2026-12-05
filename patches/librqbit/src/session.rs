@@ -441,6 +441,10 @@ pub struct SessionOptions {
     /// Enable fastresume, to restore state quickly after restart.
     pub fastresume: bool,
 
+    /// dm patch: keep each torrent's have-pieces bitfield in this folder (fast resume)
+    /// when there is no `persistence` store. See [`crate::FolderBitVFactory`].
+    pub dm_bitv_folder: Option<PathBuf>,
+
     /// Turn on to dump session contents into a file periodically, so that on next start
     /// all remembered torrents will continue where they left off.
     pub persistence: Option<SessionPersistenceConfig>,
@@ -500,6 +504,7 @@ impl Default for SessionOptions {
             bind_local_ip: None,
             disable_trackers: false,
             fastresume: false,
+            dm_bitv_folder: None,
             persistence: None,
             peer_id: None,
             listen: None,
@@ -688,7 +693,13 @@ impl Session {
                         let p = Arc::new(PostgresSessionStorage::new(connection_string).await?);
                         make_result!(p)
                     }
-                    None => Ok((None, Arc::new(NonPersistentBitVFactory {}))),
+                    None => match &opts.dm_bitv_folder {
+                        Some(f) => Ok((
+                            None,
+                            Arc::new(crate::FolderBitVFactory::new(f.clone(), spawner).await?),
+                        )),
+                        None => Ok((None, Arc::new(NonPersistentBitVFactory {}))),
+                    },
                 }
             }
 
