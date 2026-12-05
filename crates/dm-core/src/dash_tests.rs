@@ -405,7 +405,10 @@ async fn live_and_protected_manifests_are_refused_before_any_segment() {
         let r = crate::stream::download(&format!("{base}{path}"), &out_path("refused"), &link(), opts(), None).await;
         assert!(matches!(&r, Err(Error::Unsupported(m)) if m.contains(why)), "{path}: {r:?}");
     }
-    assert!(matches!(crate::stream::inspect(&format!("{base}/locked.mpd"), &link(), opts()).await, Err(Error::Unsupported(_))));
+    for path in ["/locked.mpd", "/v/locked-sound.mpd"] {
+        let r = crate::stream::inspect(&format!("{base}{path}"), &link(), opts()).await;
+        assert!(matches!(&r, Err(Error::Unsupported(m)) if m.contains("protected")), "{path}: {r:?}");
+    }
     let segments = s.log.lock().unwrap().iter().filter(|r| r.path.ends_with(".m4s") || r.path.ends_with(".mp4")).count();
     assert_eq!(segments, 0);
 }

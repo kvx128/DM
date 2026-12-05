@@ -479,10 +479,10 @@ pub(crate) fn info(m: &Manifest, ffmpeg: bool) -> StreamInfo {
 
 pub(crate) async fn inspect_from(text: &str, at: &Url) -> Result<StreamInfo, Error> {
     let m = parse(text, at)?;
-    let reps = if m.video.is_empty() { &m.audio } else { &m.video };
-    if let Some(b) = Manifest::best(reps)
-        && reps[b].protected
-    {
+    // What a download with no quality chosen would fetch: the best video and the best
+    // sound (either may be protected alone).
+    let best = |reps: &[Rep]| Manifest::best(reps).map(|b| reps[b].protected);
+    if best(&m.video) == Some(true) || best(&m.audio) == Some(true) {
         return Err(drm("ContentProtection"));
     }
     Ok(info(&m, crate::hls::has_ffmpeg().await))
