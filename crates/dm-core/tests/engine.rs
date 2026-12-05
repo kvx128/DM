@@ -867,9 +867,12 @@ async fn connections_move_to_the_faster_server() {
     let body = data(8 * 1024 * 1024, 53);
     let mut a = Srv::new(body.clone(), true);
     let mut b = mirror(body.clone(), true);
-    // Per connection, the mirror moves a quarter of what the primary does.
+    // Per connection, the mirror moves a sixth of what the primary does. (Windows'
+    // timers tick every ~15.6 ms: 4 and 16 ms could both come out as one tick there,
+    // leaving no faster server. 24 ms keeps it at least twice as slow, and under the
+    // 8x that parks a server.)
     a.delay_all = Some(Duration::from_millis(4));
-    b.delay_all = Some(Duration::from_millis(16));
+    b.delay_all = Some(Duration::from_millis(24));
     let (a, b) = (Arc::new(a), Arc::new(b));
     let (ua, ub) = (start(a).await, start(b).await);
     let out = out_path("mirror-rebalance");

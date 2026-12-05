@@ -82,7 +82,9 @@ fn slack() -> u64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_capped_network_stops_at_its_cap_and_the_download_finishes_over_another() {
-    let body = data(8 * MIB as usize);
+    // Big enough that the capped network surely reaches its cap before the other one
+    // finishes alone (with 8 MiB, a macOS runner once gave the phone only 512 KiB).
+    let body = data(32 * MIB as usize);
     let url = start(body.clone()).await;
     let out = out_path("cap-split");
     let cap = Arc::new(Budget::new(MIB, 0));
