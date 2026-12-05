@@ -440,9 +440,37 @@ impl reqwest::dns::Resolve for FamilyResolver {
 /// (pinned to its network, through the user's proxy if it has one): at most `max`
 /// bytes, or an error. Not for files: no resuming, no other networks.
 pub async fn fetch(url: &str, link: &Link, max: usize) -> Result<Vec<u8>, Error> {
-    let client = build_client_with(link, 1, &[])?;
-    let resp = client.get(url).send().await.map_err(|e| Error::Unreachable(err_chain(&e)))?;
+    let resp = get_small(url, link).await?;
     read_capped(resp, max).await
+}
+
+/// The request [`fetch`] and [`fetch_torrent`] make. An address on this computer (a
+/// Jackett or Prowlarr, say) is asked without pinning to `link`'s network, which can't
+/// reach it, nor its proxy; and it may not redirect elsewhere, which would then go out
+/// on whatever route the system picks. A redirect to a magnet link is not followed.
+async fn get_small(url: &str, link: &Link) -> Result<reqwest::Response, Error> {
+    let local = on_this_computer(url);
+    let link = if local {
+        let v6 = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.starts_with('['))).unwrap_or(false);
+        Link::new(link.name.clone(), if v6 { IpAddr::V6(std::net::Ipv6Addr::LOCALHOST) } else { IpAddr::V4(std::net::Ipv4Addr::LOCALHOST) })
+    } else {
+        link.clone()
+    };
+    let client = client_builder(&link, 1, &[])?
+        .redirect(reqwest::redirect::Policy::custom(move |a| {
+            if a.url().scheme().eq_ignore_ascii_case("magnet") {
+                a.stop()
+            } else if local && !on_this_computer(a.url().as_str()) {
+                a.error("redirected off this computer")
+            } else if a.previous().len() >= 10 {
+                a.error("too many redirects")
+            } else {
+                a.follow()
+            }
+        }))
+        .build()
+        .map_err(|e| Error::Client(err_chain(&e)))?;
+    client.get(url).send().await.map_err(|e| Error::Unreachable(err_chain(&e)))
 }
 
 /// What a link to a .torrent file gave.
@@ -456,19 +484,7 @@ pub enum TorrentFile {
 
 /// [`fetch`] a .torrent file, taking a redirect to a magnet link as the answer.
 pub async fn fetch_torrent(url: &str, link: &Link, max: usize) -> Result<TorrentFile, Error> {
-    let client = client_builder(link, 1, &[])?
-        .redirect(reqwest::redirect::Policy::custom(|a| {
-            if a.url().scheme().eq_ignore_ascii_case("magnet") {
-                a.stop()
-            } else if a.previous().len() >= 10 {
-                a.error("too many redirects")
-            } else {
-                a.follow()
-            }
-        }))
-        .build()
-        .map_err(|e| Error::Client(err_chain(&e)))?;
-    let resp = client.get(url).send().await.map_err(|e| Error::Unreachable(err_chain(&e)))?;
+    let resp = get_small(url, link).await?;
     if resp.status().is_redirection()
         && let Some(m) = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok())
         && m.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
@@ -500,7 +516,12 @@ async fn read_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, Err
 
 /// Whether a proxy's address is this computer (`localhost`, 127.x.x.x, `[::1]`).
 pub fn proxy_on_this_computer(proxy: &str) -> bool {
-    let Ok(u) = reqwest::Url::parse(proxy) else { return false };
+    on_this_computer(proxy)
+}
+
+/// Whether an address (`scheme://host…`) is this computer: `localhost`, 127.x.x.x, `[::1]`.
+pub fn on_this_computer(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else { return false };
     let host = u.host_str().unwrap_or("").trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback())
 }

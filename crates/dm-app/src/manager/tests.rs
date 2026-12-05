@@ -2588,6 +2588,9 @@ async fn search_asks_every_source_once() {
     let f = m.fetch_result(&format!("{base}/dl/a.torrent")).await.unwrap();
     assert_eq!(f.bytes.as_deref(), Some(&b"d4:infod4:name1:xee"[..]));
     assert_eq!(m.fetch_result(&format!("{base}/dl/m")).await.unwrap().magnet.as_deref(), Some(CAM));
+    // A torrent address with a key in it that fails: the message hasn't the key.
+    let e = m.fetch_result("http://127.0.0.1:1/dl?jackett_apikey=s3%20cret%26").await.unwrap_err();
+    assert!(e.starts_with("Couldn't get the torrent") && !e.contains("s3"), "{e}");
 
     // Kept across a restart; the key too where it can be sealed.
     drop(m);

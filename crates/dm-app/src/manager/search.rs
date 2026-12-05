@@ -2,6 +2,8 @@
 //! an address that answers a search with an RSS feed (a site's own RSS search, or a
 //! Torznab address from Jackett or Prowlarr). A search asks all of them at once over the
 //! torrents' network (never a mobile one) and lists what they found, most seeders first.
+//! A source on this computer (Jackett, Prowlarr) is asked directly (see `dm_core::fetch`),
+//! still only while torrents have a network; it then reaches the sites itself.
 
 use super::*;
 use crate::rss;
@@ -112,6 +114,14 @@ pub struct Fetched {
 /// Put `text` into an address, encoded (spaces as %20, which paths and queries both take).
 fn encode(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>().replace('+', "%20")
+}
+
+/// `e` without `key`, as typed or as put in an address.
+fn hide(e: String, key: Option<&str>) -> String {
+    match key.filter(|k| !k.is_empty()) {
+        Some(k) => e.replace(&encode(k), "…").replace(k, "…"),
+        None => e,
+    }
 }
 
 impl Manager {
@@ -238,10 +248,7 @@ impl Manager {
                 }
                 Err(e) => {
                     // The address may be in the message: never with its key.
-                    let e = match key.as_deref().filter(|k| !k.is_empty()) {
-                        Some(k) => e.replace(&encode(k), "…").replace(k, "…"),
-                        None => e,
-                    };
+                    let e = hide(e, key.as_deref());
                     sources.push(Asked { name, found: 0, error: Some(e) });
                 }
             }
@@ -262,7 +269,11 @@ impl Manager {
         match tokio::time::timeout(SEARCH_TIME, dm_core::fetch_torrent(url, &link, MAX_TORRENT)).await {
             Ok(Ok(dm_core::TorrentFile::Bytes(b))) => Ok(Fetched { bytes: Some(b), magnet: None }),
             Ok(Ok(dm_core::TorrentFile::Magnet(m))) => Ok(Fetched { bytes: None, magnet: Some(m) }),
-            Ok(Err(e)) => Err(format!("Couldn't get the torrent: {e}")),
+            Ok(Err(e)) => {
+                // Jackett's links carry its key: the message has no source's key.
+                let keys: Vec<String> = self.lock().sources.iter().filter_map(|s| s.key.clone()).collect();
+                Err(keys.iter().fold(format!("Couldn't get the torrent: {e}"), |e, k| hide(e, Some(k))))
+            }
             Err(_) => Err(format!("Couldn't get the torrent: no answer within {} s", SEARCH_TIME.as_secs())),
         }
     }

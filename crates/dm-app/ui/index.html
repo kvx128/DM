@@ -624,7 +624,7 @@
           <button type="button" class="btn small" id="sr-add-source">Add source…</button>
         </div>
         <div class="logins" id="sr-sources"></div>
-        <p class="muted small">dm comes with no sources. Add a site's RSS search address with <code>{query}</code> where the words go, or a Torznab address from Jackett or Prowlarr, with <code>{key}</code> where its API key goes. Searches go over the torrents' network (never a phone or mobile connection), through the proxy if one is set.</p>
+        <p class="muted small">dm comes with no sources. Add a site's RSS search address with <code>{query}</code> where the words go, or a Torznab address from Jackett or Prowlarr, with <code>{key}</code> where its API key goes. Searches go over the torrents' network (never a phone or mobile connection), through the proxy if one is set, and wait while there is no such network. A Jackett or Prowlarr on this computer is asked directly, and reaches the sites over the system's own route, not dm's.</p>
         <p class="error" id="sr-error" hidden></p>
       </div>
       <footer class="dlg-foot">
