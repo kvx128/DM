@@ -856,6 +856,10 @@ function openMenu(x, y) {
     ["Change address…", "", one && one.kind === "http" && one.state !== "done" && one.state !== "running", () => openUrl(one)],
     ["Log in to this site…", "", one && one.kind === "http" && one.state !== "done", () => openLogin(one)],
     ["Sharing…", "", js.some((j) => j.kind === "torrent"), () => openSeed(js.filter((j) => j.kind === "torrent"))],
+    ["Check files again", "", js.some((j) => j.kind === "torrent"), () => act("recheck", js.filter((j) => j.kind === "torrent").map((j) => j.id))],
+    ["Ask for peers now", "", js.some((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)),
+      () => act("reannounce", js.filter((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)).map((j) => j.id))
+        .then(() => toast("Asking the trackers and the DHT for peers"))],
     ["Speed limit…", "", js.some((j) => j.kind === "http" && j.state !== "done"), () => openLimit(js.filter((j) => j.kind === "http" && j.state !== "done"))],
     ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
     ["Copy link", "", one && !!one.url, () => copy(one.url)],
@@ -2069,6 +2073,8 @@ function previewBackend() {
         if (a.limit !== null && a.limit < 16384) throw "A speed limit must be at least 16 KiB/s";
         const j = s.jobs.find((x) => x.id === a.id); if (j) j.limit = a.limit; return;
       }
+      case "recheck": { const j = job(a.id); if (j) { j.checking = true; setTimeout(() => { j.checking = false; }, 1500); } return; }
+      case "reannounce": return;
       case "set_seed_default":
         if (!(a.rule.ratio >= 0)) throw "The sharing ratio must be 0 or more";
         s.seed_default = a.rule; return;

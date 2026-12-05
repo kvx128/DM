@@ -664,6 +664,8 @@ struct Tor {
     /// The network of the current run.
     net: Option<String>,
     checking: bool,
+    /// Check every file when it next starts (forget what fast resume noted).
+    recheck: bool,
 }
 
 impl Tor {
@@ -692,6 +694,7 @@ impl Tor {
             file_done: Vec::new(),
             net: None,
             checking: false,
+            recheck: false,
         }
     }
 
@@ -1630,6 +1633,58 @@ impl Manager {
         self.save(&mut g);
         drop(g);
         self.check_schedule();
+        Ok(())
+    }
+
+    /// Check all of a torrent's files again, as if it were new (the files stay). A
+    /// running or sharing one restarts to do it; a finished one starts for it (and stops
+    /// again after, unless it should share); a paused one is checked when resumed.
+    pub fn recheck(&self, id: u64) -> Result<(), String> {
+        let mut g = self.lock();
+        let keep = self.keep();
+        let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
+        let t = j.t.as_mut().ok_or("Only torrents can be checked")?;
+        if j.task.is_some() || j.stopping {
+            t.recheck = true;
+            j.state = State::Queued;
+            if j.task.is_some() {
+                self.stop(j, AfterStop::Restart);
+            }
+        } else {
+            if let Some(f) = keep.and_then(|k| torrents::pieces_file(&k, &t.info_hash)) {
+                let _ = std::fs::remove_file(f);
+            }
+            if j.state == State::Done {
+                j.state = State::Queued;
+            }
+        }
+        self.pump(&mut g);
+        self.save(&mut g);
+        Ok(())
+    }
+
+    /// Ask a running torrent's trackers and the DHT for peers now, telling them dm is
+    /// here (for a minute, beside the usual announces).
+    pub fn reannounce(&self, id: u64) -> Result<(), String> {
+        let hash = {
+            let g = self.lock();
+            let j = g.jobs.iter().find(|j| j.id == id).ok_or("No such download")?;
+            let t = j.t.as_ref().ok_or("Only torrents announce")?;
+            if j.task.is_none() {
+                return Err("Only a running torrent can ask for peers".into());
+            }
+            t.info_hash.clone()
+        };
+        let me = self.me.clone();
+        self.rt.spawn(async move {
+            let Some(m) = me.upgrade() else { return };
+            let sw = m.swarm.lock().await;
+            let Some((_, s)) = &*sw else { return };
+            let Ok(h) = librqbit_core::hash_id::Id20::from_str(&hash) else { return };
+            if let Some(handle) = s.get(h.into()) {
+                let _ = s.dm_reannounce(&handle, Duration::from_secs(60));
+            }
+        });
         Ok(())
     }
 
@@ -2661,6 +2716,13 @@ impl Manager {
             initial_peers: (!peers.is_empty()).then_some(peers),
             ..Default::default()
         };
+        // Asked to check every file: what fast resume noted goes first. (A stopped
+        // torrent is out of the session, so nothing holds the note.)
+        if std::mem::take(&mut t.recheck)
+            && let Some(f) = self.keep().and_then(|k| torrents::pieces_file(&k, &t.info_hash))
+        {
+            let _ = std::fs::remove_file(f);
+        }
         let (id, run, me) = (j.id, j.run, self.me.clone());
         j.task = Some(self.rt.spawn(async move {
             let r = Self::run_torrent(me.clone(), id, run, net, add, opts).await;
@@ -2842,8 +2904,22 @@ impl Manager {
         t.peers = s.peers;
         t.file_done = s.file_done;
         t.checking = s.checking;
+        // A finished torrent whose files turn out incomplete (checked again, or changed
+        // on disk) downloads again.
+        if j.state == State::Done && !s.finished && !s.checking {
+            j.state = State::Running;
+            t.count_seeding(false);
+            t.seeding = false;
+        }
         let j_done = s.finished && !s.checking && j.state == State::Running;
-        if j_done {
+        // Finished before, and nothing fetched since (started to share again, or checked
+        // again): finished as it was, without telling the user twice.
+        let again = j_done && j.finished.is_some() && j.seen.values().all(|b| *b == 0);
+        if again {
+            // As below: time spent sharing (or checking) isn't download time.
+            j.run_started = None;
+            j.state = State::Done;
+        } else if j_done {
             // Finished: the download's time stops here (sharing isn't counted).
             if let Some(st) = j.run_started.take() {
                 j.active_secs += st.elapsed().as_secs_f64();
@@ -2883,7 +2959,7 @@ impl Manager {
             // Out of data: torrents move to another network, or wait.
             self.pump(&mut g);
         }
-        if j_done {
+        if j_done && !again {
             self.check_done(&mut g);
         }
         next

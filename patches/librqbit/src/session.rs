@@ -1642,6 +1642,23 @@ impl Session {
         Ok(())
     }
 
+    /// dm patch: force a re-announce. Asks the trackers and the DHT for peers again now
+    /// (telling them where this session listens), without dropping the peers it has;
+    /// the extra announces end after `lasting`, while the torrent's own go on as before.
+    pub fn dm_reannounce(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        lasting: Duration,
+    ) -> anyhow::Result<()> {
+        use futures::StreamExt;
+        let live = handle.live().context("the torrent isn't running")?;
+        if let Some(rx) = self.make_peer_rx_managed_torrent(handle, true) {
+            let rx = rx.take_until(tokio::time::sleep(lasting)).boxed();
+            crate::torrent_state::spawn_peer_adder(&live, rx);
+        }
+        Ok(())
+    }
+
     pub async fn unpause(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
         let peer_rx = self.make_peer_rx_managed_torrent(handle, true);
         handle.start(peer_rx, false)?;

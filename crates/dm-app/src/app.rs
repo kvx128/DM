@@ -403,6 +403,16 @@ fn set_seeding(q: State<'_, Queue>, id: u64, rule: crate::torrents::SeedRule) ->
 }
 
 #[tauri::command]
+fn recheck(q: State<'_, Queue>, id: u64) -> Result<(), String> {
+    q.recheck(id)
+}
+
+#[tauri::command]
+fn reannounce(q: State<'_, Queue>, id: u64) -> Result<(), String> {
+    q.reannounce(id)
+}
+
+#[tauri::command]
 fn set_seed_default(q: State<'_, Queue>, rule: crate::torrents::SeedRule) -> Result<(), String> {
     q.set_seed_default(rule)
 }
@@ -953,6 +963,8 @@ pub fn run() {
             set_listen,
             set_seeding,
             set_seed_default,
+            recheck,
+            reannounce,
             set_login,
             remove_login,
             autostart,

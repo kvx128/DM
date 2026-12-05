@@ -731,6 +731,103 @@ async fn a_torrent_started_again_trusts_the_pieces_it_noted() {
     wait_for("noted pieces removed", || !noted.exists()).await;
 }
 
+/// Force re-check: a damaged piece is found (the quick check of fast resume might
+/// miss it), fetched again, and the torrent is finished once more. With nothing wrong,
+/// it is finished as it was, without a second notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recheck_finds_a_damaged_piece_and_fetches_it_again() {
+    let d = dir("t-recheck");
+    let (bytes, seed, seed_addr, _, b) = seeder(&d).await;
+    let m = manager(&d);
+    let seen: Arc<std::sync::Mutex<Vec<Notice>>> = Default::default();
+    let s2 = seen.clone();
+    m.on_notice(Arc::new(move |n| s2.lock().unwrap().push(n)));
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    let id = add_t(&m, &bytes, &d.join("dl"), None, 0.0);
+    wait_for("torrent downloaded", || job(&m, id).state == State::Done && !running(&m, id)).await;
+    let first = job(&m, id).finished.clone();
+
+    // Nothing wrong: checked, and finished as before.
+    m.recheck(id).unwrap();
+    wait_for("checked", || running(&m, id)).await;
+    wait_for("finished again", || job(&m, id).state == State::Done && !running(&m, id)).await;
+    assert_eq!(job(&m, id).finished, first, "its download figures stay");
+    assert_eq!(seen.lock().unwrap().len(), 1, "one notice: {:?}", seen.lock().unwrap());
+
+    // Damage the middle of b.bin (a piece fast resume would most likely not sample).
+    let f = d.join("dl").join("movie").join("b.bin");
+    let mut damaged = b.clone();
+    damaged[600 * 1024..601 * 1024].fill(0);
+    std::fs::write(&f, &damaged).unwrap();
+    m.recheck(id).unwrap();
+    wait_for("downloading the damaged piece again, then finished", || {
+        job(&m, id).state == State::Done && !running(&m, id) && std::fs::read(&f).is_ok_and(|x| x == b)
+    })
+    .await;
+    assert_eq!(seen.lock().unwrap().len(), 2, "finished again after fetching: {:?}", seen.lock().unwrap());
+    assert!(m.recheck(999).is_err());
+    seed.stop().await;
+}
+
+/// A tracker that counts announces and knows no peers.
+async fn counting_tracker() -> (String, Arc<AtomicU64>) {
+    let n = Arc::new(AtomicU64::new(0));
+    let n2 = n.clone();
+    let app = Router::new().route(
+        "/announce",
+        get(move || {
+            let n = n2.clone();
+            async move {
+                n.fetch_add(1, SeqCst);
+                Bytes::from_static(b"d8:intervali1800e5:peers0:e")
+            }
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/announce", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (url, n)
+}
+
+/// Force re-announce: the trackers are asked again now, not at their next interval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reannounce_asks_the_trackers_again() {
+    let d = dir("t-announce");
+    let (bytes, seed, seed_addr, ..) = seeder(&d).await;
+    let (tracker, announces) = counting_tracker().await;
+    let hash = torrents::parse_meta(&bytes).unwrap().info_hash;
+    let m = manager(&d);
+    m.set_torrent_options(TorrentOptions { trackers: true, ..local_torrents(vec![seed_addr]) });
+    let id = m
+        .add_torrent(NewTorrent {
+            source: Source { magnet: Some(format!("magnet:?xt=urn:btih:{hash}&tr={tracker}")), ..Default::default() },
+            folder: Some(d.join("dl").display().to_string()),
+            only_files: None,
+            seed_ratio: 1.0,
+            seed_time: None,
+            paused: false,
+        })
+        .unwrap();
+    wait_for("downloaded and sharing", || job(&m, id).torrent.unwrap().seeding).await;
+    wait_for("announced", || announces.load(SeqCst) > 0).await;
+    // Until no more come (the tracker asks for one every 30 minutes).
+    let mut n = announces.load(SeqCst);
+    loop {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let now = announces.load(SeqCst);
+        if now == n {
+            break;
+        }
+        n = now;
+    }
+    m.reannounce(id).unwrap();
+    wait_for("announced again", || announces.load(SeqCst) > n).await;
+    m.pause(id);
+    wait_for("stopped", || !running(&m, id)).await;
+    assert!(m.reannounce(id).is_err(), "only a running torrent announces");
+    seed.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn torrents_listen_on_the_port_chosen_and_it_is_kept() {
     let d = dir("t-port");
