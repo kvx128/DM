@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod caps;
 pub mod clipboard;
 pub mod manager;
+pub mod maketorrent;
 pub mod natpmp;
 pub mod rss;
 pub mod schedule;

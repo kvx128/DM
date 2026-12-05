@@ -1108,6 +1108,81 @@ $("source-form").addEventListener("submit", async (e) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Making a torrent of the user's own files
+// ---------------------------------------------------------------------------
+
+let saveTouched = false, makeTimer = null;
+
+function openCreate() {
+  for (const id of ["cr-error"]) $(id).hidden = true;
+  $("cr-result").hidden = true;
+  $("cr-progress").hidden = true;
+  $("cr-ratio").value = String(view.seed_default?.ratio || 1);
+  $("cr-share").checked = true;
+  $("cr-make").disabled = false;
+  $("dlg-create").showModal();
+  $("cr-path").focus();
+}
+$("t-create").addEventListener("click", openCreate);
+
+const lines = (id) => $(id).value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+// The .torrent goes beside what it shares unless the user says otherwise.
+$("cr-path").addEventListener("input", () => {
+  const p = $("cr-path").value.trim().replace(/[\\/]+$/, "");
+  if (!saveTouched) $("cr-save").value = p ? `${p}.torrent` : "";
+});
+$("cr-save").addEventListener("input", () => { saveTouched = !!$("cr-save").value; });
+$("cr-copy").addEventListener("click", () => copy($("cr-magnet").value));
+$("cr-cancel").addEventListener("click", () => call("cancel_create"));
+
+async function showMaking() {
+  const p = await call("creating");
+  if (!p) return;
+  $("cr-bar").style.width = `${p.total ? Math.min(100, (100 * p.hashed) / p.total) : 0}%`;
+  setText($("cr-done"), `${fmtBytes(p.hashed)} of ${fmtBytes(p.total)} read`);
+}
+
+$("create-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("cr-error").hidden = true;
+  $("cr-result").hidden = true;
+  $("cr-make").disabled = true;
+  $("cr-progress").hidden = false;
+  $("cr-bar").style.width = "0%";
+  setText($("cr-done"), "");
+  makeTimer = setInterval(showMaking, 300);
+  try {
+    const share = $("cr-share").checked;
+    const c = await call("create_torrent", { create: {
+      path: $("cr-path").value.trim(),
+      trackers: lines("cr-trackers"),
+      web_seeds: lines("cr-seeds"),
+      comment: $("cr-comment").value.trim() || null,
+      source: $("cr-source").value.trim() || null,
+      private: $("cr-private").checked,
+      piece_length: $("cr-piece").value ? Number($("cr-piece").value) : null,
+      save_to: $("cr-save").value.trim(),
+      seed: share,
+      seed_ratio: Number($("cr-ratio").value),
+      seed_time: null,
+    } });
+    setText($("cr-summary"), `Saved ${c.path}: ${fmtBytes(c.total)} in ${c.pieces} pieces of ${fmtBytes(c.piece_length)}.` +
+      (c.id ? " It's in the list, sharing." : ""));
+    $("cr-magnet").value = c.magnet;
+    $("cr-result").hidden = false;
+    saveTouched = false;
+    refresh();
+  } catch (err) {
+    showErr("cr-error", String(err));
+  } finally {
+    clearInterval(makeTimer);
+    $("cr-progress").hidden = true;
+    $("cr-make").disabled = false;
+  }
+});
+
 // A field in KiB/s: the same value for all, or empty.
 function kibField(id, vals) {
   const u = [...new Set(vals.map((v) => v ?? null))];
@@ -2532,6 +2607,23 @@ function previewBackend() {
         const i = s.feeds.find((f) => f.url === a.url)?.items.find((x) => x.id === a.id);
         if (i) { i.state = "added"; i.error = null; }
         return;
+      }
+      case "creating": return s.making || null;
+      case "cancel_create": s.makingCancel = true; return;
+      case "create_torrent": {
+        const o = a.create;
+        if (!/^([a-z]:[\\/]|[\\/])/i.test(o.path)) throw "Choose the file or folder to share";
+        if (!/^([a-z]:[\\/]|[\\/])/i.test(o.save_to)) throw "Choose where to save the .torrent file";
+        s.makingCancel = false;
+        for (let i = 0; i <= 10; i++) {
+          if (s.makingCancel) { s.making = null; throw "Cancelled"; }
+          s.making = { hashed: i * 140 * MiB, total: 1400 * MiB };
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        s.making = null;
+        const name = o.path.split(/[\\/]/).pop();
+        return { path: o.save_to, name, info_hash: "c".repeat(40), magnet: `magnet:?xt=urn:btih:${"c".repeat(40)}&dn=${encodeURIComponent(name)}`,
+          total: 1400 * MiB, piece_length: 1 << 20, pieces: 1400, id: o.seed ? 99 : null };
       }
       case "search_sources": return (s.sources ||= [
         { name: "Sample indexer", url: "https://indexer.example/api?apikey={key}&t=search&q={query}", enabled: true, needs_key: true, has_key: true },

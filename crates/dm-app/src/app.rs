@@ -639,6 +639,26 @@ async fn add_feed_item(q: State<'_, Queue>, url: String, id: String) -> Result<(
     q.add_feed_item(&url, &id).await
 }
 
+/// Make a torrent of the user's files, save it, and share it if asked.
+#[tauri::command]
+async fn create_torrent(q: State<'_, Queue>, create: crate::manager::NewCreate) -> Result<crate::manager::CreatedView, String> {
+    if cfg!(target_os = "android") && create.seed {
+        return Err("Torrents aren't available on Android yet: dm can't keep them off mobile data there".into());
+    }
+    let q = q.inner().clone();
+    q.create_torrent(create).await
+}
+
+#[tauri::command]
+fn creating(q: State<'_, Queue>) -> Option<crate::manager::MakingView> {
+    q.creating()
+}
+
+#[tauri::command]
+fn cancel_create(q: State<'_, Queue>) {
+    q.cancel_create()
+}
+
 #[tauri::command]
 fn search_sources(q: State<'_, Queue>) -> Vec<crate::manager::SearchSourceView> {
     q.search_sources()
@@ -1092,6 +1112,9 @@ pub fn run() {
             set_feed_interval,
             preview_rule,
             add_feed_item,
+            create_torrent,
+            creating,
+            cancel_create,
             search_sources,
             set_search_source,
             remove_search_source,

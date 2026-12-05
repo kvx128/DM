@@ -33,6 +33,9 @@
         <button class="tool" id="t-torrent" title="Open a .torrent file or a magnet link (Ctrl+O, or drop a .torrent file on the window)">
           <svg viewBox="0 0 24 24"><path d="M12 3v11M7 9l5 5 5-5M5 15v4h14v-4"/></svg><span>Torrent</span>
         </button>
+        <button class="tool" id="t-create" title="Make a torrent of your own files and share it">
+          <svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M12 10v7M8.5 13.5h7"/></svg><span>Create</span>
+        </button>
         <button class="tool" id="t-search" title="Search for torrents on the sites you add">
           <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg><span>Search</span>
         </button>
@@ -601,6 +604,62 @@
 
   <div class="toast" id="toast" role="status" hidden></div>
   <div class="dropping" id="dropping" hidden><div>Drop the .torrent file to add it</div></div>
+
+  <dialog id="dlg-create" class="dialog wide">
+    <form method="dialog" id="create-form">
+      <header class="dlg-head">
+        <h2>Make a torrent</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <label class="field"><span>File or folder to share (its full path)</span>
+          <input id="cr-path" type="text" spellcheck="false" autocomplete="off" required placeholder="C:\Users\you\Videos\Holiday">
+        </label>
+        <div class="grid2">
+          <label class="field"><span>Trackers, one per line (none: peers come from the DHT)</span>
+            <textarea id="cr-trackers" rows="3" spellcheck="false" placeholder="udp://tracker.example.org:1337/announce"></textarea>
+          </label>
+          <label class="field"><span>Web seeds, one per line (servers with the same files)</span>
+            <textarea id="cr-seeds" rows="3" spellcheck="false" placeholder="https://files.example.org/holiday/"></textarea>
+          </label>
+          <label class="field"><span>Comment</span><input id="cr-comment" type="text" autocomplete="off"></label>
+          <label class="field"><span>Source (some private trackers ask for one)</span><input id="cr-source" type="text" spellcheck="false" autocomplete="off"></label>
+          <label class="field"><span>Piece size</span>
+            <select id="cr-piece">
+              <option value="">Automatic</option>
+              <option value="16384">16 KiB</option><option value="32768">32 KiB</option><option value="65536">64 KiB</option>
+              <option value="131072">128 KiB</option><option value="262144">256 KiB</option><option value="524288">512 KiB</option>
+              <option value="1048576">1 MiB</option><option value="2097152">2 MiB</option><option value="4194304">4 MiB</option>
+              <option value="8388608">8 MiB</option><option value="16777216">16 MiB</option>
+            </select>
+          </label>
+          <div class="field"><span>&nbsp;</span>
+            <label class="check"><input type="checkbox" id="cr-private"> Private (peers only from its trackers)</label>
+          </div>
+        </div>
+        <label class="field"><span>Save the .torrent file as</span>
+          <input id="cr-save" type="text" spellcheck="false" autocomplete="off" required>
+        </label>
+        <label class="check"><input type="checkbox" id="cr-share" checked> Share it now, on non-mobile networks, until ratio <input id="cr-ratio" type="number" min="0" step="0.1" value="1.0" class="tiny"></label>
+        <div class="row tight" id="cr-progress" hidden>
+          <span class="minibar wide"><i id="cr-bar"></i></span>
+          <span class="muted small" id="cr-done"></span>
+          <span class="grow"></span>
+          <button type="button" class="btn small" id="cr-cancel">Cancel</button>
+        </div>
+        <div class="seed-box" id="cr-result" hidden>
+          <p id="cr-summary"></p>
+          <div class="row tight"><input id="cr-magnet" type="text" readonly class="grow"><button type="button" class="btn small" id="cr-copy">Copy magnet link</button></div>
+        </div>
+        <p class="error" id="cr-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Close</button>
+        <button type="submit" class="btn primary" id="cr-make">Make torrent</button>
+      </footer>
+    </form>
+  </dialog>
 
   <dialog id="dlg-search" class="dialog wide">
     <form method="dialog" id="search-form">

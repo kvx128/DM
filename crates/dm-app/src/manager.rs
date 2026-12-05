@@ -1175,6 +1175,8 @@ pub struct Manager {
     web_limiter: Arc<RateLimit>,
     /// Held while feeds are checked or an entry is added: one feed at a time.
     feed_lock: tokio::sync::Mutex<()>,
+    /// The torrent being made, if one is.
+    making: Mutex<Option<create::Making>>,
 }
 
 impl Manager {
@@ -1335,6 +1337,7 @@ impl Manager {
             on_notice: Mutex::new(None),
             web_limiter: Arc::new(RateLimit::new(web_limit.unwrap_or(0).into())),
             feed_lock: tokio::sync::Mutex::new(()),
+            making: Mutex::new(None),
         });
         // Caps that start again each day or month, and the schedule opening or closing,
         // are noticed within a few seconds, window open or not.
@@ -3600,8 +3603,10 @@ fn per_network(links: &[LinkProgress]) -> Vec<NetLive> {
     out
 }
 
+mod create;
 mod feeds;
 mod search;
+pub use create::{CreatedView, MakingView, NewCreate};
 pub use feeds::{FeedView, FeedsView, ItemView, Matched};
 pub use search::{Asked, Fetched, SearchHit, SearchResults, SearchSourceView};
 

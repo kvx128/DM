@@ -2614,3 +2614,66 @@ async fn search_asks_every_source_once() {
     assert!(m.fetch_result(&format!("{base}/dl/a.torrent")).await.is_err());
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// A torrent made of the user's files is saved, shared at once from where the files
+/// are (nothing copied or changed), and a peer gets the files from dm.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_made_here_is_shared_from_its_files() {
+    use crate::maketorrent::CreateOptions;
+    dm_core::install_tls();
+    let d = dir("t-create");
+    let src = d.join("mine").join("Holiday");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    let a: Vec<u8> = (0..2 * 1024 * 1024).map(|i| (i * 11 % 241) as u8).collect();
+    let b: Vec<u8> = (0..300 * 1024).map(|i| (i * 5 % 239) as u8).collect();
+    std::fs::write(src.join("a.bin"), &a).unwrap();
+    std::fs::write(src.join("sub").join("b.bin"), &b).unwrap();
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![]));
+    let save = d.join("out").join("Holiday.torrent");
+    let new = |save: &Path| NewCreate {
+        options: CreateOptions { path: src.display().to_string(), ..Default::default() },
+        save_to: save.display().to_string(),
+        seed: true,
+        seed_ratio: 1.0,
+        seed_time: None,
+    };
+    assert!(m.create_torrent(new(Path::new("relative.torrent"))).await.is_err());
+    let c = m.create_torrent(new(&save)).await.unwrap();
+    let bytes = std::fs::read(&save).unwrap();
+    assert_eq!(torrents::parse_meta(&bytes).unwrap().info_hash, c.info_hash);
+    assert_eq!(c.total, (a.len() + b.len()) as u64);
+    assert!(m.create_torrent(new(&save)).await.unwrap_err().contains("already exists"));
+    assert!(m.creating().is_none());
+
+    let id = c.id.expect("shared");
+    wait_for("sharing", || job(&m, id).torrent.unwrap().seeding).await;
+    assert_eq!(job(&m, id).done, c.total, "its files were all there");
+    let names: Vec<_> = std::fs::read_dir(d.join("mine")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(names, ["Holiday"], "nothing new beside it");
+    assert_eq!(std::fs::read(src.join("a.bin")).unwrap(), a);
+
+    // A peer downloads it from dm.
+    let port = m.view().listening.expect("listening");
+    let s = Session::new_with_opts(d.join("peer"), local_session_opts()).await.unwrap();
+    let got = d.join("got");
+    let h = s
+        .add_torrent(
+            AddTorrent::from_bytes(bytes),
+            Some(AddTorrentOptions {
+                output_folder: Some(got.display().to_string()),
+                overwrite: true,
+                initial_peers: Some(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))]),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    wait_for("the peer got it", || h.stats().finished).await;
+    assert_eq!(std::fs::read(got.join("a.bin")).unwrap(), a);
+    assert_eq!(std::fs::read(got.join("sub").join("b.bin")).unwrap(), b);
+    wait_for("dm counted the upload", || job(&m, id).torrent.unwrap().uploaded > 0).await;
+    s.stop().await;
+}
