@@ -2028,8 +2028,10 @@ async fn downloads_move_in_the_queue_and_the_first_starts_first() {
 async fn a_changed_address_keeps_what_was_downloaded_and_duplicates_are_found() {
     let d = dir("new-address");
     const SIZE: usize = 2 * 1024 * 1024;
-    // Slow enough that it can't finish between reaching half and the pause.
-    let (url, srv) = server(SIZE, 10).await;
+    // Slow enough that it can't finish between reaching half and the pause: 100 ms a
+    // 16 KiB block, so a second or more for the second half even over several
+    // connections (10 ms wasn't, on Linux and macOS).
+    let (url, srv) = server(SIZE, 100).await;
     let m = manager(&d);
     let id = add(&m, &url);
     assert_eq!(m.duplicate(&url).map(|j| j.id), Some(id));
