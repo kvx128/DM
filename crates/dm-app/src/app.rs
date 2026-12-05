@@ -594,6 +594,52 @@ fn set_watch_folder(q: State<'_, Queue>, folder: Option<String>) -> Result<(), S
 }
 
 #[tauri::command]
+fn feeds(q: State<'_, Queue>) -> crate::manager::FeedsView {
+    q.feeds()
+}
+
+#[tauri::command]
+fn add_feed(q: State<'_, Queue>, url: String) -> Result<(), String> {
+    if cfg!(target_os = "android") {
+        return Err("Torrents aren't available on Android yet: dm can't keep them off mobile data there".into());
+    }
+    q.add_feed(&url)
+}
+
+#[tauri::command]
+fn remove_feed(q: State<'_, Queue>, url: String) {
+    q.remove_feed(&url)
+}
+
+#[tauri::command]
+fn refresh_feeds(q: State<'_, Queue>) {
+    q.refresh_feeds()
+}
+
+#[tauri::command]
+fn set_feed_rules(q: State<'_, Queue>, rules: Vec<crate::rss::Rule>) -> Result<(), String> {
+    q.set_feed_rules(rules)
+}
+
+#[tauri::command]
+fn set_feed_interval(q: State<'_, Queue>, minutes: u32) -> Result<(), String> {
+    q.set_feed_interval(minutes)
+}
+
+/// The fetched entries a rule would add, for the rule dialog.
+#[tauri::command]
+fn preview_rule(q: State<'_, Queue>, rule: crate::rss::Rule) -> Vec<crate::manager::Matched> {
+    q.preview_rule(&rule)
+}
+
+/// Add one entry of a feed now, whatever the rules say.
+#[tauri::command]
+async fn add_feed_item(q: State<'_, Queue>, url: String, id: String) -> Result<(), String> {
+    let q = q.inner().clone();
+    q.add_feed_item(&url, &id).await
+}
+
+#[tauri::command]
 fn set_torrent_limit(q: State<'_, Queue>, id: u64, limits: crate::torrents::SpeedLimits) -> Result<(), String> {
     q.set_torrent_limit(id, limits)
 }
@@ -1001,6 +1047,14 @@ pub fn run() {
             move_torrent,
             set_torrent_limit,
             set_watch_folder,
+            feeds,
+            add_feed,
+            remove_feed,
+            refresh_feeds,
+            set_feed_rules,
+            set_feed_interval,
+            preview_rule,
+            add_feed_item,
             set_login,
             remove_login,
             autostart,

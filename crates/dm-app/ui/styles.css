@@ -375,6 +375,21 @@ input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var
 .file-list label .sz { margin-left: auto; color: var(--muted); }
 .seed-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; }
 .seed-box p { margin: 0; }
+.feed-add input { flex: 1; width: auto; }
+.feed-list { display: flex; flex-direction: column; margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.feed-list:empty { display: none; }
+.feed-row { display: flex; align-items: center; gap: 10px; padding: 5px 10px; border-bottom: 1px solid var(--line); cursor: pointer; font-size: 12.5px; }
+.feed-row:last-child { border-bottom: 0; }
+.feed-row.sel { background: var(--accent-soft); }
+.feed-row .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.feed-row .status { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed-row .status.bad { color: var(--bad); }
+.feed-items { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; }
+.feed-items.short { max-height: 160px; }
+.files-head .limit input { width: 5em; margin: 0 4px; }
+.feed-item { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.feed-item .t { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed-items .empty { padding: 8px 10px; }
 
 .toast {
   position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 60;

@@ -832,6 +832,181 @@ $("move-form").addEventListener("submit", async (e) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// RSS feeds and their download rules
+// ---------------------------------------------------------------------------
+
+let feedsView = null, feedSel = null, feedTimer = null, ruleIndex = null;
+
+async function loadFeeds() {
+  feedsView = await call("feeds");
+  renderFeeds();
+}
+
+function openFeeds() {
+  $("fd-error").hidden = true;
+  $("dlg-feeds").showModal();
+  loadFeeds().then(() => { $("fd-every").value = feedsView.every; });
+  clearInterval(feedTimer);
+  feedTimer = setInterval(() => { if ($("dlg-feeds").open) loadFeeds(); else clearInterval(feedTimer); }, 2000);
+}
+$("t-feeds").addEventListener("click", openFeeds);
+
+const ITEM_STATE = { new: ["", "new"], added: ["ok", "added"], retrying: ["parked", "trying again"], failed: ["bad", "failed"] };
+
+function linkBtn(text, onClick) {
+  const b = el("button", "link small", text);
+  b.type = "button";
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function renderFeeds() {
+  const v = feedsView;
+  if (!v) return;
+  if (!v.feeds.some((f) => f.url === feedSel)) feedSel = v.feeds[0]?.url ?? null;
+  $("fd-list").replaceChildren(...v.feeds.map((f) => {
+    const row = el("div", "feed-row" + (f.url === feedSel ? " sel" : ""));
+    row.title = f.url;
+    const checking = v.checking === f.url;
+    const status = checking ? "checking…" : f.error ? f.error
+      : f.checked ? `checked ${fmtWhen(f.checked)} · ${f.items.length} ${f.items.length === 1 ? "entry" : "entries"}` : "not checked yet";
+    const rm = linkBtn("Remove", async (e) => { e.stopPropagation(); await call("remove_feed", { url: f.url }); loadFeeds(); });
+    row.append(el("span", "name", f.title || hostOf(f.url)), el("span", "status grow" + (f.error && !checking ? " bad" : ""), status), rm);
+    row.addEventListener("click", () => { feedSel = f.url; renderFeeds(); });
+    return row;
+  }));
+  const f = v.feeds.find((x) => x.url === feedSel);
+  setText($("fd-items-title"), f ? `Entries: ${f.title || hostOf(f.url)}` : "Entries");
+  const items = f ? f.items : [];
+  $("fd-items").replaceChildren(...items.map((i) => {
+    const row = el("div", "feed-item");
+    const [cls, label] = ITEM_STATE[i.state] || ["", i.state];
+    const pill = el("span", "pill " + cls, label);
+    if (i.error) pill.title = i.error;
+    const t = el("span", "t", i.title || i.id);
+    t.title = [i.title, i.date, i.error].filter(Boolean).join("\n");
+    row.append(t, pill);
+    if (i.state !== "added" && i.torrent) {
+      const dl = linkBtn("Download", async () => {
+        dl.disabled = true;
+        try { await call("add_feed_item", { url: f.url, id: i.id }); $("fd-error").hidden = true; refresh(); }
+        catch (err) { showErr("fd-error", String(err)); }
+        loadFeeds();
+      });
+      row.append(dl);
+    }
+    return row;
+  }));
+  if (!items.length) $("fd-items").append(el("div", "muted small empty", !f ? "Add a feed above." : f.checked ? "The feed lists nothing." : "Not checked yet."));
+  $("fd-rules").replaceChildren(...v.rules.map((r, n) => {
+    const row = el("div", "login-row");
+    const on = el("input");
+    on.type = "checkbox";
+    on.checked = r.enabled;
+    on.title = "On";
+    on.addEventListener("change", () => saveRules(v.rules.map((x, k) => (k === n ? { ...x, enabled: on.checked } : x))));
+    const what = [`with “${r.must}”`, r.not && `without “${r.not}”`, r.feeds.length && `from ${r.feeds.length} feed${r.feeds.length === 1 ? "" : "s"}`,
+      r.folder && `into ${r.folder}`].filter(Boolean).join(" · ");
+    row.append(on, el("span", "grow", `${r.name}: ${what}`), linkBtn("Change…", () => openRule(n)),
+      linkBtn("Remove", () => saveRules(v.rules.filter((_, k) => k !== n))));
+    return row;
+  }));
+  if (!v.rules.length) $("fd-rules").append(el("span", "muted small", "No rules yet: nothing is added by itself."));
+}
+
+async function saveRules(rules) {
+  try { await call("set_feed_rules", { rules }); $("fd-error").hidden = true; }
+  catch (err) { showErr("fd-error", String(err)); }
+  loadFeeds();
+}
+
+$("feeds-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const url = $("fd-url").value.trim();
+  if (!url) return;
+  try { await call("add_feed", { url }); $("fd-url").value = ""; feedSel = url; $("fd-error").hidden = true; }
+  catch (err) { showErr("fd-error", String(err)); }
+  loadFeeds();
+});
+$("fd-refresh").addEventListener("click", async () => { await call("refresh_feeds"); loadFeeds(); });
+$("fd-every").addEventListener("change", async () => {
+  try { await call("set_feed_interval", { minutes: Number($("fd-every").value) }); $("fd-error").hidden = true; }
+  catch (err) { showErr("fd-error", String(err)); $("fd-every").value = feedsView.every; }
+});
+$("fd-add-rule").addEventListener("click", () => openRule(null));
+
+function ruleFromForm() {
+  const boxes = [...$("rl-feeds").querySelectorAll("input")];
+  const all = boxes.find((c) => c.value === "")?.checked;
+  return {
+    name: $("rl-name").value.trim(),
+    enabled: $("rl-enabled").checked,
+    must: $("rl-must").value.trim(),
+    not: $("rl-not").value.trim(),
+    feeds: all ? [] : boxes.filter((c) => c.checked && c.value).map((c) => c.value),
+    folder: $("rl-folder").value.trim() || null,
+  };
+}
+
+function openRule(n) {
+  ruleIndex = n;
+  const r = n === null ? { name: "", enabled: true, must: "", not: "", feeds: [], folder: null } : feedsView.rules[n];
+  $("rule-title").textContent = n === null ? "New download rule" : `Rule: ${r.name}`;
+  $("rl-name").value = r.name;
+  $("rl-must").value = r.must;
+  $("rl-not").value = r.not;
+  $("rl-folder").value = r.folder || "";
+  $("rl-enabled").checked = r.enabled;
+  const opt = (value, label, checked) => {
+    const l = el("label", "check");
+    const c = el("input");
+    c.type = "checkbox";
+    c.value = value;
+    c.checked = checked;
+    l.append(c, document.createTextNode(" " + label));
+    return l;
+  };
+  $("rl-feeds").replaceChildren(opt("", "All feeds", !r.feeds.length),
+    ...feedsView.feeds.map((f) => opt(f.url, f.title || hostOf(f.url), r.feeds.includes(f.url))));
+  $("rl-error").hidden = true;
+  $("dlg-rule").showModal();
+  previewRule();
+}
+
+// "All feeds" or some: ticking one side clears the other.
+$("rl-feeds").addEventListener("change", (e) => {
+  const boxes = [...$("rl-feeds").querySelectorAll("input")];
+  if (e.target.checked) for (const c of boxes) if (c !== e.target && (e.target.value === "" || c.value === "")) c.checked = false;
+  if (!boxes.some((c) => c.checked)) boxes[0].checked = true;
+  previewRule();
+});
+for (const id of ["rl-must", "rl-not"]) $(id).addEventListener("input", previewRule);
+
+let previewToken = 0;
+async function previewRule() {
+  const token = ++previewToken;
+  const r = ruleFromForm();
+  const list = r.must ? await call("preview_rule", { rule: r }) : [];
+  if (token !== previewToken) return;
+  setText($("rl-count"), !r.must ? "type a word the titles must have" : list.length === 1 ? "1 entry" : `${list.length} entries`);
+  $("rl-preview").replaceChildren(...list.map((m) => {
+    const row = el("div", "feed-item");
+    row.append(el("span", "t", m.title), el("span", "muted small", m.feed));
+    if (m.added) row.append(el("span", "pill ok", "added"));
+    return row;
+  }));
+  if (r.must && !list.length) $("rl-preview").append(el("div", "muted small empty", "Nothing in the feeds matches now."));
+}
+
+$("rule-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const r = ruleFromForm();
+  const rules = ruleIndex === null ? [...feedsView.rules, r] : feedsView.rules.map((x, k) => (k === ruleIndex ? r : x));
+  try { await call("set_feed_rules", { rules }); $("dlg-rule").close(); loadFeeds(); }
+  catch (err) { showErr("rl-error", String(err)); }
+});
+
 // A field in KiB/s: the same value for all, or empty.
 function kibField(id, vals) {
   const u = [...new Set(vals.map((v) => v ?? null))];
@@ -2093,6 +2268,14 @@ function previewBackend() {
     when_done: "nothing",
     torrent_limits: { down: null, up: 256 * 1024 },
     caps: { "Sample network B": { limit: 1536 * MiB, period: { every: "day" }, used: 900 * MiB, stop_at: Math.floor(1536 * MiB * 0.94), reached: false, resets: "2026-12-04" } },
+    feed_every: 30,
+    feeds: [{ url: "https://feeds.example.org/releases.rss", title: "Sample releases", checked: now - 420, error: null, items: [
+      { id: "r-4", title: "Example OS 24.04 desktop amd64", torrent: "https://feeds.example.org/t/4.torrent", page: null, date: null, state: "added", error: null },
+      { id: "r-3", title: "Example OS 24.04 server amd64", torrent: "https://feeds.example.org/t/3.torrent", page: null, date: null, state: "new", error: null },
+      { id: "r-2", title: "Example OS 24.10 beta desktop amd64", torrent: "https://feeds.example.org/t/2.torrent", page: null, date: null, state: "new", error: null },
+      { id: "r-1", title: "Sample Open Movie 1080p", torrent: "https://feeds.example.org/t/1.torrent", page: null, date: null, state: "failed", error: "Couldn't get the torrent: HTTP 404" }] },
+      { url: "https://news.example.net/feed", title: null, checked: now - 60, error: "not an RSS or Atom feed", items: [] }],
+    rules: [{ name: "Example OS desktop", enabled: true, must: "example os desktop", not: "beta", feeds: [], folder: null }],
     groups: [{ name: "Example mirrors", bases: ["https://mirror-one.example/pub/", "https://mirror-two.example/pub/"] }],
     jobs: [
       { id: 1, kind: "http", name: "example-os-24.04-x86_64.iso", category: "Disk images", url: "https://downloads.example.org/os/example-os-24.04-x86_64.iso",
@@ -2223,6 +2406,31 @@ function previewBackend() {
       case "set_torrent_limit": {
         if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         const j = job(a.id); if (j) j.limits = a.limits; return;
+      }
+      case "feeds": return { feeds: s.feeds, rules: s.rules, every: s.feed_every, checking: null };
+      case "add_feed":
+        if (!/^https?:\/\/./.test(a.url)) throw "Give the feed's full address (https://…)";
+        if (s.feeds.some((f) => f.url === a.url)) throw "This feed is already in the list";
+        s.feeds.push({ url: a.url, title: null, checked: null, error: null, items: [] }); return;
+      case "remove_feed": s.feeds = s.feeds.filter((f) => f.url !== a.url); return;
+      case "refresh_feeds": for (const f of s.feeds) f.checked = Date.now() / 1000; return;
+      case "set_feed_interval": if (!(a.minutes >= 5)) throw "Feeds can't be checked more often than every 5 minutes"; s.feed_every = a.minutes; return;
+      case "set_feed_rules":
+        for (const r of a.rules) {
+          if (!r.name) throw "Give the rule a name";
+          if (!r.must) throw `${r.name}: Give at least one word the titles must have`;
+        }
+        s.rules = a.rules; return;
+      case "preview_rule": {
+        const words = (t) => t.split(/\s+/).filter(Boolean).map((w) => w.toLowerCase());
+        const ok = (t) => words(a.rule.must).every((w) => t.toLowerCase().includes(w)) && !words(a.rule.not).some((w) => t.toLowerCase().includes(w));
+        return s.feeds.filter((f) => !a.rule.feeds.length || a.rule.feeds.includes(f.url))
+          .flatMap((f) => f.items.filter((i) => ok(i.title)).map((i) => ({ feed: f.title || f.url, title: i.title, added: i.state === "added" })));
+      }
+      case "add_feed_item": {
+        const i = s.feeds.find((f) => f.url === a.url)?.items.find((x) => x.id === a.id);
+        if (i) { i.state = "added"; i.error = null; }
+        return;
       }
       case "set_watch_folder":
         if (a.folder && !/^([a-z]:[\\/]|[\\/])/i.test(a.folder)) throw "Give the watch folder's full path";

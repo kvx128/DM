@@ -33,6 +33,9 @@
         <button class="tool" id="t-torrent" title="Open a .torrent file or a magnet link (Ctrl+O, or drop a .torrent file on the window)">
           <svg viewBox="0 0 24 24"><path d="M12 3v11M7 9l5 5 5-5M5 15v4h14v-4"/></svg><span>Torrent</span>
         </button>
+        <button class="tool" id="t-feeds" title="RSS feeds: add the torrents your rules pick">
+          <svg viewBox="0 0 24 24"><path d="M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8"/><circle cx="6" cy="18" r="1.5"/></svg><span>Feeds</span>
+        </button>
         <span class="sep"></span>
         <button class="tool" id="t-resume" title="Resume selected (Space)">
           <svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg><span>Resume</span>
@@ -595,6 +598,68 @@
 
   <div class="toast" id="toast" role="status" hidden></div>
   <div class="dropping" id="dropping" hidden><div>Drop the .torrent file to add it</div></div>
+
+  <dialog id="dlg-feeds" class="dialog wide">
+    <form method="dialog" id="feeds-form">
+      <header class="dlg-head">
+        <h2>Feeds</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <div class="row tight feed-add">
+          <input id="fd-url" type="text" placeholder="A feed's address: https://example.org/rss" spellcheck="false" autocomplete="off">
+          <button type="submit" class="btn" id="fd-add">Add feed</button>
+        </div>
+        <div class="feed-list" id="fd-list"></div>
+        <div class="files-head"><h3 id="fd-items-title">Entries</h3><span class="grow"></span>
+          <button type="button" class="btn small" id="fd-refresh">Check now</button>
+          <label class="limit small">every <input type="number" id="fd-every" min="5" step="1"> min</label>
+        </div>
+        <div class="feed-items" id="fd-items"></div>
+        <div class="files-head"><h3>Rules</h3><span class="grow"></span>
+          <button type="button" class="btn small" id="fd-add-rule">Add rule…</button>
+        </div>
+        <div class="logins" id="fd-rules"></div>
+        <p class="muted small">An entry a rule picks is added once, as from the Torrent dialog with its defaults; one you remove isn't added again. Feeds and their torrents come over the torrents' network (never a phone or mobile connection), through the proxy if one is set.</p>
+        <p class="error" id="fd-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Close</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-rule" class="dialog wide">
+    <form method="dialog" id="rule-form">
+      <header class="dlg-head">
+        <h2 id="rule-title">Download rule</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <div class="grid2">
+          <label class="field"><span>Name</span><input id="rl-name" type="text" spellcheck="false" autocomplete="off" required></label>
+          <label class="field"><span>Save to</span><input id="rl-folder" type="text" spellcheck="false" placeholder="the download folder"></label>
+          <label class="field"><span>Titles with all of these words</span><input id="rl-must" type="text" spellcheck="false" autocomplete="off" placeholder="show 1080p" required></label>
+          <label class="field"><span>…and none of these</span><input id="rl-not" type="text" spellcheck="false" autocomplete="off" placeholder="cam"></label>
+        </div>
+        <div class="field">
+          <span>From</span>
+          <div class="row tight checks" id="rl-feeds"></div>
+        </div>
+        <label class="check"><input type="checkbox" id="rl-enabled" checked> On</label>
+        <div class="files-head"><h3>Matches now</h3><span class="muted small" id="rl-count"></span></div>
+        <div class="feed-items short" id="rl-preview"></div>
+        <p class="muted small">Words match anywhere in the title, in any case. Entries already in the feeds count too: saving adds the ones that match.</p>
+        <p class="error" id="rl-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
 
   <script src="app.js"></script>
 </body>

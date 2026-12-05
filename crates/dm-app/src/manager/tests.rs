@@ -2330,3 +2330,172 @@ async fn a_site_login_is_sent_to_that_site_only_and_kept() {
     m.remove_login(&url);
     assert!(m.view().logins.is_empty());
 }
+
+/// A feed site: the feed (changeable), the seeder's .torrent at /movie.torrent and
+/// /other.torrent, nothing (404) elsewhere. Counts the requests for each.
+struct FeedSrv {
+    feed: std::sync::Mutex<String>,
+    torrent: Vec<u8>,
+    hits: std::sync::Mutex<BTreeMap<String, u64>>,
+}
+
+impl FeedSrv {
+    fn hits(&self, path: &str) -> u64 {
+        self.hits.lock().unwrap().get(path).copied().unwrap_or(0)
+    }
+}
+
+async fn feed_server(torrent: Vec<u8>) -> (String, Arc<FeedSrv>) {
+    let srv = Arc::new(FeedSrv { feed: Default::default(), torrent, hits: Default::default() });
+    async fn serve_feed(AxState(s): AxState<Arc<FeedSrv>>, uri: axum::http::Uri) -> Response {
+        let path = uri.path().to_string();
+        *s.hits.lock().unwrap().entry(path.clone()).or_default() += 1;
+        let body = match path.as_str() {
+            "/feed.xml" => Some(s.feed.lock().unwrap().clone().into_bytes()),
+            "/movie.torrent" | "/other.torrent" => Some(s.torrent.clone()),
+            _ => None,
+        };
+        match body {
+            Some(b) => Response::builder().status(StatusCode::OK).body(Body::from(b)).unwrap(),
+            None => Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap(),
+        }
+    }
+    let app = Router::new().route("/{name}", get(serve_feed)).with_state(srv.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), srv)
+}
+
+/// An RSS feed of (guid, title, torrent) entries.
+fn rss_of(items: &[(&str, &str, &str)]) -> String {
+    let mut s = String::from(r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Test feed</title>"#);
+    for (id, title, t) in items {
+        s += &format!(
+            r#"<item><title>{title}</title><guid>{id}</guid><enclosure url="{}" type="application/x-bittorrent"/></item>"#,
+            t.replace('&', "&amp;")
+        );
+    }
+    s + "</channel></rss>"
+}
+
+const CAM: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=cam";
+
+/// Feeds: entries a rule matches are added once (also across a restart, and not again
+/// once removed); a broken one is tried a few times then left; a feed is fetched once
+/// per check, and not at all without a network torrents may use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn feeds_add_what_the_rules_match_once() {
+    use crate::rss::Rule;
+    let d = dir("t-feeds");
+    let (bytes, seed, seed_addr, a, _) = seeder(&d).await;
+    let (base, srv) = feed_server(bytes.clone()).await;
+    let url = format!("{base}/feed.xml");
+    let entries = [
+        // Relative to the feed's address.
+        ("m1", "Movie 1080p", "movie.torrent"),
+        ("m2", "Movie 1080p CAM", CAM),
+        ("o1", "Other 720p", "/other.torrent"),
+        ("x1", "Movie 1080p broken", "/missing.torrent"),
+    ];
+    *srv.feed.lock().unwrap() = rss_of(&entries);
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    m.set_folder(Some(d.join("dl").display().to_string()), false).unwrap();
+    m.set_seed_default(SeedRule { ratio: 0.0, time: None }).unwrap();
+    assert!(m.add_feed("ftp://example.org/feed").is_err());
+    m.add_feed(&url).unwrap();
+    assert!(m.add_feed(&url).is_err(), "not twice");
+
+    // No rules yet: fetched, nothing added.
+    m.check_feeds().await;
+    assert_eq!(srv.hits("/feed.xml"), 1);
+    let v = m.feeds();
+    assert_eq!(v.feeds[0].title.as_deref(), Some("Test feed"));
+    assert_eq!(v.feeds[0].items.iter().map(|i| i.state).collect::<Vec<_>>(), ["new"; 4]);
+    assert!(m.view().jobs.is_empty());
+
+    let movies = Rule { name: "movies".into(), enabled: true, must: "MOVIE 1080p".into(), not: "cam".into(), feeds: vec![], folder: None };
+    let preview: Vec<String> = m.preview_rule(&movies).into_iter().map(|p| p.title).collect();
+    assert_eq!(preview, ["Movie 1080p", "Movie 1080p broken"]);
+    assert!(m.set_feed_rules(vec![Rule { must: " ".into(), ..movies.clone() }]).is_err(), "a rule needs words");
+    m.set_feed_rules(vec![movies.clone()]).unwrap();
+
+    // The rule applies to what the feed already lists, without fetching it again.
+    m.check_feeds().await;
+    assert_eq!((srv.hits("/feed.xml"), srv.hits("/movie.torrent"), srv.hits("/missing.torrent")), (1, 1, 1));
+    let jobs = m.view().jobs;
+    assert_eq!(jobs.len(), 1);
+    let id = jobs[0].id;
+    wait_for("downloaded", || job(&m, id).state == State::Done && !running(&m, id)).await;
+    assert_eq!(std::fs::read(d.join("dl").join("movie").join("a.bin")).unwrap(), a);
+    let states = |m: &Manager| m.feeds().feeds[0].items.iter().map(|i| (i.id.clone(), i.state)).collect::<Vec<_>>();
+    let st = |v: [&'static str; 4]| ["m1", "m2", "o1", "x1"].iter().map(|s| s.to_string()).zip(v).collect::<Vec<_>>();
+    assert_eq!(states(&m), st(["added", "new", "new", "retrying"]));
+    assert!(m.feeds().feeds[0].items[3].error.as_deref().unwrap().contains("404"), "{:?}", m.feeds().feeds[0].items[3].error);
+
+    // Each check fetches the feed once and adds nothing twice; the broken entry is
+    // tried at each check until it has had its tries.
+    for check in 2..=4u64 {
+        m.refresh_feeds();
+        m.check_feeds().await;
+        assert_eq!(srv.hits("/feed.xml"), check);
+        assert_eq!(srv.hits("/movie.torrent"), 1);
+        assert_eq!(srv.hits("/missing.torrent"), check.min(u64::from(feeds::FEED_TRIES)));
+        assert_eq!(m.view().jobs.len(), 1);
+    }
+    assert_eq!(states(&m), st(["added", "new", "new", "failed"]));
+
+    // Removed by the user: not added again.
+    m.remove(id);
+    wait_for("removed", || m.view().jobs.is_empty()).await;
+    m.refresh_feeds();
+    m.check_feeds().await;
+    assert!(m.view().jobs.is_empty(), "a removed torrent isn't added again");
+    assert_eq!(srv.hits("/movie.torrent"), 1);
+
+    // ...nor after a restart (the feed is fetched again at start).
+    drop(m);
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    assert_eq!(m.feeds().rules, std::slice::from_ref(&movies));
+    m.check_feeds().await;
+    assert_eq!(srv.hits("/feed.xml"), 6);
+    assert!(m.view().jobs.is_empty());
+    assert_eq!((srv.hits("/movie.torrent"), srv.hits("/missing.torrent")), (1, 3));
+
+    // Ids the feed no longer lists are forgotten, those it does are kept.
+    *srv.feed.lock().unwrap() = rss_of(&entries[1..]);
+    m.refresh_feeds();
+    m.check_feeds().await;
+    let handled = m.lock().feeds.list[0].s.handled.clone();
+    assert_eq!(handled.into_iter().collect::<Vec<_>>(), ["x1"]);
+
+    // A magnet entry, by its own rule.
+    let cam = Rule { name: "cam".into(), must: "cam".into(), not: String::new(), ..movies.clone() };
+    m.set_feed_rules(vec![movies, cam]).unwrap();
+    m.check_feeds().await;
+    let jobs = m.view().jobs;
+    assert_eq!(jobs.iter().map(|j| j.url.as_str()).collect::<Vec<_>>(), [CAM]);
+    m.remove(jobs[0].id);
+    wait_for("removed", || m.view().jobs.is_empty()).await;
+
+    // An entry no rule picks, by hand.
+    m.add_feed_item(&url, "o1").await.unwrap();
+    assert_eq!(m.view().jobs.len(), 1);
+    assert_eq!(srv.hits("/other.torrent"), 1);
+    assert!(m.add_feed_item(&url, "m1").await.is_err(), "the feed no longer lists it");
+
+    // No network torrents may use: nothing is fetched, and the feed says why.
+    m.set_network("net-a", false);
+    m.set_network("net-b", false);
+    let before = srv.hits("/feed.xml");
+    m.refresh_feeds();
+    m.check_feeds().await;
+    assert_eq!(srv.hits("/feed.xml"), before);
+    assert!(m.feeds().feeds[0].error.as_deref().unwrap().starts_with("Waiting for a network"));
+
+    m.remove_feed(&url);
+    assert!(m.feeds().feeds.is_empty());
+    seed.stop().await;
+}

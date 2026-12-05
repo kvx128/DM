@@ -938,7 +938,7 @@ Torrents:
 
 ### Tier 2: less common, or large
 
-- [ ] RSS feeds with filters that add matching torrents.
+- [x] RSS feeds with rules that add matching torrents (the Feeds button). RSS 2.0, 1.0 and Atom, read with quick-xml: an entry's torrent is its BitTorrent enclosure or `.torrent` link, else its `torrent:magnetURI` or a magnet link, else its first enclosure or link (a page then fails to add and says so); addresses may be relative to the feed's. An entry is known by its guid (Atom id), else its torrent, else title and date. A rule has words a title must all have and words it must have none of (any case), the feeds it looks at (all by default), a folder, and on/off; the rule dialog lists what matches in the feeds as fetched before it is saved, and rules apply to entries already listed. Feeds are fetched one at a time over the torrents' network (never a mobile one, nor one at its cap; through the web proxy unless that network skips it), every 30 minutes by default (5 at the least) and at start; with no such network nothing is fetched and the feed says why. Each feed keeps, across restarts, the ids it dealt with (added, already in the list, or given up on), forgetting only ids it no longer lists (and none when it lists nothing), so a torrent the user removed isn't added again. An entry whose torrent can't be had or added is tried at the next checks, 3 in all, then marked failed with the reason; any entry can be added by hand. Feeds and `.torrent` files over 10 MiB are refused. Tests: a feed with RSS and Atom traps (CDATA, entities, `&amp;` in links, magnets, no guid); a local site serving a feed and the seeder's torrent: the matching entry is added and downloads, the excluded ones aren't, the rule applies to entries already fetched without a new fetch, each check fetches the feed once and adds nothing twice, a missing torrent is tried 3 times then left, a removed torrent isn't added again before or after a restart, ids the feed drops are forgotten, a magnet entry is added by its own rule, one entry is added by hand, and with no network torrents may use nothing is fetched. Each of these fails when its part is broken (no handled set, not saved, no pruning, any network used). Not tried against real feeds of torrent sites.
 - [ ] Torrent search (search plugins).
 - [ ] Creating a torrent from files.
 - [ ] Remote control: a web interface and an API.
@@ -957,7 +957,7 @@ dm's own additions stay ahead of all of them: every network at once, mirrors, pe
 
 ## 26. Next step
 
-0. Tier 1 of section 25, in its order.
+0. Tier 2 of section 25, in its order (tier 1 is done).
 
 1. Find out why the last ~1 s of the combined run was still slow. Wi-Fi's ~6 Mbit/s connections are ~7× slower than the phone's, so the step-aside rule should already have kept them off the final chunks. A per-chunk timeline of a real run (who took which chunk, when it finished) would show it; measuring any fix needs several real pairs, since one pair is within the phone's noise. Also still to try: `--remember-speeds` and `--steady-ramp` against the defaults.
 2. Mirrors: parking is confirmed on the phone (section 12). A parked server is only brought back when its network has no other server; bringing it back when the fast server slows down a lot would need a fresh measurement of it. Two similar mirrors on the phone didn't add up, because the per-network connection budget is the limit (section 12). Next:

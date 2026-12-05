@@ -9,6 +9,7 @@ pub mod caps;
 pub mod clipboard;
 pub mod manager;
 pub mod natpmp;
+pub mod rss;
 pub mod schedule;
 pub mod secret;
 pub mod torrents;

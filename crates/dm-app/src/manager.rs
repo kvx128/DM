@@ -505,6 +505,9 @@ struct Saved {
     seed_default: SeedRule,
     #[serde(default)]
     watch: Option<PathBuf>,
+    /// RSS feeds and their download rules.
+    #[serde(default)]
+    feeds: feeds::SavedFeeds,
     #[serde(default)]
     web_limit: Option<u32>,
     #[serde(default)]
@@ -1057,6 +1060,7 @@ struct Inner {
     watch_error: Option<String>,
     /// The size and time of each .torrent file there at the last look.
     watch_seen: BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>)>,
+    feeds: feeds::Feeds,
     /// The port the torrent session listens on, while there is one.
     listening: Option<u16>,
     forwarded: Option<String>,
@@ -1165,6 +1169,8 @@ pub struct Manager {
     on_notice: Mutex<Option<NoticeFn>>,
     /// The limit all web downloads share.
     web_limiter: Arc<RateLimit>,
+    /// Held while feeds are checked or an entry is added: one feed at a time.
+    feed_lock: tokio::sync::Mutex<()>,
 }
 
 impl Manager {
@@ -1285,6 +1291,7 @@ impl Manager {
                 watch: saved.watch,
                 watch_error: None,
                 watch_seen: BTreeMap::new(),
+                feeds: feeds::Feeds::load(saved.feeds),
                 listening: None,
                 forwarded: None,
                 web_limit,
@@ -1322,6 +1329,7 @@ impl Manager {
             retry_waits: Mutex::new(RETRY_WAITS.to_vec()),
             on_notice: Mutex::new(None),
             web_limiter: Arc::new(RateLimit::new(web_limit.unwrap_or(0).into())),
+            feed_lock: tokio::sync::Mutex::new(()),
         });
         // Caps that start again each day or month, and the schedule opening or closing,
         // are noticed within a few seconds, window open or not.
@@ -1347,6 +1355,18 @@ impl Manager {
                 every.tick().await;
                 match weak.upgrade() {
                     Some(m) => m.check_watch(),
+                    None => break,
+                }
+            }
+        });
+        let weak = Arc::downgrade(&m);
+        m.rt.spawn(async move {
+            let mut every = tokio::time::interval(feeds::FEED_TICK);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                match weak.upgrade() {
+                    Some(m) => m.check_feeds().await,
                     None => break,
                 }
             }
@@ -3472,6 +3492,7 @@ impl Manager {
             listen: g.listen,
             seed_default: g.seed_default,
             watch: g.watch.clone(),
+            feeds: g.feeds.saved(),
             web_limit: g.web_limit,
             folder: g.folder.clone(),
             by_category: g.by_category,
@@ -3572,6 +3593,9 @@ fn per_network(links: &[LinkProgress]) -> Vec<NetLive> {
     }
     out
 }
+
+mod feeds;
+pub use feeds::{FeedView, FeedsView, ItemView, Matched};
 
 #[cfg(test)]
 mod tests;

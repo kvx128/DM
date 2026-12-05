@@ -436,6 +436,31 @@ impl reqwest::dns::Resolve for FamilyResolver {
     }
 }
 
+/// Fetch a small document (a feed, a .torrent file) over one link, as downloads use it
+/// (pinned to its network, through the user's proxy if it has one): at most `max`
+/// bytes, or an error. Not for files: no resuming, no other networks.
+pub async fn fetch(url: &str, link: &Link, max: usize) -> Result<Vec<u8>, Error> {
+    use futures_util::StreamExt;
+    let client = build_client_with(link, 1, &[])?;
+    let resp = client.get(url).send().await.map_err(|e| Error::Unreachable(err_chain(&e)))?;
+    if !resp.status().is_success() {
+        return Err(Error::Status(resp.status().as_u16()));
+    }
+    if resp.content_length().is_some_and(|n| n > max as u64) {
+        return Err(Error::Protocol(format!("larger than {} KiB", max / 1024)));
+    }
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| Error::Unreachable(err_chain(&e)))?;
+        if body.len() + chunk.len() > max {
+            return Err(Error::Protocol(format!("larger than {} KiB", max / 1024)));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// Whether a proxy's address is this computer (`localhost`, 127.x.x.x, `[::1]`).
 pub fn proxy_on_this_computer(proxy: &str) -> bool {
     let Ok(u) = reqwest::Url::parse(proxy) else { return false };
