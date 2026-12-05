@@ -20,6 +20,9 @@ ses = lt.session({
     "enable_lsd": False,
     "enable_upnp": False,
     "enable_natpmp": False,
+    # TCP only: libtorrent 2.0 tries uTP to dm again and again and never falls back.
+    "enable_outgoing_utp": False,
+    "enable_incoming_utp": False,
     "out_enc_policy": 0,  # pe_forced
     "in_enc_policy": 0,  # pe_forced
     "allowed_enc_level": 2,  # pe_rc4
