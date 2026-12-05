@@ -3,7 +3,7 @@
 //! each network's data use. It knows nothing about Tauri, so it is tested directly.
 
 use crate::caps::{Cap, CapView, Period, SavedCap};
-use crate::torrents::{self, Info, Listen, Meter, Net, NewTorrent, PeerView, Snapshot, SpeedLimits, TFile, TorrentOptions};
+use crate::torrents::{self, Info, Listen, Meter, Net, NewTorrent, PeerView, SeedRule, Snapshot, SpeedLimits, TFile, TorrentOptions};
 use crate::schedule::{Schedule, WhenDone};
 use chrono::{NaiveDate, NaiveDateTime};
 use dm_core::mirrors::{Found, MirrorGroup, Tested};
@@ -352,6 +352,9 @@ pub struct TorrentView {
     /// Finished and still sharing.
     pub seeding: bool,
     pub seed_ratio: f64,
+    /// Longest time to share after finishing (seconds), and the time shared so far.
+    pub seed_time: Option<u64>,
+    pub seeded_secs: f64,
     pub peers: PeerCount,
     pub peer_list: Vec<PeerView>,
     pub files: Vec<FileView>,
@@ -444,6 +447,8 @@ pub struct View {
     pub schedule_next: Option<String>,
     pub when_done: WhenDone,
     pub torrent_limits: SpeedLimits,
+    /// What new torrents share by default.
+    pub seed_default: SeedRule,
     /// Torrents' port setting, and the port they listen on now (while they run).
     pub listen: Listen,
     pub listening: Option<u16>,
@@ -479,6 +484,8 @@ struct Saved {
     torrent_limits: SpeedLimits,
     #[serde(default)]
     listen: Listen,
+    #[serde(default)]
+    seed_default: SeedRule,
     #[serde(default)]
     web_limit: Option<u32>,
     #[serde(default)]
@@ -555,6 +562,10 @@ struct SavedTorrent {
     #[serde(default)]
     trackers: Vec<String>,
     seed_ratio: f64,
+    #[serde(default)]
+    seed_time: Option<u64>,
+    #[serde(default)]
+    seeded_secs: f64,
     #[serde(default)]
     uploaded: u64,
 }
@@ -636,6 +647,10 @@ struct Tor {
     only_files: Option<Vec<usize>>,
     trackers: Vec<String>,
     seed_ratio: f64,
+    seed_time: Option<u64>,
+    /// Time shared after finishing, and when that was last counted (while it shares).
+    seeded_secs: f64,
+    seed_mark: Option<Instant>,
     /// Over runs that have ended.
     uploaded: u64,
     /// In the current run.
@@ -652,7 +667,7 @@ struct Tor {
 }
 
 impl Tor {
-    fn new(info: &Info, folder: PathBuf, only_files: Option<Vec<usize>>, seed_ratio: f64) -> Self {
+    fn new(info: &Info, folder: PathBuf, only_files: Option<Vec<usize>>, seed_ratio: f64, seed_time: Option<u64>) -> Self {
         Tor {
             info_hash: info.info_hash.clone(),
             magnet: info.magnet.clone(),
@@ -664,6 +679,9 @@ impl Tor {
             only_files,
             trackers: info.trackers.clone(),
             seed_ratio,
+            seed_time,
+            seeded_secs: 0.0,
+            seed_mark: None,
             uploaded: 0,
             run_up: 0,
             seeding: false,
@@ -689,9 +707,21 @@ impl Tor {
         self.uploaded() as f64 / total.unwrap_or(0).max(1) as f64
     }
 
-    /// Should still share (finished, ratio not reached).
+    /// Should still share (finished): its ratio not reached, nor its time limit.
     fn wants_seeding(&self, total: Option<u64>) -> bool {
-        self.seed_ratio > 0.0 && self.ratio(total) < self.seed_ratio
+        self.seed_ratio > 0.0
+            && self.ratio(total) < self.seed_ratio
+            && self.seed_time.is_none_or(|t| self.seeded_secs < t as f64)
+    }
+
+    /// Count the time shared up to now.
+    fn count_seeding(&mut self, sharing: bool) {
+        if let Some(m) = self.seed_mark.take() {
+            self.seeded_secs += m.elapsed().as_secs_f64();
+        }
+        if sharing {
+            self.seed_mark = Some(Instant::now());
+        }
     }
 
     fn cleanup(&self, delete: bool) -> Cleanup {
@@ -766,6 +796,7 @@ impl Job {
             l.connections = 0;
         });
         if let Some(t) = &mut self.t {
+            t.count_seeding(false);
             t.uploaded += std::mem::take(&mut t.run_up);
             t.up_bps = 0.0;
             t.connected = 0;
@@ -815,6 +846,8 @@ impl Job {
             ratio: t.ratio(self.total),
             seeding: t.seeding && running,
             seed_ratio: t.seed_ratio,
+            seed_time: t.seed_time,
+            seeded_secs: t.seeded_secs + t.seed_mark.map_or(0.0, |m| m.elapsed().as_secs_f64()),
             peers: PeerCount { connected: t.connected, seen: t.seen },
             peer_list: t.peers.clone(),
             files: t
@@ -954,6 +987,7 @@ struct Inner {
     when_done: WhenDone,
     torrent_limits: SpeedLimits,
     listen: Listen,
+    seed_default: SeedRule,
     /// The port the torrent session listens on, while there is one.
     listening: Option<u16>,
     web_limit: Option<u32>,
@@ -1099,6 +1133,8 @@ impl Manager {
                     only_files: st.only_files,
                     trackers: st.trackers,
                     seed_ratio: st.seed_ratio,
+                    seed_time: st.seed_time,
+                    seeded_secs: st.seeded_secs,
                     uploaded: st.uploaded,
                     ..Tor::new(
                         &Info {
@@ -1114,6 +1150,7 @@ impl Manager {
                         PathBuf::new(),
                         None,
                         0.0,
+                        None,
                     )
                 }),
                 headers: {
@@ -1170,6 +1207,7 @@ impl Manager {
                 when_done: WhenDone::Nothing,
                 torrent_limits: saved.torrent_limits.check().unwrap_or_default(),
                 listen: saved.listen,
+                seed_default: saved.seed_default.check().unwrap_or_default(),
                 listening: None,
                 web_limit,
                 folder: saved.folder,
@@ -1592,6 +1630,33 @@ impl Manager {
         self.save(&mut g);
         drop(g);
         self.check_schedule();
+        Ok(())
+    }
+
+    /// What new torrents share by default (the add dialog starts from it).
+    pub fn set_seed_default(&self, r: SeedRule) -> Result<(), String> {
+        let r = r.check()?;
+        let mut g = self.lock();
+        g.seed_default = r;
+        self.save(&mut g);
+        Ok(())
+    }
+
+    /// Change how long a torrent shares. A finished one that should now share again
+    /// starts; one sharing past the new limits stops at its next report.
+    pub fn set_seeding(&self, id: u64, r: SeedRule) -> Result<(), String> {
+        let r = r.check()?;
+        let mut g = self.lock();
+        let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
+        let total = j.total;
+        let t = j.t.as_mut().ok_or("Only torrents share")?;
+        t.seed_ratio = r.ratio;
+        t.seed_time = r.time;
+        if j.state == State::Done && j.task.is_none() && t.wants_seeding(total) {
+            j.state = State::Queued;
+            self.pump(&mut g);
+        }
+        self.save(&mut g);
         Ok(())
     }
 
@@ -2174,6 +2239,7 @@ impl Manager {
             schedule_next,
             when_done: g.when_done,
             torrent_limits: g.torrent_limits,
+            seed_default: g.seed_default,
             listen: g.listen,
             listening: g.listening,
             web_limit: g.web_limit,
@@ -2502,9 +2568,7 @@ impl Manager {
                 return Err(format!("The torrent has no file number {bad}"));
             }
         }
-        if !(nt.seed_ratio.is_finite() && nt.seed_ratio >= 0.0) {
-            return Err("The sharing ratio must be 0 or more".into());
-        }
+        SeedRule { ratio: nt.seed_ratio, time: nt.seed_time }.check()?;
         let folder = match nt.folder.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(f) => PathBuf::from(f),
             None => self.lock().folder.clone().unwrap_or_else(|| self.folder.clone()),
@@ -2514,7 +2578,7 @@ impl Manager {
         if g.jobs.iter().any(|j| j.t.as_ref().is_some_and(|t| t.info_hash == info.info_hash)) {
             return Err("This torrent is already in the list.".into());
         }
-        let t = Tor::new(&info, folder, nt.only_files, nt.seed_ratio);
+        let t = Tor::new(&info, folder, nt.only_files, nt.seed_ratio, nt.seed_time);
         let id = g.next_id;
         g.next_id += 1;
         let mut j = Job::new(id, info.magnet.clone().unwrap_or_default(), Vec::new(), None, t.folder.join(&t.name));
@@ -2800,7 +2864,11 @@ impl Manager {
         let mut next = Next::Go;
         if j.state == State::Done {
             let t = j.t.as_mut().expect("torrent");
+            t.count_seeding(t.seeding);
             t.seeding = t.wants_seeding(total);
+            if t.seeding && t.seed_mark.is_none() {
+                t.seed_mark = Some(Instant::now());
+            }
             if !t.seeding {
                 j.end_run();
                 j.nets.clear();
@@ -2900,6 +2968,8 @@ impl Manager {
                         only_files: t.only_files.clone(),
                         trackers: t.trackers.clone(),
                         seed_ratio: t.seed_ratio,
+                        seed_time: t.seed_time,
+                        seeded_secs: t.seeded_secs + t.seed_mark.map_or(0.0, |m| m.elapsed().as_secs_f64()),
                         uploaded: t.uploaded(),
                     }),
                 })
@@ -2915,6 +2985,7 @@ impl Manager {
             schedule: g.schedule,
             torrent_limits: g.torrent_limits,
             listen: g.listen,
+            seed_default: g.seed_default,
             web_limit: g.web_limit,
             folder: g.folder.clone(),
             by_category: g.by_category,

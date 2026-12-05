@@ -543,6 +543,7 @@ fn add_t(m: &Manager, bytes: &[u8], folder: &Path, only: Option<Vec<usize>>, rat
         folder: Some(folder.display().to_string()),
         only_files: only,
         seed_ratio: ratio,
+        seed_time: None,
         paused: false,
     })
     .unwrap()
@@ -632,13 +633,56 @@ async fn torrent_downloads_shares_to_its_ratio_and_is_kept() {
     assert_eq!(d.join("torrents").read_dir().unwrap().count(), 1, "a copy of the .torrent is kept");
 }
 
-/// Which file is at a path (a file written anew and renamed over it is another one).
-fn file_identity(p: &Path) -> u64 {
-    let m = std::fs::metadata(p).unwrap();
-    #[cfg(windows)]
-    return std::os::windows::fs::MetadataExt::creation_time(&m);
-    #[cfg(unix)]
-    return std::os::unix::fs::MetadataExt::ino(&m);
+fn running(m: &Manager, id: u64) -> bool {
+    m.lock().jobs.iter().any(|j| j.id == id && j.task.is_some())
+}
+
+/// Sharing stops at a time limit, the rules can change after adding (a finished
+/// torrent shares again when they allow more), and they are kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sharing_stops_at_its_time_limit_and_the_rules_can_change() {
+    let d = dir("t-seedtime");
+    let (bytes, seed, seed_addr, ..) = seeder(&d).await;
+    let m = manager(&d);
+    assert_eq!(m.view().seed_default, SeedRule { ratio: 1.0, time: None });
+    assert!(m.set_seed_default(SeedRule { ratio: -1.0, time: None }).is_err());
+    assert!(m.set_seed_default(SeedRule { ratio: 1.0, time: Some(0) }).is_err());
+    m.set_seed_default(SeedRule { ratio: 2.0, time: Some(3600) }).unwrap();
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    let id = m
+        .add_torrent(NewTorrent {
+            source: Source { bytes: Some(bytes.clone()), ..Default::default() },
+            folder: Some(d.join("dl").display().to_string()),
+            only_files: None,
+            // Nobody downloads from dm here, so only the time limit can end the sharing.
+            seed_ratio: 1.0,
+            seed_time: Some(2),
+            paused: false,
+        })
+        .unwrap();
+    wait_for("finished and sharing", || job(&m, id).torrent.unwrap().seeding).await;
+    let t0 = Instant::now();
+    wait_for("sharing stopped at its time limit", || job(&m, id).state == State::Done && !running(&m, id)).await;
+    let took = t0.elapsed();
+    let t = job(&m, id).torrent.unwrap();
+    assert!(!t.seeding && t.seeded_secs >= 2.0, "{t:?}");
+    assert!(took < Duration::from_secs(8), "stopped {took:?} after it began sharing");
+
+    // A longer limit: it shares again, and the time shared so far counts.
+    m.set_seeding(id, SeedRule { ratio: 1.0, time: Some(3600) }).unwrap();
+    wait_for("sharing again", || job(&m, id).torrent.unwrap().seeding).await;
+    // Sharing for longer than the limit allows: it stops.
+    m.set_seeding(id, SeedRule { ratio: 1.0, time: Some(1) }).unwrap();
+    wait_for("sharing stopped again", || !job(&m, id).torrent.unwrap().seeding && !running(&m, id)).await;
+    assert!(m.set_seeding(id, SeedRule { ratio: f64::NAN, time: None }).is_err());
+    let seeded = job(&m, id).torrent.unwrap().seeded_secs;
+    drop(m);
+    let m = manager(&d);
+    let t = job(&m, id).torrent.unwrap();
+    assert_eq!((t.seed_ratio, t.seed_time), (1.0, Some(1)), "kept");
+    assert!((t.seeded_secs - seeded).abs() < 0.5, "time shared is kept: {} vs {seeded}", t.seeded_secs);
+    assert_eq!(m.view().seed_default, SeedRule { ratio: 2.0, time: Some(3600) }, "default kept");
+    seed.stop().await;
 }
 
 /// Fast resume: a torrent started again (after dm restarts, here to share again)
@@ -652,33 +696,35 @@ async fn a_torrent_started_again_trusts_the_pieces_it_noted() {
     let id = add_t(&m, &bytes, &d.join("dl"), None, 1.0);
     wait_for("torrent downloaded", || job(&m, id).state == State::Done).await;
     let hash = job(&m, id).torrent.unwrap().info_hash;
+    // 16 pieces of 256 KiB: two bytes, all set.
     let noted = torrents::pieces_file(&d, &hash).unwrap();
-    wait_for("pieces noted", || std::fs::read(&noted).is_ok_and(|b| b.len() == 2 && b[0] == 0xff && b[1] == 0xff)).await;
+    wait_for("pieces noted", || std::fs::read(&noted).is_ok_and(|b| b == [0xff, 0xff])).await;
     m.pause(id);
     wait_for("session stopped", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
-    let before = file_identity(&noted);
     drop(m);
-    // The only peer leaves: whatever dm has now comes from its own files.
+    // The only peer leaves. The note now says the last piece (in b.bin) is missing,
+    // though it is on disk: only a torrent that trusts its note thinks so.
     seed.stop().await;
+    std::fs::write(&noted, [0xff, 0xfe]).unwrap();
+    let b_done = |m: &Manager| {
+        let t = job(m, id).torrent.unwrap();
+        (t.checking, t.files.iter().find(|f| f.path == "b.bin").unwrap().done)
+    };
 
     let m = manager(&d);
     m.set_torrent_options(local_torrents(vec![]));
     m.resume(id);
-    wait_for("sharing again, with every piece", || {
-        let j = job(&m, id);
-        let t = j.torrent.unwrap();
-        t.seeding && t.files.iter().all(|f| f.done == f.size)
-    })
-    .await;
-    assert_eq!(file_identity(&noted), before, "the noted pieces were loaded, not checked anew and rewritten");
+    wait_for("the note loaded: b.bin lacks its last piece", || b_done(&m) == (false, 768 * 1024)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(b_done(&m), (false, 768 * 1024), "the files weren't all checked again");
 
-    // Without them, it checks every file and notes the pieces again.
+    // Without the note, it checks every file, finds every piece and notes them again.
     m.pause(id);
     wait_for("session stopped", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
     std::fs::remove_file(&noted).unwrap();
     m.resume(id);
+    wait_for("every piece found", || b_done(&m) == (false, 1024 * 1024)).await;
     wait_for("pieces noted after a full check", || std::fs::read(&noted).is_ok_and(|b| b == [0xff, 0xff])).await;
-    assert_ne!(file_identity(&noted), before);
 
     // Removing the torrent removes what was noted.
     m.remove(id);
@@ -742,6 +788,7 @@ async fn torrent_file_choice_and_removal() {
         folder: None,
         only_files: None,
         seed_ratio: 1.0,
+        seed_time: None,
         paused: false,
     });
     assert!(twice.is_err(), "the same torrent twice is refused");
@@ -791,6 +838,7 @@ async fn torrents_never_use_a_mobile_network() {
             folder: None,
             only_files: None,
             seed_ratio: 1.0,
+            seed_time: None,
             paused: false,
         })
         .unwrap();
@@ -814,6 +862,7 @@ async fn added_paused_starts_nothing() {
             folder: None,
             only_files: None,
             seed_ratio: 1.0,
+            seed_time: None,
             paused: true,
         })
         .unwrap();

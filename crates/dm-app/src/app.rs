@@ -398,6 +398,16 @@ fn remove_login(q: State<'_, Queue>, site: String) {
 }
 
 #[tauri::command]
+fn set_seeding(q: State<'_, Queue>, id: u64, rule: crate::torrents::SeedRule) -> Result<(), String> {
+    q.set_seeding(id, rule)
+}
+
+#[tauri::command]
+fn set_seed_default(q: State<'_, Queue>, rule: crate::torrents::SeedRule) -> Result<(), String> {
+    q.set_seed_default(rule)
+}
+
+#[tauri::command]
 fn set_listen(q: State<'_, Queue>, listen: crate::torrents::Listen) -> Result<(), String> {
     q.set_listen(listen)
 }
@@ -941,6 +951,8 @@ pub fn run() {
             set_clipboard,
             set_proxy,
             set_listen,
+            set_seeding,
+            set_seed_default,
             set_login,
             remove_login,
             autostart,

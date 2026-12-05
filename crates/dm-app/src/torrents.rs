@@ -45,6 +45,9 @@ pub struct NewTorrent {
     /// once finished.
     #[serde(default = "one")]
     pub seed_ratio: f64,
+    /// And for at most this long (seconds of sharing after it finished); None: no limit.
+    #[serde(default)]
+    pub seed_time: Option<u64>,
     /// Add it paused (it doesn't start, so it uses no data).
     #[serde(default)]
     pub paused: bool,
@@ -184,6 +187,32 @@ pub struct TorrentOptions {
 impl Default for TorrentOptions {
     fn default() -> Self {
         TorrentOptions { bind: true, dht: true, trackers: true, listen_ip: None, initial_peers: Vec::new() }
+    }
+}
+
+/// How long a finished torrent shares: until it has uploaded `ratio` times its size
+/// (0: not at all), and for at most `time` seconds (None: no limit).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeedRule {
+    pub ratio: f64,
+    pub time: Option<u64>,
+}
+
+impl Default for SeedRule {
+    fn default() -> Self {
+        SeedRule { ratio: 1.0, time: None }
+    }
+}
+
+impl SeedRule {
+    pub fn check(self) -> Result<Self, String> {
+        if !(self.ratio.is_finite() && self.ratio >= 0.0) {
+            return Err("The sharing ratio must be 0 or more".into());
+        }
+        if self.time == Some(0) {
+            return Err("A sharing time limit must be at least a minute; leave it empty for no limit".into());
+        }
+        Ok(self)
     }
 }
 

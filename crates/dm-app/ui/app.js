@@ -124,8 +124,15 @@ let visible = [];    // jobs shown, in order
 const stateOf = (j) => (j.kind === "torrent" && j.state === "done" && j.seeding ? "seeding" : j.state);
 // Pause also stops a finished torrent sharing; resume shares again while it is below its ratio.
 const pausable = (j) => j.state === "running" || j.state === "queued" || stateOf(j) === "seeding" || !!j.retry;
-const resumable = (j) => j.state === "paused" || j.state === "failed" ||
-  (j.kind === "torrent" && j.state === "done" && !j.seeding && j.seed_ratio > 0 && (j.ratio ?? 0) < j.seed_ratio);
+const resumable = (j) => j.state === "paused" || j.state === "failed" || wantsSharing(j);
+// A finished torrent below its ratio and within its time limit, not sharing now.
+const wantsSharing = (j) => j.kind === "torrent" && j.state === "done" && !j.seeding && j.seed_ratio > 0 &&
+  (j.ratio ?? 0) < j.seed_ratio && (j.seed_time == null || (j.seeded_secs ?? 0) < j.seed_time);
+// Minutes typed in a field, as seconds (null: empty, no limit).
+const minutesField = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 60); };
+const shareRule = (j) => j.seed_ratio
+  ? `shares until ratio ${j.seed_ratio}${j.seed_time ? ` or for ${fmtSecs(j.seed_time)}` : ""}`
+  : "doesn't share once finished";
 const STATE_LABEL = {
   queued: "Queued", running: "Downloading", paused: "Paused", done: "Finished", failed: "Failed", seeding: "Seeding",
 };
@@ -777,6 +784,32 @@ $("s-login-add").addEventListener("click", () => openLogin(null));
 // A web download's own speed limit
 
 let limitIds = [];
+// Sharing rules of finished torrents (right-click → Sharing).
+let seedIds = [];
+function openSeed(js) {
+  seedIds = js.map((j) => j.id);
+  $("seed-error").hidden = true;
+  $("seed-title").textContent = js.length === 1 ? `Sharing: ${js[0].name}` : `Sharing: ${js.length} torrents`;
+  $("seed-ratio").value = String(js[0].seed_ratio ?? 1);
+  $("seed-minutes").value = js[0].seed_time ? String(Math.round(js[0].seed_time / 60)) : "";
+  setText($("seed-note"), (js.length === 1 ? `Shared for ${fmtSecs(js[0].seeded_secs || 0)} and ratio ${(js[0].ratio ?? 0).toFixed(2)} so far. ` : "") +
+    "Ratio 0: stop sharing. A finished torrent that may share more starts again.");
+  $("dlg-seed").showModal();
+  $("seed-ratio").focus();
+}
+
+$("seed-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const rule = { ratio: Number($("seed-ratio").value), time: minutesField("seed-minutes") };
+    for (const id of seedIds) await call("set_seeding", { id, rule });
+    $("dlg-seed").close();
+    refresh();
+  } catch (err) {
+    showErr("seed-error", String(err));
+  }
+});
+
 function openLimit(js) {
   limitIds = js.map((j) => j.id);
   $("limit-error").hidden = true;
@@ -822,6 +855,7 @@ function openMenu(x, y) {
     null,
     ["Change address…", "", one && one.kind === "http" && one.state !== "done" && one.state !== "running", () => openUrl(one)],
     ["Log in to this site…", "", one && one.kind === "http" && one.state !== "done", () => openLogin(one)],
+    ["Sharing…", "", js.some((j) => j.kind === "torrent"), () => openSeed(js.filter((j) => j.kind === "torrent"))],
     ["Speed limit…", "", js.some((j) => j.kind === "http" && j.state !== "done"), () => openLimit(js.filter((j) => j.kind === "http" && j.state !== "done"))],
     ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
     ["Copy link", "", one && !!one.url, () => copy(one.url)],
@@ -1048,7 +1082,8 @@ function kvPairs(j) {
   if (f) pairs.push(["Average speed", fmtBps(f.bps)], ["Finished", fmtWhen(j.completed)]);
   if (f && f.resumed) pairs.push(["Already on disk", fmtBytes(f.resumed)]);
   if (j.kind === "torrent") pairs.push(["Uploaded", fmtBytes(j.uploaded || 0)],
-    ["Ratio", `${(j.ratio ?? 0).toFixed(2)}${j.seed_ratio ? ` (shares until ${j.seed_ratio})` : " (doesn't share once finished)"}`],
+    ["Ratio", `${(j.ratio ?? 0).toFixed(2)} (${shareRule(j)})`],
+    ["Time shared", fmtSecs(j.seeded_secs || 0)],
     ["Network", j.network || view.torrent_network || "none (waiting)"]);
   else pairs.push(["Servers", String(1 + (j.mirrors || []).length)]);
   if ((j.sends || []).length) pairs.push(["From the browser", `sends its ${j.sends.join(", ")} to ${hostOf(j.url)}`, "wrap full"]);
@@ -1593,6 +1628,10 @@ function openTorrent(magnet) {
   $("t-error").hidden = true;
   $("t-info").hidden = true;
   $("t-paused").checked = false;
+  const rule = view.seed_default || { ratio: 1, time: null };
+  $("t-ratio").value = String(rule.ratio || 1);
+  $("t-minutes").value = rule.time ? String(Math.round(rule.time / 60)) : "";
+  document.querySelector(`input[name=seed][value=${rule.ratio > 0 ? "wifi" : "none"}]`).checked = true;
   $("t-file").value = "";
   setText($("t-net"), view.torrent_network
     ? `Torrents run over ${view.torrent_network} only, downloading and sharing.`
@@ -1669,6 +1708,7 @@ $("torrent-form").addEventListener("submit", async (e) => {
     folder: $("t-folder").value.trim() || null,
     only_files: all && only.length < all ? only : null,
     seed_ratio: seedMode === "none" ? 0 : Number($("t-ratio").value) || 0,
+    seed_time: seedMode === "none" ? null : minutesField("t-minutes"),
   };
   $("t-start").disabled = true;
   try {
@@ -1734,6 +1774,9 @@ async function openSettings() {
   const lim = view.torrent_limits || {};
   $("s-tdown").value = lim.down ? String(Math.round(lim.down / 1024)) : "";
   $("s-tup").value = lim.up ? String(Math.round(lim.up / 1024)) : "";
+  const sd = view.seed_default || { ratio: 1, time: null };
+  $("s-sratio").value = String(sd.ratio);
+  $("s-sminutes").value = sd.time ? String(Math.round(sd.time / 60)) : "";
   const listen = view.listen || { port: null, upnp: true };
   $("s-tport").value = listen.port ? String(listen.port) : "";
   $("s-upnp").checked = !!listen.upnp;
@@ -1821,6 +1864,7 @@ $("settings-form").addEventListener("submit", async (e) => {
     const port = tport === "" ? null : Number(tport);
     if (port !== null && (!Number.isInteger(port) || port < 1024 || port > 65535)) throw "Choose a port from 1024 to 65535";
     await call("set_listen", { listen: { port, upnp: $("s-upnp").checked } });
+    await call("set_seed_default", { rule: { ratio: Number($("s-sratio").value || 0), time: minutesField("s-sminutes") } });
     $("dlg-settings").close();
     refresh();
   } catch (err) {
@@ -1949,7 +1993,7 @@ function previewBackend() {
         files: [{ path: "movie.mkv", size: 3.3 * 1024 * MiB, done: 1.05 * 1024 * MiB }, { path: "subtitles/en.srt", size: 90 * 1024, done: 90 * 1024 }],
         peer_list: [{ addr: "198.51.100.23:51413", network: "Sample network A", client: "Example client 4.6", down_bps: 4.2e6, up_bps: 0.4e6, has: 1 },
           { addr: "203.0.113.77:6881", network: "Sample network A", client: "Example client 2.1", down_bps: 2.8e6, up_bps: 0, has: 0.62 }],
-        trackers: [{ url: "udp://tracker.example.net:1337/announce", status: "in use" }], sources: [], seed_ratio: 1, network: "Sample network A", checking: false },
+        trackers: [{ url: "udp://tracker.example.net:1337/announce", status: "in use" }], sources: [], seed_ratio: 1, seed_time: 86400, seeded_secs: 4520, network: "Sample network A", checking: false },
       { id: 3, kind: "http", name: "report-2026.pdf", category: "Documents", url: "https://files.example.com/report-2026.pdf", mirrors: [], sha256: null,
         out: "C:\\Users\\you\\Downloads\\report-2026.pdf", state: "done", error: null, total: 8.4 * MiB, done: 8.4 * MiB, bps: 0, eta: null, added: now - 86400, completed: now - 86390,
         active_secs: 3.2, finished: { secs: 3.2, bps: 22e6, resumed: 0 },
@@ -1979,7 +2023,7 @@ function previewBackend() {
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
         torrent_limits: s.torrent_limits, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
         proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [],
-        listen: s.listen || { port: null, upnp: true }, listening: (s.listen && s.listen.port) || 51413 };
+        listen: s.listen || { port: null, upnp: true }, seed_default: s.seed_default || { ratio: 1, time: null }, listening: (s.listen && s.listen.port) || 51413 };
       case "set_notify": s.notify = a.on; return;
       case "set_clipboard": s.clipboard = a.on; return;
       case "set_login": {
@@ -2024,6 +2068,13 @@ function previewBackend() {
       case "set_limit": {
         if (a.limit !== null && a.limit < 16384) throw "A speed limit must be at least 16 KiB/s";
         const j = s.jobs.find((x) => x.id === a.id); if (j) j.limit = a.limit; return;
+      }
+      case "set_seed_default":
+        if (!(a.rule.ratio >= 0)) throw "The sharing ratio must be 0 or more";
+        s.seed_default = a.rule; return;
+      case "set_seeding": {
+        if (!(a.rule.ratio >= 0)) throw "The sharing ratio must be 0 or more";
+        const j = job(a.id); if (j) { j.seed_ratio = a.rule.ratio; j.seed_time = a.rule.time; } return;
       }
       case "set_listen":
         if (a.listen.port !== null && a.listen.port < 1024) throw "Choose a port from 1024 to 65535";

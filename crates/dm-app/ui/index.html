@@ -229,6 +229,7 @@
         <div class="seed-box">
           <h3>After downloading</h3>
           <label class="check"><input type="radio" name="seed" value="wifi" checked> Share back on non-mobile networks until ratio <input id="t-ratio" type="number" min="0" step="0.1" value="1.0" class="tiny"></label>
+          <label class="check indent">and for at most <input id="t-minutes" type="number" min="1" step="1" class="tiny" placeholder="any"> minutes</label>
           <label class="check"><input type="radio" name="seed" value="none"> Stop sharing as soon as it's finished</label>
           <p class="muted small">Torrents upload while they download. dm never uses a network that looks like a phone or mobile connection for torrents.</p>
           <p class="muted small" id="t-net"></p>
@@ -277,6 +278,14 @@
             <label class="limit">upload <input type="number" id="s-tup" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>
           <span class="muted small">Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).</span>
+        </div>
+        <div class="field">
+          <span>New torrents share</span>
+          <div class="row tight">
+            <label class="limit">until ratio <input type="number" id="s-sratio" min="0" step="0.1"></label>
+            <label class="limit">and for at most <input type="number" id="s-sminutes" min="1" step="1" placeholder="any time"> minutes</label>
+          </div>
+          <span class="muted small">Ratio 0: stop sharing once finished. Each torrent's own can be changed when adding it, or later (right-click → Sharing).</span>
         </div>
         <div class="field">
           <span>Torrents' port (for peers that connect to dm)</span>
@@ -447,6 +456,28 @@
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary" id="lg-save">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-seed" class="dialog">
+    <form method="dialog" id="seed-form">
+      <header class="dlg-head">
+        <h2 id="seed-title">Sharing</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <div class="row tight">
+          <label class="limit">Share until ratio <input type="number" id="seed-ratio" min="0" step="0.1" required></label>
+          <label class="limit">and for at most <input type="number" id="seed-minutes" min="1" step="1" placeholder="any time"> minutes</label>
+        </div>
+        <p class="muted small" id="seed-note"></p>
+        <p class="error" id="seed-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
       </footer>
     </form>
   </dialog>
