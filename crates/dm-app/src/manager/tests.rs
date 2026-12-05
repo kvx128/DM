@@ -1041,7 +1041,7 @@ async fn natpmp_router(code: Arc<AtomicU64>) -> (SocketAddr, Arc<std::sync::Mute
                     let inside = u16::from_be_bytes([buf[4], buf[5]]);
                     let life = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]);
                     seen2.lock().unwrap().push((buf[1], inside, life));
-                    let outside = if life == 0 { 0 } else { inside + 1000 };
+                    let outside = if life == 0 { 0 } else { inside.wrapping_add(1000) };
                     r.extend(inside.to_be_bytes());
                     r.extend(outside.to_be_bytes());
                     r.extend(life.to_be_bytes());
@@ -1067,7 +1067,7 @@ async fn the_router_is_asked_by_natpmp_to_forward_the_port() {
     let id = add_t(&m, &bytes, &d.join("dl"), None, 1.0);
     wait_for("listening", || m.view().listening.is_some()).await;
     let port = m.view().listening.unwrap();
-    let want = format!("the router forwards 203.0.113.5:{} (NAT-PMP)", port + 1000);
+    let want = format!("the router forwards 203.0.113.5:{} (NAT-PMP)", port.wrapping_add(1000));
     wait_for("forwarded", || m.view().forwarded.as_deref() == Some(want.as_str())).await;
     assert_eq!(*seen.lock().unwrap(), [(2, port, 3600), (1, port, 3600)]);
 
