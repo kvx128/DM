@@ -366,6 +366,10 @@ pub struct TorrentView {
     pub network: Option<String>,
     /// Checking the data already on disk.
     pub checking: bool,
+    /// Its files are being moved to another folder.
+    pub moving: bool,
+    /// Why the last move failed.
+    pub move_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -677,6 +681,10 @@ struct Tor {
     /// The pieces it had at the last report.
     piece_map: Vec<u8>,
     piece_count: u32,
+    /// The folder to move to once it has stopped; moving now; why a move failed.
+    move_to: Option<PathBuf>,
+    moving: bool,
+    move_error: Option<String>,
 }
 
 impl Tor {
@@ -709,6 +717,9 @@ impl Tor {
             priority: BTreeMap::new(),
             piece_map: Vec::new(),
             piece_count: 0,
+            move_to: None,
+            moving: false,
+            move_error: None,
         }
     }
 
@@ -906,6 +917,8 @@ impl Job {
             piece_count: t.piece_count,
             network: t.net.clone().filter(|_| running),
             checking: t.checking && running,
+            moving: t.moving || t.move_to.is_some(),
+            move_error: t.move_error.clone(),
         })
     }
 
@@ -1403,6 +1416,10 @@ impl Manager {
     pub fn remove(&self, id: u64) {
         let mut g = self.lock();
         let Some(i) = g.jobs.iter().position(|j| j.id == id) else { return };
+        if g.jobs[i].t.as_ref().is_some_and(|t| t.moving || t.move_to.is_some()) {
+            // Not while its files move: they would be half in each place.
+            return;
+        }
         let mut job = g.jobs.remove(i);
         if let Some(t) = &job.t {
             // An unfinished torrent's files go; a finished one's stay.
@@ -1694,6 +1711,82 @@ impl Manager {
         self.pump(&mut g);
         self.save(&mut g);
         Ok(())
+    }
+
+    /// Move a torrent's files to another folder. A running one stops, moves and starts
+    /// again (quickly, from what fast resume noted); one that isn't running moves now.
+    /// The move happens in the background: the view shows `moving`, then `move_error`
+    /// if it failed (the files are then all where they were).
+    pub fn move_torrent(&self, id: u64, to: &str) -> Result<(), String> {
+        let to = PathBuf::from(to.trim());
+        if !to.is_absolute() {
+            return Err("Give the folder's full path".into());
+        }
+        let mut g = self.lock();
+        let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
+        let t = j.t.as_mut().ok_or("Only torrents can be moved")?;
+        if t.moving || t.move_to.is_some() {
+            return Err("Its files are already moving".into());
+        }
+        std::fs::create_dir_all(&to).map_err(|e| format!("Can't use folder {}: {e}", to.display()))?;
+        let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok() == Some(a));
+        if same(&t.folder, &to) {
+            return Ok(());
+        }
+        t.move_to = Some(to);
+        t.move_error = None;
+        if j.task.is_some() {
+            j.state = State::Queued;
+            self.stop(j, AfterStop::Restart);
+        } else if !j.stopping {
+            // Kept from starting until the files are in place.
+            j.stopping = true;
+            let (me, hash) = (self.me.clone(), t.info_hash.clone());
+            self.rt.spawn(async move {
+                let Some(m) = me.upgrade() else { return };
+                // A run that just ended may not have left the session yet.
+                m.forget_in_session(&hash).await;
+                m.move_now(id).await;
+                {
+                    let mut g = m.lock();
+                    if let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) {
+                        j.stopping = false;
+                    }
+                    m.pump(&mut g);
+                }
+                m.idle_swarm().await;
+            });
+        }
+        // (Stopping already: the stop moves it when done.)
+        self.save(&mut g);
+        Ok(())
+    }
+
+    /// Move a stopped torrent's files to the folder it was asked to move to, if any.
+    async fn move_now(&self, id: u64) {
+        let (to, from_out, to_out, files, own) = {
+            let mut g = self.lock();
+            let Some(t) = g.jobs.iter_mut().find(|j| j.id == id).and_then(|j| j.t.as_mut()) else { return };
+            let Some(to) = t.move_to.take() else { return };
+            t.moving = true;
+            let to_out = torrents::output_folder(&to, &t.name, t.single_file);
+            (to, t.out_folder(), to_out, t.files.clone(), !t.single_file)
+        };
+        let r = tokio::task::spawn_blocking(move || torrents::move_files(&from_out, &to_out, &files, own))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let mut g = self.lock();
+        let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return };
+        let Some(t) = j.t.as_mut() else { return };
+        t.moving = false;
+        match r {
+            Ok(()) => {
+                t.folder = to;
+                j.out = t.folder.join(&t.name);
+            }
+            Err(e) => t.move_error = Some(e),
+        }
+        self.save(&mut g);
     }
 
     /// Ask a running torrent's trackers and the DHT for peers now, telling them dm is
@@ -2574,6 +2667,8 @@ impl Manager {
                 AfterStop::Nothing | AfterStop::Restart => {
                     if let (Some(h), Some(m)) = (&hash, me.upgrade()) {
                         m.forget_in_session(h).await;
+                        // Out of the session, its files are closed: they can move.
+                        m.move_now(id).await;
                     }
                 }
             }

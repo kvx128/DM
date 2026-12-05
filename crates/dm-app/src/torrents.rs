@@ -481,17 +481,26 @@ pub fn output_folder(folder: &Path, name: &str, single_file: bool) -> PathBuf {
     if single_file { folder.to_path_buf() } else { folder.join(name) }
 }
 
+/// A torrent file's path inside its output folder, if it is a plain relative path.
+fn rel_path(f: &TFile) -> Option<&Path> {
+    let rel = Path::new(&f.path);
+    rel.components().all(|c| matches!(c, std::path::Component::Normal(_))).then_some(rel)
+}
+
 /// Delete a torrent's files (only those it lists) and the folders they leave empty,
 /// `out_folder` itself only when it is the torrent's own folder (`own_folder`).
 pub fn delete_files(out_folder: &Path, files: &[TFile], own_folder: bool) {
+    for rel in files.iter().filter_map(rel_path) {
+        let _ = std::fs::remove_file(out_folder.join(rel));
+    }
+    remove_empty_folders(out_folder, files, own_folder);
+}
+
+/// Remove the folders a torrent's files were in, if they are now empty.
+fn remove_empty_folders(out_folder: &Path, files: &[TFile], own_folder: bool) {
     let mut dirs = Vec::new();
-    for f in files {
-        let rel = Path::new(&f.path);
-        if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-            continue;
-        }
+    for rel in files.iter().filter_map(rel_path) {
         let p = out_folder.join(rel);
-        let _ = std::fs::remove_file(&p);
         let mut d = p.parent();
         while let Some(dir) = d {
             if !dir.starts_with(out_folder) || (dir == out_folder && !own_folder) {
@@ -507,6 +516,45 @@ pub fn delete_files(out_folder: &Path, files: &[TFile], own_folder: bool) {
         // Only if empty: never a folder that holds anything else.
         let _ = std::fs::remove_dir(d);
     }
+}
+
+/// Move a torrent's files (those it lists that are there) from one output folder to
+/// another, keeping their paths: renamed where that works, else copied and deleted.
+/// All or nothing: nothing moves if one is already at the new place, and after a
+/// failure the files already moved go back. The folders left empty go.
+pub fn move_files(from: &Path, to: &Path, files: &[TFile], own_folder: bool) -> Result<(), String> {
+    let rels: Vec<&Path> = files.iter().filter_map(rel_path).filter(|r| from.join(r).is_file()).collect();
+    if let Some(r) = rels.iter().find(|r| to.join(r).exists()) {
+        return Err(format!("{} is already there", to.join(r).display()));
+    }
+    let mut moved = Vec::new();
+    for r in &rels {
+        if let Err(e) = move_file(&from.join(r), &to.join(r)) {
+            for m in moved.iter().rev() {
+                let _ = move_file(&to.join(m), &from.join(m));
+            }
+            remove_empty_folders(to, files, own_folder);
+            return Err(format!("Can't move {}: {e}", from.join(r).display()));
+        }
+        moved.push(*r);
+    }
+    remove_empty_folders(from, files, own_folder);
+    Ok(())
+}
+
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(d) = to.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    // Another drive: copy, then delete.
+    if let Err(e) = std::fs::copy(from, to) {
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    std::fs::remove_file(from)
 }
 
 /// Where torrents' state is kept, in dm's own data folder.

@@ -418,6 +418,11 @@ fn set_trackers(q: State<'_, Queue>, id: u64, trackers: Vec<String>) -> Result<(
 }
 
 #[tauri::command]
+fn move_torrent(q: State<'_, Queue>, id: u64, folder: String) -> Result<(), String> {
+    q.move_torrent(id, &folder)
+}
+
+#[tauri::command]
 fn recheck(q: State<'_, Queue>, id: u64) -> Result<(), String> {
     q.recheck(id)
 }
@@ -983,6 +988,7 @@ pub fn run() {
             set_files,
             set_priority,
             set_trackers,
+            move_torrent,
             set_login,
             remove_login,
             autostart,

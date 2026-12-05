@@ -416,6 +416,8 @@ function statusText(j) {
     return `Trying again in ${wait} (try ${j.retry.next} of ${j.retry.of})${j.error ? `: ${j.error}` : ""}`;
   }
   if (j.state === "failed") return j.error ? `Failed: ${j.error}` : "Failed";
+  if (j.moving) return "Moving files…";
+  if (j.move_error && j.state !== "running") return `Not moved: ${j.move_error}`;
   if (j.state === "queued" && j.error) return j.error;
   if (j.state === "running" && j.kind === "torrent" && j.checking) return "Checking files already on disk…";
   if (j.state === "running" && j.kind === "torrent" && j.peers) return `Downloading (${j.peers.connected} peers)`;
@@ -810,6 +812,27 @@ $("seed-form").addEventListener("submit", async (e) => {
   }
 });
 
+let moveId = null;
+function openMove(j) {
+  moveId = j.id;
+  $("move-error").hidden = true;
+  $("move-title").textContent = `Move: ${j.name}`;
+  $("move-folder").value = view.folder || "";
+  $("dlg-move").showModal();
+  $("move-folder").select();
+}
+
+$("move-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await call("move_torrent", { id: moveId, folder: $("move-folder").value.trim() });
+    $("dlg-move").close();
+    refresh();
+  } catch (err) {
+    showErr("move-error", String(err));
+  }
+});
+
 function openLimit(js) {
   limitIds = js.map((j) => j.id);
   $("limit-error").hidden = true;
@@ -856,6 +879,7 @@ function openMenu(x, y) {
     ["Change address…", "", one && one.kind === "http" && one.state !== "done" && one.state !== "running", () => openUrl(one)],
     ["Log in to this site…", "", one && one.kind === "http" && one.state !== "done", () => openLogin(one)],
     ["Sharing…", "", js.some((j) => j.kind === "torrent"), () => openSeed(js.filter((j) => j.kind === "torrent"))],
+    ["Move to…", "", one && one.kind === "torrent" && !one.moving, () => openMove(one)],
     ["Check files again", "", js.some((j) => j.kind === "torrent"), () => act("recheck", js.filter((j) => j.kind === "torrent").map((j) => j.id))],
     ["Ask for peers now", "", js.some((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)),
       () => act("reannounce", js.filter((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)).map((j) => j.id))
@@ -2150,6 +2174,13 @@ function previewBackend() {
       }
       case "recheck": { const j = job(a.id); if (j) { j.checking = true; setTimeout(() => { j.checking = false; }, 1500); } return; }
       case "reannounce": return;
+      case "move_torrent": {
+        const j = job(a.id); if (!j) return;
+        if (!/^([a-z]:[\\/]|[\\/])/i.test(a.folder)) throw "Give the folder's full path";
+        j.moving = true; j.move_error = null;
+        setTimeout(() => { j.moving = false; j.out = `${a.folder.replace(/[\\/]+$/, "")}\\${j.name}`; }, 1500);
+        return;
+      }
       case "set_seed_default":
         if (!(a.rule.ratio >= 0)) throw "The sharing ratio must be 0 or more";
         s.seed_default = a.rule; return;

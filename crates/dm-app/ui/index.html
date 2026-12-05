@@ -460,6 +460,27 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-move" class="dialog">
+    <form method="dialog" id="move-form">
+      <header class="dlg-head">
+        <h2 id="move-title">Move to another folder</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <label class="field">Folder
+          <input id="move-folder" type="text" spellcheck="false" required>
+        </label>
+        <p class="muted small">A running torrent stops while its files move, then goes on from where it was.</p>
+        <p class="error" id="move-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Move</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="dlg-seed" class="dialog">
     <form method="dialog" id="seed-form">
       <header class="dlg-head">

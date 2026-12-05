@@ -818,6 +818,58 @@ async fn files_can_be_chosen_again_after_adding() {
     seed.stop().await;
 }
 
+/// Moving a torrent's files: a finished one moves at once; a running one stops, moves
+/// and finishes at the new place; a move that would overwrite a file is refused, and
+/// everything stays where it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrents_move_to_another_folder() {
+    let d = dir("t-move");
+    let (bytes, seed, seed_addr, a, b) = seeder(&d).await;
+    let m = manager(&d);
+    m.set_torrent_options(local_torrents(vec![seed_addr]));
+    let moving = |m: &Manager, id: u64| job(m, id).torrent.unwrap().moving;
+
+    let id = add_t(&m, &bytes, &d.join("dl"), None, 0.0);
+    wait_for("downloaded", || job(&m, id).state == State::Done && !running(&m, id)).await;
+    assert!(m.move_torrent(id, "relative").is_err());
+    m.move_torrent(id, &d.join("moved").display().to_string()).unwrap();
+    wait_for("moved", || !moving(&m, id)).await;
+    let to = d.join("moved").join("movie");
+    assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), a);
+    assert_eq!(std::fs::read(to.join("b.bin")).unwrap(), b);
+    assert!(!d.join("dl").join("movie").exists(), "the old folder, left empty, goes");
+    let j = job(&m, id);
+    assert_eq!((j.state, PathBuf::from(&j.out)), (State::Done, to.clone()));
+    assert_eq!(j.torrent.unwrap().move_error, None);
+
+    // b.bin is already at the new place: nothing moves.
+    let full = d.join("full").join("movie");
+    std::fs::create_dir_all(&full).unwrap();
+    std::fs::write(full.join("b.bin"), b"other").unwrap();
+    m.move_torrent(id, &d.join("full").display().to_string()).unwrap();
+    wait_for("refused", || !moving(&m, id)).await;
+    let err = job(&m, id).torrent.unwrap().move_error.expect("an error");
+    assert!(err.contains("already there"), "{err}");
+    assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), a);
+    assert!(!full.join("a.bin").exists());
+    assert_eq!(PathBuf::from(job(&m, id).out), to);
+    m.remove(id);
+    wait_for("removed", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
+
+    // Moved while it downloads (slowly, so it is still running).
+    m.set_torrent_limits(SpeedLimits { down: Some(1024 * 1024), up: None }).unwrap();
+    let id = add_t(&m, &bytes, &d.join("dl2"), None, 0.0);
+    wait_for("started", || job(&m, id).done >= 512 * 1024).await;
+    m.move_torrent(id, &d.join("moved2").display().to_string()).unwrap();
+    assert!(moving(&m, id));
+    wait_for("finished at the new place", || job(&m, id).state == State::Done && !running(&m, id)).await;
+    let to = d.join("moved2").join("movie");
+    assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), a);
+    assert_eq!(std::fs::read(to.join("b.bin")).unwrap(), b);
+    assert!(!d.join("dl2").join("movie").exists());
+    seed.stop().await;
+}
+
 /// Priorities: files of high priority download first, set before starting or while
 /// running. (librqbit takes files one after another, so the order shows.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1725,7 +1777,8 @@ async fn downloads_move_in_the_queue_and_the_first_starts_first() {
 async fn a_changed_address_keeps_what_was_downloaded_and_duplicates_are_found() {
     let d = dir("new-address");
     const SIZE: usize = 2 * 1024 * 1024;
-    let (url, srv) = server(SIZE, 2).await;
+    // Slow enough that it can't finish between reaching half and the pause.
+    let (url, srv) = server(SIZE, 10).await;
     let m = manager(&d);
     let id = add(&m, &url);
     assert_eq!(m.duplicate(&url).map(|j| j.id), Some(id));
