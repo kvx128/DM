@@ -19,7 +19,7 @@ pub use engine::{
     RampMode, ServerSpeed, Summary, DATA_CAP_REACHED,
 };
 pub use journal::{journal_path, part_path};
-pub use links::{discover, Link, LinkInfo};
+pub use links::{discover, global_ipv6, Link, LinkInfo};
 pub use ratelimit::RateLimit;
 
 /// Install the TLS crypto provider dm's HTTPS uses (ring). Done before any download; call

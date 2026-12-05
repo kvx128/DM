@@ -868,6 +868,22 @@ impl Session {
                         },
                     );
                 }
+                // dm patch: IPv6 peers (see `ListenerOptions::dm_ipv6`).
+                if let Some(tcp6) = listen.dm_ipv6_tcp.take() {
+                    let max_pending_incoming_handshake_checks =
+                        listen.max_pending_incoming_handshake_checks;
+                    session.spawn(
+                        debug_span!(parent: session.rs(), "tcp6_listen", addr = ?tcp6.inner.bind_addr()),
+                        "tcp6_listen",
+                        {
+                            let this = session.clone();
+                            async move {
+                                this.task_listener(tcp6, max_pending_incoming_handshake_checks)
+                                    .await
+                            }
+                        },
+                    );
+                }
                 if let Some(utp) = listen.utp_socket.take() {
                     let max_pending_incoming_handshake_checks =
                         listen.max_pending_incoming_handshake_checks;

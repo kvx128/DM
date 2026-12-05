@@ -474,7 +474,7 @@ fn categories_by_extension() {
 // ---------------------------------------------------------------------------
 
 use crate::torrents::{NewTorrent, Source};
-use librqbit::{ListenerOptions, SessionOptions};
+use librqbit::{ListenerOptions, ManagedTorrent, SessionOptions};
 
 fn local_session_opts() -> SessionOptions {
     SessionOptions {
@@ -533,6 +533,7 @@ fn local_torrents(peers: Vec<SocketAddr>) -> TorrentOptions {
         dht: false,
         trackers: false,
         listen_ip: Some("127.0.0.1".parse().unwrap()),
+        listen_ip6: None,
         initial_peers: peers,
     }
 }
@@ -949,6 +950,77 @@ async fn torrents_saved_in_the_watch_folder_are_added() {
     seed.stop().await;
 }
 
+/// A session of librqbit's own on [::1] for the "movie" torrent: seeding the files in
+/// `seed/movie` if `folder` is None, else downloading into it from `peers`.
+async fn v6_session(d: &Path, bytes: &[u8], folder: Option<PathBuf>, peers: Vec<SocketAddr>) -> (Arc<Session>, Arc<ManagedTorrent>) {
+    let so = SessionOptions {
+        ipv4_only: false,
+        listen: Some(ListenerOptions { listen_addr: "[::1]:0".parse().unwrap(), ipv4_only: false, ..Default::default() }),
+        ..local_session_opts()
+    };
+    let s = Session::new_with_opts(d.join("v6"), so).await.unwrap();
+    let out = folder.clone().unwrap_or_else(|| d.join("seed").join("movie"));
+    let opts = AddTorrentOptions {
+        output_folder: Some(out.display().to_string()),
+        overwrite: true,
+        initial_peers: (!peers.is_empty()).then_some(peers),
+        ..Default::default()
+    };
+    let h = s.add_torrent(AddTorrent::from_bytes(bytes.to_vec()), Some(opts)).await.unwrap().into_handle().unwrap();
+    if folder.is_none() {
+        wait_for("the IPv6 seeder checked its files", || h.stats().finished).await;
+    }
+    (s, h)
+}
+
+/// IPv6 peers: with IPv6 on, dm downloads from a peer at an IPv6 address and takes
+/// peers that connect over IPv6; a connection sent to an address that isn't the
+/// network's own is dropped. (All over [::1].)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrents_reach_ipv6_peers_both_ways() {
+    let d = dir("t-ipv6");
+    let (bytes, seed, ..) = seeder(&d).await;
+    seed.stop().await;
+    let (s6, _) = v6_session(&d, &bytes, None, vec![]).await;
+    let s6_addr = s6.listen_addr().unwrap();
+    assert!(s6_addr.is_ipv6(), "{s6_addr}");
+    let m = manager(&d);
+    let opts = |v6: Option<&str>| TorrentOptions { listen_ip6: v6.map(|a| a.parse().unwrap()), ..local_torrents(vec![s6_addr]) };
+
+    // IPv6 off: the only peer is never tried.
+    m.set_torrent_options(opts(None));
+    let id = add_t(&m, &bytes, &d.join("dl"), None, 1.0);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(job(&m, id).done, 0, "no IPv6 peer while IPv6 is off");
+    m.pause(id);
+    wait_for("stopped", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
+
+    // On: it downloads from it, then shares (ratio 1).
+    m.set_torrent_options(opts(Some("::1")));
+    m.resume(id);
+    wait_for("downloaded over IPv6", || job(&m, id).state == State::Done && running(&m, id)).await;
+    s6.stop().await;
+
+    // A peer connecting to dm over IPv6 gets the files.
+    let port = m.view().listening.expect("dm listens");
+    let (l1, h1) = v6_session(&d, &bytes, Some(d.join("leech1")), vec![SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))]).await;
+    wait_for("the IPv6 peer downloaded from dm", || h1.stats().finished).await;
+    l1.stop().await;
+
+    // Allowed only on another address: the same connection is dropped. (It shared its
+    // ratio with that peer: a higher one starts it again.)
+    m.pause(id);
+    wait_for("stopped", || m.swarm.try_lock().is_ok_and(|s| s.is_none())).await;
+    m.set_torrent_options(opts(Some("2001:db8::1")));
+    m.set_seeding(id, SeedRule { ratio: 10.0, time: None }).unwrap();
+    wait_for("sharing again", || running(&m, id) && m.view().listening.is_some()).await;
+    let port = m.view().listening.unwrap();
+    let (l2, h2) = v6_session(&d, &bytes, Some(d.join("leech2")), vec![SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))]).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(h2.stats().progress_bytes, 0, "a connection to an address not allowed got data");
+    l2.stop().await;
+}
+
 /// Priorities: files of high priority download first, set before starting or while
 /// running. (librqbit takes files one after another, so the order shows.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1333,6 +1405,53 @@ async fn bound_session_starts_on_a_real_network() {
     let addr = s.listen_addr().expect("listens");
     assert_eq!(addr.ip(), std::net::IpAddr::V4(net.ip), "listens on {} only", net.name);
     s.stop().await;
+}
+
+/// On the real network (local traffic only: no DHT, trackers or UPnP): two sessions
+/// bound to it find each other by local peer discovery alone, and the IPv6 listener
+/// keeps a connection sent to the network's own global address but drops one sent to
+/// [::1]. Needs a network with IPv6: `cargo test -p dm-app -- --ignored lsd_and_ipv6`
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs a real network with IPv6"]
+async fn lsd_and_ipv6_on_a_real_network() {
+    use tokio::io::AsyncReadExt;
+    let d = dir("t-lsd");
+    let (bytes, seed, ..) = seeder(&d).await;
+    seed.stop().await;
+    let net = dm_core::discover()
+        .into_iter()
+        .filter(|n| n.usable && !looks_mobile(n))
+        .find_map(|n| Some(torrents::Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone() }))
+        .expect("a non-mobile network");
+    let global = *dm_core::global_ipv6(net.index).first().expect("the network has IPv6");
+    let opts = TorrentOptions { dht: false, trackers: false, ..TorrentOptions::default() };
+    let off = Listen { port: None, upnp: false };
+    let a = torrents::new_session(&net, &opts, SpeedLimits::default(), off, d.join("a"), None).await.unwrap();
+    let add = |folder: PathBuf| AddTorrentOptions { output_folder: Some(folder.display().to_string()), overwrite: true, ..Default::default() };
+    a.add_torrent(AddTorrent::from_bytes(bytes.clone()), Some(add(d.join("seed").join("movie")))).await.unwrap();
+    let port = a.listen_addr().unwrap().port();
+
+    // IPv6: kept when sent to the network's address (it waits for a handshake), dropped
+    // when sent to [::1].
+    let mut buf = [0u8; 1];
+    let mut kept = tokio::net::TcpStream::connect((global, port)).await.expect("connects over IPv6");
+    let r = tokio::time::timeout(Duration::from_secs(2), kept.read(&mut buf)).await;
+    assert!(r.is_err(), "the connection to {global} was dropped: {r:?}");
+    let mut other = tokio::net::TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await.expect("the system accepts it");
+    let r = tokio::time::timeout(Duration::from_secs(2), other.read(&mut buf)).await;
+    assert!(matches!(r, Ok(Ok(0)) | Ok(Err(_))), "the connection to [::1] wasn't dropped: {r:?}");
+
+    // LSD: the second session knows no peer, yet finds the first.
+    let b = torrents::new_session(&net, &opts, SpeedLimits::default(), off, d.join("b"), None).await.unwrap();
+    let h = b.add_torrent(AddTorrent::from_bytes(bytes.clone()), Some(add(d.join("b").join("movie")))).await.unwrap().into_handle().unwrap();
+    let t = Instant::now();
+    while !h.stats().finished {
+        assert!(t.elapsed() < Duration::from_secs(60), "no peer found by LSD");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    println!("found by LSD and downloaded in {:?}", t.elapsed());
+    a.stop().await;
+    b.stop().await;
 }
 
 /// The DHT's nodes are saved (every minute) on the real network, so the next start

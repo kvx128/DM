@@ -1,5 +1,5 @@
 use std::{
-    net::{Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::Arc,
 };
 
@@ -19,6 +19,25 @@ pub(crate) struct ListenResult {
     pub addr: SocketAddr,
     pub announce_port: Option<u16>,
     pub max_pending_incoming_handshake_checks: usize,
+    /// dm patch: see `ListenerOptions::dm_ipv6`.
+    pub dm_ipv6_tcp: Option<DmFilteredTcp>,
+}
+
+/// dm patch: which local addresses an incoming connection may have been sent to.
+#[derive(Clone)]
+pub struct DmLocalFilter(pub Arc<dyn Fn(IpAddr) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for DmLocalFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DmLocalFilter")
+    }
+}
+
+/// dm patch: a TCP listener that drops connections sent to a local address its filter
+/// refuses (on Windows a listener on `[::]` takes them from every network).
+pub(crate) struct DmFilteredTcp {
+    pub(crate) inner: TcpListener,
+    pub(crate) allow: DmLocalFilter,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +76,11 @@ pub struct ListenerOptions {
     pub announce_port: Option<u16>,
     pub ipv4_only: bool,
     pub max_pending_incoming_handshake_checks: usize,
+    /// dm patch: also take IPv6 peers over TCP, on `[::]` (IPv6 only) and the same port
+    /// as the main listener, keeping only connections sent to an address the filter
+    /// accepts. A machine's IPv6 addresses change (temporary ones rotate), so one fixed
+    /// address wouldn't do.
+    pub dm_ipv6: Option<DmLocalFilter>,
 }
 
 impl Default for ListenerOptions {
@@ -70,6 +94,7 @@ impl Default for ListenerOptions {
             announce_port: None,
             ipv4_only: false,
             max_pending_incoming_handshake_checks: DEFAULT_MAX_PENDING_INCOMING_HANDSHAKE_CHECKS,
+            dm_ipv6: None,
         }
     }
 }
@@ -146,6 +171,25 @@ impl ListenerOptions {
             None
         };
 
+        let dm_ipv6_tcp = match self.dm_ipv6.take() {
+            Some(allow) if tcp_socket.is_some() => {
+                let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, listen_addr.port()));
+                let opts = BindOpts { request_dualstack: false, reuseport: false, device: bind_device };
+                match TcpListener::bind_tcp(addr, opts) {
+                    Ok(inner) => {
+                        info!("Listening on TCP {:?} for incoming IPv6 peers", inner.bind_addr());
+                        Some(DmFilteredTcp { inner, allow })
+                    }
+                    // No IPv6 here: IPv4 peers still come.
+                    Err(e) => {
+                        tracing::warn!("error listening on TCP {addr:?}: {e:#}");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+
         let announce_port = if let Some(p) = self.announce_port {
             Some(p)
         } else if listen_addr.ip().is_loopback() {
@@ -160,6 +204,7 @@ impl ListenerOptions {
             addr: listen_addr,
             enable_upnp_port_forwarding: self.enable_upnp_port_forwarding,
             max_pending_incoming_handshake_checks: self.max_pending_incoming_handshake_checks,
+            dm_ipv6_tcp,
         })
     }
 }
@@ -192,6 +237,30 @@ impl Accept for TcpListener {
         let (stream, addr) = self.accept().await.context("error accepting TCP")?;
         let (read, write) = stream.into_split();
         Ok((addr, (read, write)))
+    }
+}
+
+impl Accept for DmFilteredTcp {
+    const KIND: ConnectionKind = ConnectionKind::Tcp;
+    async fn accept(
+        &self,
+    ) -> anyhow::Result<(
+        SocketAddr,
+        (
+            impl AsyncReadVectored + Send + 'static,
+            impl AsyncWrite + Send + 'static,
+        ),
+    )> {
+        loop {
+            let (stream, addr) = self.inner.accept().await.context("error accepting TCP")?;
+            match stream.local_addr() {
+                Ok(local) if (self.allow.0)(local.ip()) => {
+                    let (read, write) = stream.into_split();
+                    return Ok((addr, (read, write)));
+                }
+                local => tracing::debug!(?addr, ?local, "dropped: sent to an address not allowed"),
+            }
+        }
     }
 }
 

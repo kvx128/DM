@@ -6,10 +6,10 @@
 //! over the chosen network and never fall onto the default route, which may be a phone.
 
 use librqbit::dht::DhtPersistenceConfig;
-use librqbit::{DhtSessionConfig, FolderBitVFactory, ListenerOptions, Magnet, ManagedTorrent, Session, SessionOptions};
+use librqbit::{DhtSessionConfig, DmLocalFilter, FolderBitVFactory, ListenerOptions, Magnet, ManagedTorrent, Session, SessionOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -180,13 +180,16 @@ pub struct TorrentOptions {
     pub trackers: bool,
     /// Address to accept peers on; the network's own address by default.
     pub listen_ip: Option<IpAddr>,
+    /// The IPv6 address to take IPv6 peers on (tests); by default any of the network's
+    /// own global IPv6 addresses, if it has any.
+    pub listen_ip6: Option<Ipv6Addr>,
     /// Peers every torrent is told about at the start (tests).
     pub initial_peers: Vec<SocketAddr>,
 }
 
 impl Default for TorrentOptions {
     fn default() -> Self {
-        TorrentOptions { bind: true, dht: true, trackers: true, listen_ip: None, initial_peers: Vec::new() }
+        TorrentOptions { bind: true, dht: true, trackers: true, listen_ip: None, listen_ip6: None, initial_peers: Vec::new() }
     }
 }
 
@@ -287,6 +290,20 @@ pub async fn new_session(
     // librqbit's HTTPS client (trackers) uses the rustls provider dm installs.
     dm_core::install_tls();
     let listen_ip = opts.listen_ip.unwrap_or(IpAddr::V4(net.ip));
+    // IPv6 peers, if the network has IPv6: they connect to whichever of its addresses
+    // they learnt (its temporary ones change), so the IPv6 listener is on [::] and keeps
+    // only connections sent to the network's own addresses, never another network's.
+    let ipv6: Option<DmLocalFilter> = match opts.listen_ip6 {
+        Some(a) => Some(DmLocalFilter(Arc::new(move |ip| ip == IpAddr::V6(a)))),
+        None if opts.bind && !dm_core::global_ipv6(net.index).is_empty() => {
+            let index = net.index;
+            Some(DmLocalFilter(Arc::new(move |ip| match ip {
+                IpAddr::V6(a) => dm_core::global_ipv6(index).contains(&a),
+                IpAddr::V4(_) => false,
+            })))
+        }
+        None => None,
+    };
     let so = SessionOptions {
         // The DHT's nodes are saved every minute while torrents run, so the next start
         // finds peers sooner than from the bootstrap servers alone.
@@ -308,10 +325,15 @@ pub async fn new_session(
             // on that interface); a 60 s lease, renewed while torrents run.
             enable_upnp_port_forwarding: listen.upnp && opts.bind,
             ipv4_only: true,
+            dm_ipv6: ipv6.clone(),
             ..Default::default()
         }),
-        ipv4_only: true,
-        disable_local_service_discovery: true,
+        // Peers at IPv6 addresses are tried (out of the network, like everything else),
+        // and the DHT works over both.
+        ipv4_only: ipv6.is_none(),
+        // Peers on the same network, found by multicast on it alone (only when bound to
+        // it: unbound, it would go out of every network).
+        disable_local_service_discovery: !opts.bind,
         // Fast resume: each torrent's pieces are noted, so a restart checks a sample of
         // them instead of reading every file again.
         fastresume: false,
@@ -582,6 +604,29 @@ mod windows_binding {
     /// A bound UDP socket also sends multicast (UPnP's search for the router) out of its
     /// network: IP_UNICAST_IF alone leaves multicast to the system's default interface,
     /// which could be a phone.
+    /// IPv6-only sockets (Windows' default, and the IPv6 peer listener) can be bound to
+    /// a network: they take IPV6_UNICAST_IF alone. The IPv4 option, which the patch set
+    /// on every IPv6 socket, made Windows refuse them (error 10022).
+    #[tokio::test]
+    async fn ipv6_only_sockets_are_bound_to_the_network() {
+        use windows_sys::Win32::Networking::WinSock::{IPPROTO_IPV6, IPV6_UNICAST_IF};
+        let index = dm_core::discover().into_iter().find(|n| n.ipv4.is_some()).map(|n| n.index).expect("a network");
+        let bd = BindDevice::new_from_name(&index.to_string()).unwrap();
+        let l = librqbit_dualstack_sockets::TcpListener::bind_tcp(
+            "[::]:0".parse().unwrap(),
+            BindOpts { device: Some(&bd), request_dualstack: false, ..Default::default() },
+        )
+        .expect("an IPv6-only listener bound to the network");
+        assert!(l.bind_addr().is_ipv6());
+        let s = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None).unwrap();
+        bd.bind_sref(&s, true).expect("an IPv6-only socket for an outgoing connection");
+        let (mut v, mut len) = (0u32, std::mem::size_of::<u32>() as i32);
+        // SAFETY: a live socket, and a u32 buffer whose size is passed along.
+        let r = unsafe { getsockopt(s.as_raw_socket() as usize, IPPROTO_IPV6, IPV6_UNICAST_IF, (&mut v as *mut u32).cast(), &mut len) };
+        assert_eq!(r, 0, "{}", std::io::Error::last_os_error());
+        assert_eq!(v, index, "sent out of the network");
+    }
+
     #[tokio::test]
     async fn udp_multicast_leaves_by_the_bound_network() {
         let index = dm_core::discover().into_iter().find(|n| n.ipv4.is_some()).map(|n| n.index).expect("a network with IPv4");

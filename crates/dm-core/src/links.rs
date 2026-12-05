@@ -1,7 +1,7 @@
 //! Network link discovery.
 
 use serde::Serialize;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// A network link the engine can pin connections to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +104,17 @@ pub fn discover() -> Vec<LinkInfo> {
         .collect();
     out.sort_by_key(|l| (!l.usable, l.name.clone()));
     out
+}
+
+/// An interface's global IPv6 addresses (2000::/3), now: the system adds and drops
+/// temporary ones as time goes by. Empty if it has none (or isn't there).
+pub fn global_ipv6(index: u32) -> Vec<Ipv6Addr> {
+    netdev::get_interfaces()
+        .into_iter()
+        .filter(|i| i.index == index)
+        .flat_map(|i| i.ipv6_addrs())
+        .filter(|a| a.segments()[0] & 0xe000 == 0x2000)
+        .collect()
 }
 
 /// Linux names no adapter; its kernel driver says what it is (`rndis_host`,

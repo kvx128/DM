@@ -69,7 +69,8 @@ impl BindDevice {
     /// one in host order). Works for TCP connects and for UDP sends from an unbound socket.
     /// An IPv6 socket may be dual-stack (it then also carries IPv4, which only the IPv4
     /// option binds), so it gets both, and fails if either can't be set: unbound traffic
-    /// would follow the default route.
+    /// would follow the default route. An IPv6-only socket (Windows' default) refuses
+    /// the IPv4 option, and carries no IPv4 to bind.
     #[cfg(windows)]
     pub fn bind_sref(&self, sref: &socket2::Socket, is_v6: bool) -> crate::Result<()> {
         use windows_sys::Win32::Networking::WinSock::{
@@ -77,6 +78,9 @@ impl BindDevice {
         };
         if is_v6 {
             set_u32(sref, IPPROTO_IPV6, IPV6_UNICAST_IF, self.index.get())?;
+            if v6_only(sref)? {
+                return Ok(());
+            }
         }
         set_u32(sref, IPPROTO_IP, IP_UNICAST_IF, self.index.get().to_be())
     }
@@ -91,9 +95,34 @@ impl BindDevice {
         };
         if is_v6 {
             set_u32(sref, IPPROTO_IPV6, IPV6_MULTICAST_IF, self.index.get())?;
+            if v6_only(sref)? {
+                return Ok(());
+            }
         }
         set_u32(sref, IPPROTO_IP, IP_MULTICAST_IF, self.index.get().to_be())
     }
+}
+
+/// dm patch: whether an IPv6 socket is IPv6-only (socket2's `only_v6()` panics on
+/// Windows, so the option is read here).
+#[cfg(windows)]
+fn v6_only(sref: &socket2::Socket) -> crate::Result<bool> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{IPPROTO_IPV6, IPV6_V6ONLY, SOCKET_ERROR, getsockopt};
+    let (mut v, mut len) = (0u32, std::mem::size_of::<u32>() as i32);
+    let r = unsafe {
+        getsockopt(
+            sref.as_raw_socket() as usize,
+            IPPROTO_IPV6,
+            IPV6_V6ONLY,
+            (&mut v as *mut u32).cast(),
+            &mut len,
+        )
+    };
+    if r == SOCKET_ERROR {
+        return Err(Error::BindDeviceSetDeviceError(std::io::Error::last_os_error()));
+    }
+    Ok(v != 0)
 }
 
 #[cfg(windows)]
