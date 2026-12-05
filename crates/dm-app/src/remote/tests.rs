@@ -226,9 +226,8 @@ async fn a_remote_session() {
     // The page: the window's own, told it is remote, with the browser kept on a short leash.
     let (code, head, page) = http(port, "GET", "/", &[], "").await.unwrap();
     assert_eq!(code, 200);
-    assert!(page.contains(r#"<script src="remote.js"></script><script src="app.js">"#));
+    assert!(page.contains(&format!("<head>\n  {REMOTE_MARK}")), "marked remote in the page itself");
     assert!(head.contains("content-security-policy: default-src 'self'") && head.contains("x-frame-options: deny"));
-    assert_eq!(http(port, "GET", "/remote.js", &[], "").await.unwrap().2, REMOTE_JS);
     assert_eq!(http(port, "GET", "/app.js", &[], "").await.unwrap().2, APP_JS);
 
     // Nothing without logging in.
@@ -287,7 +286,50 @@ async fn a_remote_session() {
     wait_until("closed", async || http(port2, "GET", "/", &[], "").await.is_none()).await;
 }
 
-/// A port already taken: Settings says so, and it listens once the port is free.
+/// One request on a connection kept open, as a browser keeps one for a page: the status,
+/// or None if dm closed the connection.
+async fn on_open(s: &mut tokio::net::TcpStream, port: u16, path: &str, token: &str) -> Option<u16> {
+    let req = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\n\r\n");
+    s.write_all(req.as_bytes()).await.ok()?;
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        s.read_exact(&mut b).await.ok()?;
+        head.push(b[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_lowercase();
+    let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).map_or(0, |v| v.trim().parse().unwrap());
+    let mut body = vec![0; len];
+    s.read_exact(&mut body).await.ok()?;
+    head.split(' ').nth(1)?.parse().ok()
+}
+
+/// A page left open elsewhere holds a connection open. When remote control moves to another
+/// port (or stops taking other devices), that connection is closed (axum closes idle ones
+/// when the server stops) or its next request is refused, and its login is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connection_kept_open_is_refused_after_a_change() {
+    let d = dir("kept");
+    let q = manager(&d, home());
+    let port = free_port();
+    q.set_remote(true, port, false, Some("correct horse".into())).unwrap();
+    tokio::spawn(run(q.clone()));
+    wait_until("listening", async || http(port, "GET", "/", &[], "").await.is_some()).await;
+    let (_, token) = login(port, "correct horse").await;
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    assert_eq!(on_open(&mut s, port, "/api/state", &token).await, Some(200));
+    assert_eq!(on_open(&mut s, port, "/api/state", &token).await, Some(200), "the same connection again");
+
+    let port2 = free_port();
+    q.set_remote(true, port2, false, None).unwrap();
+    let after = on_open(&mut s, port, "/api/state", &token).await;
+    assert!(matches!(after, None | Some(403)), "refused on the old connection: {after:?}");
+    wait_until("the new port", async || http(port2, "GET", "/", &[], "").await.is_some()).await;
+    let auth = format!("Bearer {token}");
+    assert_eq!(http(port2, "POST", "/api/state", &[("Authorization", &auth)], "").await.unwrap().0, 401, "logged out");
+}
+
+/// A port already taken: Settings says so, and another port can be chosen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_taken_port_is_reported() {
     let d = dir("taken");

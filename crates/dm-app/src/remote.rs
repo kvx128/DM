@@ -29,8 +29,9 @@ type Q = Arc<Manager>;
 const INDEX: &str = include_str!("../ui/index.html");
 const APP_JS: &str = include_str!("../ui/app.js");
 const STYLES: &str = include_str!("../ui/styles.css");
-/// Tells the page it is remote (it then calls the API, and never shows sample data).
-const REMOTE_JS: &str = "window.dmRemote = true;\n";
+/// Tells the page it is remote (it then calls the API, and never shows sample data). In
+/// the page itself, so the page can't load without it.
+const REMOTE_MARK: &str = r#"<meta name="dm-remote" content="1">"#;
 /// Requests up to this size (a .torrent file sent as base64 is the largest).
 const MAX_BODY: usize = 32 << 20;
 
@@ -122,9 +123,8 @@ impl axum::extract::connect_info::Connected<IncomingStream<'_, Guarded>> for Pee
 fn router(q: Q) -> Router {
     let names = Arc::new(own_names());
     Router::new()
-        .route("/", get(|| async { page(INDEX.replace(r#"<script src="app.js">"#, r#"<script src="remote.js"></script><script src="app.js">"#), "text/html") }))
+        .route("/", get(|| async { page(INDEX.replacen("<head>", &format!("<head>\n  {REMOTE_MARK}"), 1), "text/html") }))
         .route("/app.js", get(|| async { page(APP_JS.into(), "text/javascript") }))
-        .route("/remote.js", get(|| async { page(REMOTE_JS.into(), "text/javascript") }))
         .route("/styles.css", get(|| async { page(STYLES.into(), "text/css") }))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))

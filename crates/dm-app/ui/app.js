@@ -5,9 +5,9 @@
 // ---------------------------------------------------------------------------
 
 const tauri = window.__TAURI__;
-// dm's own server says so when it serves this page (remote control): the page then calls
+// dm's own server marks the page when it serves it (remote control): the page then calls
 // dm over HTTP. Opened any other way, it shows sample data.
-const remote = !tauri && window.dmRemote === true;
+const remote = !tauri && document.querySelector('meta[name="dm-remote"]')?.content === "1";
 const call = tauri ? (cmd, args) => tauri.core.invoke(cmd, args) : remote ? remoteBackend() : previewBackend();
 
 // ---------------------------------------------------------------------------
@@ -2331,7 +2331,8 @@ function fillRemote() {
   setText($("s-remote-note"), remote
     ? "You are using dm remotely. Remote control's settings are changed on the computer dm runs on."
     : (r.error ? `${r.error}. ` : r.on && r.addresses.length ? "Open one of these in a browser. " : "") +
-      "Other devices connect from home networks only (private addresses), never over a phone or mobile connection, and not over IPv6. " +
+      "Other devices connect from home networks only (private addresses), never over a phone or mobile connection, and not over IPv6; " +
+      "Windows may ask whether to let dm through its firewall (allow it on private networks). " +
       "It is plain HTTP: the password and everything you do cross the network unencrypted, so allow other devices only on a network you trust. " +
       "Whoever has the password can add downloads to any folder dm can write to, and share any file on this computer as a torrent.");
 }

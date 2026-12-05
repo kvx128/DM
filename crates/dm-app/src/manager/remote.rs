@@ -174,23 +174,27 @@ impl Manager {
         {
             return Err(format!("The password needs at least {MIN_PASSWORD} characters"));
         }
+        // (PBKDF2 takes a while: not while holding the queue.)
+        let verifier = password.map(|p| Verifier::new(&p));
         let mut g = self.lock();
-        if on && password.is_none() && g.remote.saved.verifier.is_none() {
+        if on && verifier.is_none() && g.remote.saved.verifier.is_none() {
             return Err("Choose a password first".into());
         }
         let r = &mut g.remote;
-        if let Some(p) = password {
-            r.saved.verifier = Some(Verifier::new(&p));
+        if let Some(v) = verifier {
+            r.saved.verifier = Some(v);
             r.auth = Auth::default();
         }
-        if !on {
-            r.auth.tokens.clear();
-        }
+        let was = r.bind();
         r.saved.on = on;
         r.saved.port = port;
         r.saved.others = others;
         r.error = None;
         let bind = r.bind();
+        // Off, or somewhere else: every login ends (a page kept open logs in again).
+        if bind != was {
+            r.auth.tokens.clear();
+        }
         r.tx.send_if_modified(|b| std::mem::replace(b, bind) != bind);
         self.save(&mut g);
         Ok(())
