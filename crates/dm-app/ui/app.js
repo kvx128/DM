@@ -1600,7 +1600,7 @@ function kvPairs(j) {
     ["Ratio", `${(j.ratio ?? 0).toFixed(2)} (${shareRule(j)})`],
     ["Time shared", fmtSecs(j.seeded_secs || 0)],
     ["Network", j.network || view.torrent_network || "none (waiting)"]);
-  else if (j.kind === "stream") pairs.push(["Stream", "HLS playlist: its segments joined into one file"]);
+  else if (j.kind === "stream") pairs.push(["Stream", "HLS or DASH: its segments joined into one file"]);
   else pairs.push(["Servers", String(1 + (j.mirrors || []).length)]);
   if (j.note) pairs.push(["Note", j.note, "wrap full"]);
   if ((j.sends || []).length) pairs.push(["From the browser", `sends its ${j.sends.join(", ")} to ${hostOf(j.url)}`, "wrap full"]);
@@ -2022,11 +2022,11 @@ function caughtFor(url) {
   return add.caught && add.caught.url === url ? add.caught : null;
 }
 
-// An HLS playlist: downloaded as a video stream (see stream.rs). Known by its address,
+// An HLS playlist or a DASH manifest: downloaded as a video stream (see stream.rs). Known by its address,
 // or by the type the browser saw for it.
 function isStreamUrl(url) {
-  if (/mpegurl/i.test(caughtFor(url)?.mime || "")) return true;
-  try { return /\.m3u8?$/i.test(new URL(url).pathname); } catch { return false; }
+  if (/mpegurl|dash\+xml/i.test(caughtFor(url)?.mime || "")) return true;
+  try { return /\.(m3u8?|mpd)$/i.test(new URL(url).pathname); } catch { return false; }
 }
 
 function updateAddFile() {
@@ -2037,7 +2037,7 @@ function updateAddFile() {
   $("a-sha-field").hidden = stream;
   let name = fileNameOf(url) && (caughtFor(url)?.file_name || fileNameOf(url));
   // Saved as a video (.ts or .mp4, by what the stream holds).
-  if (name && stream) name = name.replace(/\.m3u8?$/i, ".mp4");
+  if (name && stream) name = name.replace(/\.(m3u8?|mpd)$/i, ".mp4");
   setText($("a-name"), name || "Paste or type a link");
   const cat = name ? categoryOf(name) : "Other";
   setText($("a-cat-icon"), name ? catIcon(cat) : "🔗");
@@ -2238,7 +2238,7 @@ async function inspectStream(url, token) {
   q.hidden = true;
   note.hidden = true;
   status.classList.remove("error-text");
-  status.replaceChildren(el("span", "spin"), " reading the playlist…");
+  status.replaceChildren(el("span", "spin"), " reading the stream…");
   try {
     const r = await call("inspect_stream", { url, browser: caughtFor(url)?.token ?? null });
     if (token !== add.token) return;
@@ -3050,7 +3050,7 @@ function previewBackend() {
         return { network: "Sample network A", results: a.urls.map((u, i) => ({ url: u, ok: !u.includes("two"), problem: u.includes("two") ? "HTTP 404" : null,
           size: 70254592, ttfb_ms: 80 + i * 60, bps: 30e6 / (i + 1) })) };
       case "add": { const id = Math.max(0, ...s.jobs.map((j) => j.id)) + 1; const stream = !!a.download.stream;
-        const name = (fileNameOf(a.download.url) || "download").replace(/\.m3u8?$/i, stream ? ".mp4" : "$&");
+        const name = (fileNameOf(a.download.url) || "download").replace(/\.(m3u8?|mpd)$/i, stream ? ".mp4" : "$&");
         s.jobs.push({ id, kind: stream ? "stream" : "http", parts: stream ? [0, 189] : undefined, name, category: categoryOf(name), url: a.download.url, mirrors: a.download.mirrors, sha256: a.download.sha256, out: `${s.folder}\\${name}`,
           state: "queued", error: null, total: null, done: 0, bps: 0, eta: null, added: Date.now() / 1000, completed: null, active_secs: 0, finished: null, nets: [], sources: [] });
         return id; }

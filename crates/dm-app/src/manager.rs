@@ -1475,11 +1475,11 @@ impl Manager {
         let url = d.url.trim().to_string();
         let name = dm_core::naming::file_name_from_url(&url).ok_or("The address must start with http:// or https://")?;
         let name = d.file_name.as_deref().and_then(dm_core::naming::safe_file_name).unwrap_or(name);
-        let is_stream = d.stream || d.quality.is_some() || dm_core::hls::is_playlist_url(&url);
+        let is_stream = d.stream || d.quality.is_some() || dm_core::stream::is_stream_url(&url);
         // A stream's file is a video: named so (its real extension, .ts or .mp4, is set
         // when it's joined), so it goes where videos go.
         let name = match name.rsplit_once('.') {
-            Some((stem, ext)) if is_stream && (ext.eq_ignore_ascii_case("m3u8") || ext.eq_ignore_ascii_case("m3u")) => format!("{stem}.mp4"),
+            Some((stem, ext)) if is_stream && ["m3u8", "m3u", "mpd"].iter().any(|e| ext.eq_ignore_ascii_case(e)) => format!("{stem}.mp4"),
             _ => name,
         };
         if is_stream && (!d.mirrors.iter().all(|m| m.trim().is_empty()) || d.sha256.as_deref().is_some_and(|s| !s.trim().is_empty())) {
@@ -2956,7 +2956,7 @@ impl Manager {
         let (url, out, me, stream) = (j.url.clone(), j.out.clone(), self.me.clone(), j.stream.clone());
         j.task = Some(self.rt.spawn(async move {
             let r = match stream {
-                Some(s) => dm_core::hls::download(&url, &out, &links, opts, s.quality).await,
+                Some(s) => dm_core::stream::download(&url, &out, &links, opts, s.quality).await,
                 None => dm_core::download(&url, &out, &links, opts).await,
             };
             if let Some(m) = me.upgrade() {

@@ -76,9 +76,11 @@ async function found() {
     name.title = f.url;
     const info = document.createElement("div");
     info.className = "muted small";
-    const why = f.live ? "live: dm downloads only finished videos" : f.drm ? "protected (DRM): dm can't download it" : null;
-    const bits = f.kind === "hls"
-      ? ["Stream", f.master ? `${f.qualities} qualities${f.height ? `, up to ${f.height}p` : ""}` : null, fmtLength(f.duration), why]
+    const why = f.live ? "live: dm downloads only finished videos"
+      : f.drm ? "protected (DRM): dm can't download it"
+      : f.stitched ? "made of several parts (such as ads): dm can't download it" : null;
+    const bits = f.kind !== "media"
+      ? ["Stream", f.qualities ? `${f.qualities} ${f.qualities === 1 ? "quality" : "qualities"}${f.height ? `, up to ${f.height}p` : ""}` : null, fmtLength(f.duration), why]
       : [/^audio/i.test(f.mime) ? "Sound file" : "Video file", fmtSize(f.size)];
     info.textContent = bits.filter(Boolean).join(" · ");
     what.append(name, info);

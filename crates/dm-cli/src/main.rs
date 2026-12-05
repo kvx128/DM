@@ -65,8 +65,9 @@ enum Cmd {
         /// network still reaches the proxy over itself.
         #[arg(long, value_name = "URL")]
         proxy: Option<String>,
-        /// For a video stream (an HLS .m3u8 playlist): which of its qualities, by place in
-        /// the master playlist from 0 (default: the highest bandwidth)
+        /// For a video stream (an HLS .m3u8 playlist or a DASH .mpd manifest): which of its
+        /// video qualities, by place in the playlist or manifest from 0 (default: the
+        /// highest bandwidth)
         #[arg(long, value_name = "N")]
         quality: Option<usize>,
     },
@@ -159,9 +160,9 @@ async fn get(a: GetArgs) -> Result<()> {
         proxy,
         quality,
     } = a;
-    let stream = dm_core::hls::is_playlist_url(&url) || quality.is_some();
+    let stream = dm_core::stream::is_stream_url(&url) || quality.is_some();
     if stream && (!mirrors.is_empty() || sha256.is_some()) {
-        bail!("--mirror and --sha256 don't apply to video streams (.m3u8)");
+        bail!("--mirror and --sha256 don't apply to video streams (.m3u8, .mpd)");
     }
     for m in &mirrors {
         file_name_from_url(m).with_context(|| format!("bad mirror {m:?}"))?;
@@ -214,7 +215,7 @@ async fn get(a: GetArgs) -> Result<()> {
     let summary = tokio::select! {
         r = async {
             if stream {
-                dm_core::hls::download(&url, &out, &links, opts, quality).await
+                dm_core::stream::download(&url, &out, &links, opts, quality).await
             } else {
                 dm_core::download(&url, &out, &links, opts).await
             }

@@ -275,7 +275,7 @@ fn on_message(app: &AppHandle, req: Request) -> Reply {
             Ok(v) => {
                 let name = v.file_name.clone().or_else(|| dm_core::naming::file_name_from_url(&v.url)).unwrap_or_default();
                 // A video stream the extension found on a page comes with its playlist's type.
-                let stream = v.mime.as_deref().is_some_and(dm_core::hls::is_playlist_mime);
+                let stream = v.mime.as_deref().is_some_and(dm_core::stream::is_stream_mime);
                 let d = NewDownload { url: v.url, browser: Some(v.token), file_name: v.file_name, stream, ..Default::default() };
                 match q.add(d) {
                     Ok(_) => {

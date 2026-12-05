@@ -87,7 +87,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Scheduler:** allow downloads only in a daily time window (for example 23:00–06:00 for a night-time data offer), and when the queue is done, quit dm, or put the computer to sleep or shut it down (after a minute's warning you can cancel).
 - **Notifications** when a download finishes or fails.
 - **Tray:** closing the window keeps dm downloading in the tray, with pause all, resume all and quit. dm can start when you sign in, in the tray.
-- **Video streams (HLS):** paste a `.m3u8` address and dm downloads its segments over all your networks and joins them into one `.ts` or `.mp4` file. Pick the quality in the add dialog; segments encrypted with a plain AES-128 key are decrypted; an interrupted stream resumes. Sound kept as a separate stream is joined with ffmpeg if you have it installed, otherwise saved beside the video. Live streams and DRM-protected streams are refused.
+- **Video streams (HLS and DASH):** paste a `.m3u8` or `.mpd` address and dm downloads its segments over all your networks and joins them into one `.ts`, `.mp4` or `.webm` file. Pick the quality in the add dialog; segments encrypted with a plain AES-128 key are decrypted; an interrupted stream resumes. Sound kept as a separate stream is joined with ffmpeg if you have it installed, otherwise saved beside the video. Live streams, DRM-protected streams and DASH manifests stitched from several parts (such as ads) are refused.
 - **Quick to add:** paste a link with Ctrl+V, or drop a `.torrent` file on the window. Paste many links at once, or a numbered range such as `photo[001-120].jpg`. Copy a link to a file in any program and dm offers to download it. File names never clash with existing files.
 - **Remote control:** open dm's own page in a browser on this computer, or on a phone or laptop at home, with a password (off until you turn it on in Settings). Other devices connect from private addresses only, never over a phone or mobile connection. It is plain HTTP, so allow other devices only on a network you trust. Windows may ask whether to let dm through its firewall: allow it on private networks. Scripts can use the same API (`POST /api/<command>` with a token from `POST /api/login`).
 - **Light and dark themes**, following the system.
@@ -121,7 +121,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
   - it skips sites and file types you list;
   - it adds **Download with dm** to the right-click menu;
   - it sends magnet links and `.torrent` links to dm;
-  - it lists the video streams (HLS) and video files a page plays, with their qualities and length; one click sends one to dm, with the page's cookies, Referer and Origin. Live and DRM-protected streams are shown but not offered.
+  - it lists the video streams (HLS and DASH) and video files a page plays, with their qualities and length; one click sends one to dm, with the page's cookies, Referer and Origin. Live and DRM-protected streams are shown but not offered.
 - **Logged-in downloads work:**
   - the site's cookies, Referer and User-Agent go with the link, but only to that exact URL, never to a mirror;
   - on Windows, cookies kept for later are encrypted so only your user account can read them.

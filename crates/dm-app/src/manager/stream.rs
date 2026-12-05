@@ -15,7 +15,7 @@ impl Manager {
     /// What a stream's playlist offers (its qualities, length), and whether dm can
     /// download it at all, asked over the network used for lookups. A link caught in the
     /// browser sends the browser's headers.
-    pub async fn inspect_stream(&self, url: &str, browser: Option<u64>) -> Result<(String, dm_core::hls::StreamInfo), String> {
+    pub async fn inspect_stream(&self, url: &str, browser: Option<u64>) -> Result<(String, dm_core::stream::StreamInfo), String> {
         let url = url.trim();
         dm_core::naming::file_name_from_url(url).ok_or("The address must start with http:// or https://")?;
         let (link, opts) = {
@@ -28,7 +28,7 @@ impl Manager {
             };
             (link, opts)
         };
-        let info = dm_core::hls::inspect(url, std::slice::from_ref(&link), opts).await.map_err(|e| e.to_string())?;
+        let info = dm_core::stream::inspect(url, std::slice::from_ref(&link), opts).await.map_err(|e| e.to_string())?;
         Ok((link.name, info))
     }
 }

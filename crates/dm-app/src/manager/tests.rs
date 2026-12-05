@@ -3241,6 +3241,14 @@ async fn video_streams_are_joined_into_one_file_named_for_what_it_holds() {
     }
     files.push(("/live/index.m3u8".into(), pl.clone().into_bytes()));
     files.push(("/show/index.m3u8".into(), (pl + "#EXT-X-ENDLIST\n").into_bytes()));
+    // The same segments as one DASH quality, in a manifest.
+    let list: String = (0..segs.len()).map(|n| format!(r#"<SegmentURL media="../show/s{n}.ts"/>"#)).collect();
+    let mpd = format!(
+        r#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT12S"><Period>
+        <AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="1"><SegmentList duration="2">{list}</SegmentList></Representation></AdaptationSet>
+        </Period></MPD>"#
+    );
+    files.push(("/dash/movie.mpd".into(), mpd.into_bytes()));
     let base_url = files_server(files).await;
     let d = dir("stream");
     let m = manager(&d);
@@ -3257,6 +3265,15 @@ async fn video_streams_are_joined_into_one_file_named_for_what_it_holds() {
     assert!(!dm_core::hls::parts_dir(&d.join("index.mp4")).exists(), "no segments left behind");
     let used: u64 = m.view().networks.iter().map(|n| n.used).sum();
     assert!(used >= segs.concat().len() as u64, "data use counted: {used}");
+
+    // A DASH manifest, likewise.
+    let dash = add(&m, &format!("{base_url}/dash/movie.mpd"));
+    let j = job(&m, dash);
+    assert_eq!((j.kind, j.name.as_str(), j.category), ("stream", "movie.mp4", "Video"));
+    wait_for("done", || job(&m, dash).state == State::Done).await;
+    let j = job(&m, dash);
+    assert!(j.out.ends_with("movie.mp4"), "{}", j.out);
+    assert_eq!(std::fs::read(&j.out).unwrap(), segs.concat());
 
     // A live stream fails at once and isn't tried again: it would never finish.
     let live = add(&m, &format!("{base_url}/live/index.m3u8"));

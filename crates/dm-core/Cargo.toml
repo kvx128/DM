@@ -12,6 +12,7 @@ hex = "0.4.3"
 netdev = "0.48.1"
 # socks: SOCKS5 proxies the user sets (and, on Android, the per-network proxies).
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "socks"] }
+roxmltree = "0.21"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

@@ -6,6 +6,7 @@
 
 mod engine;
 mod fileio;
+pub mod dash;
 pub mod hls;
 mod journal;
 pub mod links;
@@ -14,6 +15,7 @@ pub mod naming;
 #[cfg(any(target_os = "android", test))]
 pub mod pinned;
 pub mod ratelimit;
+pub mod stream;
 
 pub use engine::{
     download, fetch, fetch_torrent, on_this_computer, proxy_on_this_computer, TorrentFile, Budget, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn,

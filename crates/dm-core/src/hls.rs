@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The largest playlist dm reads.
-const MAX_PLAYLIST: usize = 8 << 20;
+pub(crate) const MAX_PLAYLIST: usize = 8 << 20;
 
 // ---------------------------------------------------------------------------------------
 // Playlists
@@ -109,11 +109,11 @@ pub struct Init {
     pub key: Option<Key>,
 }
 
-fn bad(why: impl Into<String>) -> Error {
+pub(crate) fn bad(why: impl Into<String>) -> Error {
     Error::Protocol(why.into())
 }
 
-fn drm(what: &str) -> Error {
+pub(crate) fn drm(what: &str) -> Error {
     Error::Unsupported(format!("the stream is protected with DRM ({what}); dm doesn't download protected streams"))
 }
 
@@ -344,7 +344,7 @@ impl Master {
 // ---------------------------------------------------------------------------------------
 // Networks
 
-enum Fail {
+pub(crate) enum Fail {
     /// The network's data cap ran out.
     Capped,
     /// Worth trying again (on this network or another).
@@ -364,7 +364,7 @@ struct Net {
     disabled: Mutex<Option<String>>,
 }
 
-struct Fetcher {
+pub(crate) struct Fetcher {
     nets: Vec<Net>,
     opts: Options,
     /// Cookie and Authorization from `opts.headers`: sent only to the playlist's own
@@ -377,7 +377,7 @@ struct Fetcher {
 }
 
 impl Fetcher {
-    fn new(url: &Url, links: &[Link], opts: Options) -> Result<Self, Error> {
+    pub(crate) fn new(url: &Url, links: &[Link], opts: Options) -> Result<Self, Error> {
         if links.is_empty() {
             return Err(Error::NoLinks);
         }
@@ -413,11 +413,11 @@ impl Fetcher {
         Ok(Self { nets, opts, private, origin: url.clone(), keys: Default::default(), done_bytes: AtomicU64::new(0) })
     }
 
-    fn usable(&self) -> Vec<usize> {
+    pub(crate) fn usable(&self) -> Vec<usize> {
         (0..self.nets.len()).filter(|&i| self.nets[i].disabled.lock().unwrap().is_none()).collect()
     }
 
-    fn disable(&self, ni: usize, why: String) {
+    pub(crate) fn disable(&self, ni: usize, why: String) {
         self.nets[ni].disabled.lock().unwrap().get_or_insert(why);
     }
 
@@ -432,7 +432,7 @@ impl Fetcher {
     /// GET `url` (only `range` of it) on network `ni`. `segment`: the bytes are part of
     /// the result (counted in the progress); playlists and keys aren't. Every byte
     /// counts against the network's data cap and goes through the speed limits.
-    async fn get(&self, ni: usize, url: &Url, range: Option<Range>, max: usize, segment: bool) -> Result<(Vec<u8>, Url), Fail> {
+    pub(crate) async fn get(&self, ni: usize, url: &Url, range: Option<Range>, max: usize, segment: bool) -> Result<(Vec<u8>, Url), Fail> {
         use futures_util::StreamExt;
         let net = &self.nets[ni];
         let client = net.client.as_ref().ok_or_else(|| Fail::Again("no connection".into()))?;
@@ -505,7 +505,7 @@ impl Fetcher {
     }
 
     /// A playlist (or key), from the first network that gets it.
-    async fn get_any(&self, url: &Url, max: usize) -> Result<(Vec<u8>, Url), Error> {
+    pub(crate) async fn get_any(&self, url: &Url, max: usize) -> Result<(Vec<u8>, Url), Error> {
         let mut last = None;
         for ni in self.usable() {
             match self.get(ni, url, None, max, false).await {
@@ -599,6 +599,10 @@ pub async fn inspect(url: &str, links: &[Link], opts: Options) -> Result<StreamI
     let url = Url::parse(url).map_err(|_| bad("not a web address"))?;
     let f = Fetcher::new(&url, links, opts)?;
     let (top, _) = f.playlist(&url).await?;
+    inspect_from(&f, top).await
+}
+
+pub(crate) async fn inspect_from(f: &Fetcher, top: Playlist) -> Result<StreamInfo, Error> {
     let (qualities, best, media) = match top {
         Playlist::Media(m) => (Vec::new(), None, m),
         Playlist::Master(m) => {
@@ -634,7 +638,7 @@ pub async fn inspect(url: &str, links: &[Link], opts: Options) -> Result<StreamI
     })
 }
 
-fn live() -> Error {
+pub(crate) fn live() -> Error {
     Error::Unsupported("this is a live stream (its playlist has no end yet); dm downloads only finished videos".into())
 }
 
@@ -663,47 +667,60 @@ pub fn parts_dir(out: &Path) -> PathBuf {
 }
 
 /// One thing to fetch: a segment, or an initialization section.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Piece {
+    pub uri: Url,
+    pub range: Option<Range>,
+    pub key: Option<Key>,
+    /// A segment's media sequence number (an HLS key's IV when it gives none).
+    pub seq: u64,
+}
+
+/// A track (the video, or sound kept apart): what is joined, in order (an
+/// initialization section appears again wherever it is needed again).
+pub(crate) struct TrackPlan {
+    pub pieces: Vec<Piece>,
+    /// The joined file's extension.
+    pub ext: &'static str,
+}
+
 struct Item {
-    uri: Url,
-    range: Option<Range>,
-    key: Option<Key>,
-    seq: u64,
+    piece: Piece,
     file: PathBuf,
 }
 
-/// A track (the video, or sound kept apart): its items in the order they're joined.
+/// A track's pieces as items, each fetched once however often it is joined.
 struct Track {
     order: Vec<usize>,
-    /// The joined file's extension.
     ext: &'static str,
 }
 
-fn add_track(items: &mut Vec<Item>, dir: &Path, media: &Media, audio: bool) -> Track {
-    let mut inits: HashMap<(Url, Option<Range>), usize> = HashMap::new();
+fn add_track(items: &mut Vec<Item>, seen: &mut HashMap<Piece, usize>, dir: &Path, plan: TrackPlan) -> Track {
     let mut order = Vec::new();
+    for p in plan.pieces {
+        let i = *seen.entry(p.clone()).or_insert_with(|| {
+            let i = items.len();
+            items.push(Item { piece: p, file: dir.join(format!("{i}.seg")) });
+            i
+        });
+        order.push(i);
+    }
+    Track { order, ext: plan.ext }
+}
+
+/// An HLS playlist's segments, with each initialization section before the segments
+/// that use it.
+fn plan(media: &Media, audio: bool) -> TrackPlan {
+    let mut pieces = Vec::new();
     let mut last_map = None;
-    let push = |items: &mut Vec<Item>, uri: &Url, range, key: Option<Key>, seq| {
-        let i = items.len();
-        items.push(Item { uri: uri.clone(), range, key, seq, file: dir.join(format!("{i}.seg")) });
-        i
-    };
     for s in &media.segments {
         if s.map != last_map {
             if let Some(m) = &s.map {
-                let k = (m.uri.clone(), m.range);
-                let i = match inits.get(&k) {
-                    Some(&i) => i,
-                    None => {
-                        let i = push(items, &m.uri, m.range, m.key.clone(), 0);
-                        inits.insert(k, i);
-                        i
-                    }
-                };
-                order.push(i);
+                pieces.push(Piece { uri: m.uri.clone(), range: m.range, key: m.key.clone(), seq: 0 });
             }
             last_map = s.map.clone();
         }
-        order.push(push(items, &s.uri, s.range, s.key.clone(), s.seq));
+        pieces.push(Piece { uri: s.uri.clone(), range: s.range, key: s.key.clone(), seq: s.seq });
     }
     let fmp4 = media.segments[0].map.is_some();
     let seg_ext = media.segments[0].uri.path().rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
@@ -716,7 +733,18 @@ fn add_track(items: &mut Vec<Item>, dir: &Path, media: &Media, audio: bool) -> T
         (false, _, "ec3") => "ec3",
         _ => "ts",
     };
-    Track { order, ext }
+    TrackPlan { pieces, ext }
+}
+
+/// The extension of a video joined with its sound: WebM stays WebM, MP4 and MPEG-TS
+/// make MP4, anything else Matroska (which takes any codec).
+fn muxed_ext(video: &str, audio: &str) -> &'static str {
+    let mp4ish = |e: &str| ["mp4", "m4a", "ts", "aac", "mp3", "ac3", "ec3"].contains(&e);
+    match (video, audio) {
+        ("webm", "webm") => "webm",
+        (v, a) if mp4ish(v) && mp4ish(a) => "mp4",
+        _ => "mkv",
+    }
 }
 
 /// `out` with `ext`: an extension a stream's file could have (or the playlist's) is
@@ -725,7 +753,7 @@ fn with_ext(out: &Path, ext: &str, suffix: &str) -> PathBuf {
     let replace = out
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| ["m3u8", "m3u", "ts", "mp4", "m4a", "m4v", "aac", "mp3", "ac3", "ec3"].contains(&e.to_ascii_lowercase().as_str()));
+        .is_some_and(|e| ["m3u8", "m3u", "mpd", "ts", "mp4", "m4a", "m4v", "aac", "mp3", "ac3", "ec3"].contains(&e.to_ascii_lowercase().as_str()));
     let stem = if replace { out.with_extension("") } else { out.to_path_buf() };
     let mut s = stem.into_os_string();
     s.push(format!("{suffix}.{ext}"));
@@ -740,14 +768,20 @@ fn with_ext(out: &Path, ext: &str, suffix: &str) -> PathBuf {
 pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options, quality: Option<usize>) -> Result<Summary, Error> {
     let started = Instant::now();
     let url = Url::parse(url).map_err(|_| bad("not a web address"))?;
-    let progress = opts.progress.clone();
-    let interval = opts.progress_interval.max(Duration::from_millis(50));
-    let (overwrite, max_retries, retry_delay, conns) =
-        (opts.overwrite, opts.max_retries, opts.retry_delay, opts.connections_per_link.max(1));
     let f = Arc::new(Fetcher::new(&url, links, opts)?);
     let (top, _) = f.playlist(&url).await?;
     let ttfb = started.elapsed();
+    download_from(f, top, out, quality, started, ttfb).await
+}
 
+pub(crate) async fn download_from(
+    f: Arc<Fetcher>,
+    top: Playlist,
+    out: &Path,
+    quality: Option<usize>,
+    started: Instant,
+    ttfb: Duration,
+) -> Result<Summary, Error> {
     // The quality's segments, and its sound if that is apart.
     let (video, audio) = match top {
         Playlist::Media(m) => (m, None),
@@ -769,16 +803,34 @@ pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options, qual
     if !video.ended || audio.as_ref().is_some_and(|a| !a.ended) {
         return Err(live());
     }
+    fetch_and_join(f, out, plan(&video, false), audio.as_ref().map(|a| plan(a, true)), started, ttfb).await
+}
+
+/// Fetch a stream's tracks over the networks into [`parts_dir`]`(out)` (keeping what an
+/// earlier run fetched) and join them into the finished file(s).
+pub(crate) async fn fetch_and_join(
+    f: Arc<Fetcher>,
+    out: &Path,
+    video: TrackPlan,
+    audio: Option<TrackPlan>,
+    started: Instant,
+    ttfb: Duration,
+) -> Result<Summary, Error> {
+    let progress = f.opts.progress.clone();
+    let interval = f.opts.progress_interval.max(Duration::from_millis(50));
+    let (overwrite, max_retries, retry_delay, conns) =
+        (f.opts.overwrite, f.opts.max_retries, f.opts.retry_delay, f.opts.connections_per_link.max(1));
 
     // Where the segments wait, and what was already fetched before.
     let dir = parts_dir(out);
-    let mut items = Vec::new();
-    let vt = add_track(&mut items, &dir, &video, false);
-    let at = audio.as_ref().map(|a| add_track(&mut items, &dir, a, true));
+    let (mut items, mut seen) = (Vec::new(), HashMap::new());
+    let vt = add_track(&mut items, &mut seen, &dir, video);
+    let at = audio.map(|a| add_track(&mut items, &mut seen, &dir, a));
     let ffmpeg = at.is_some() && has_ffmpeg().await;
+    let joined = at.as_ref().map_or(vt.ext, |a| muxed_ext(vt.ext, a.ext));
     let finals: Vec<PathBuf> = match &at {
         None => vec![with_ext(out, vt.ext, "")],
-        Some(_) if ffmpeg => vec![with_ext(out, "mp4", "")],
+        Some(_) if ffmpeg => vec![with_ext(out, joined, "")],
         Some(a) => vec![with_ext(out, vt.ext, ""), with_ext(out, a.ext, ".audio")],
     };
     if let Some(p) = finals.iter().find(|p| !overwrite && p.exists()) {
@@ -789,7 +841,8 @@ pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options, qual
         let mut h = Sha256::new();
         for it in &items {
             // Not the query: signed addresses change from one visit to the next.
-            h.update(format!("{}{}|{:?}|{}\n", it.uri.host_str().unwrap_or(""), it.uri.path(), it.range, it.seq));
+            let p = &it.piece;
+            h.update(format!("{}{}|{:?}|{}\n", p.uri.host_str().unwrap_or(""), p.uri.path(), p.range, p.seq));
         }
         hex::encode(h.finalize())
     };
@@ -981,10 +1034,11 @@ async fn worker(f: Arc<Fetcher>, w: Arc<Work>, ni: usize, max_retries: u32, retr
 }
 
 async fn fetch_item(f: &Fetcher, it: &Item, ni: usize) -> Result<(), Fail> {
-    let (mut data, _) = f.get(ni, &it.uri, it.range, usize::MAX, true).await?;
-    if let Some(k) = &it.key {
+    let p = &it.piece;
+    let (mut data, _) = f.get(ni, &p.uri, p.range, usize::MAX, true).await?;
+    if let Some(k) = &p.key {
         let key = f.key(ni, &k.uri).await?;
-        decrypt(&mut data, &key, &k.iv.unwrap_or_else(|| sequence_iv(it.seq))).map_err(Fail::Fatal)?;
+        decrypt(&mut data, &key, &k.iv.unwrap_or_else(|| sequence_iv(p.seq))).map_err(Fail::Fatal)?;
     }
     // Whole or not at all: a file there is a finished item.
     let mut tmp = it.file.clone().into_os_string();
@@ -1024,7 +1078,7 @@ fn move_into(from: &Path, to: &Path, overwrite: bool) -> Result<(), Error> {
 
 /// Tests run as if ffmpeg had another name (one that isn't installed, say).
 #[cfg(test)]
-static FFMPEG: Mutex<&str> = Mutex::new("ffmpeg");
+pub(crate) static FFMPEG: Mutex<&str> = Mutex::new("ffmpeg");
 
 fn ffmpeg_cmd() -> std::process::Command {
     #[cfg(test)]
@@ -1052,11 +1106,12 @@ pub async fn has_ffmpeg() -> bool {
     .unwrap_or(false)
 }
 
-/// Join a video and its separate sound into `to` (an `.mp4`), copying the streams as
+/// Join a video and its separate sound into `to` (`.mp4`, `.webm` or `.mkv`), copying the streams as
 /// they are (nothing is re-encoded).
 fn mux(video: &Path, audio: &Path, to: &Path) -> Result<(), String> {
     let mut tmp = to.as_os_str().to_owned();
-    tmp.push(".dm-join.mp4");
+    // ffmpeg picks the container by the extension.
+    tmp.push(format!(".dm-join.{}", to.extension().and_then(|e| e.to_str()).unwrap_or("mp4")));
     let tmp = PathBuf::from(tmp);
     let out = ffmpeg_cmd()
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
@@ -1078,4 +1133,4 @@ fn mux(video: &Path, audio: &Path, to: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 #[path = "hls_tests.rs"]
-mod tests;
+pub(crate) mod tests;

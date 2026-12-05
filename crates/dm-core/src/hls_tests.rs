@@ -12,10 +12,10 @@ use axum::{
 };
 use std::net::{IpAddr, Ipv4Addr};
 
-const LO: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-const LO2: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+pub(crate) const LO: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+pub(crate) const LO2: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
 
-fn u(s: &str) -> Url {
+pub(crate) fn u(s: &str) -> Url {
     Url::parse(s).unwrap()
 }
 
@@ -162,27 +162,27 @@ fn file_names_follow_what_the_stream_holds() {
 // ---------------------------------------------------------------------------------------
 // A local server
 
-struct Req {
-    path: String,
-    cookie: Option<String>,
-    referer: Option<String>,
+pub(crate) struct Req {
+    pub(crate) path: String,
+    pub(crate) cookie: Option<String>,
+    pub(crate) referer: Option<String>,
 }
 
 #[derive(Default)]
-struct Srv {
-    files: Mutex<HashMap<String, Vec<u8>>>,
+pub(crate) struct Srv {
+    pub(crate) files: Mutex<HashMap<String, Vec<u8>>>,
     redirects: HashMap<String, String>,
     /// Paths answered with this status instead.
-    fail: Mutex<HashMap<String, u16>>,
-    log: Mutex<Vec<Req>>,
+    pub(crate) fail: Mutex<HashMap<String, u16>>,
+    pub(crate) log: Mutex<Vec<Req>>,
 }
 
 impl Srv {
-    fn put(&self, path: &str, data: impl Into<Vec<u8>>) {
+    pub(crate) fn put(&self, path: &str, data: impl Into<Vec<u8>>) {
         self.files.lock().unwrap().insert(path.into(), data.into());
     }
 
-    fn requests(&self, path: &str) -> usize {
+    pub(crate) fn requests(&self, path: &str) -> usize {
         self.log.lock().unwrap().iter().filter(|r| r.path == path).count()
     }
 }
@@ -216,7 +216,7 @@ async fn handle(State(s): State<Arc<Srv>>, uri: Uri, headers: HeaderMap) -> Resp
 }
 
 /// The server's address (`http://127.0.0.1:port`).
-async fn start(s: Arc<Srv>) -> String {
+pub(crate) async fn start(s: Arc<Srv>) -> String {
     let app = Router::new().fallback(handle).with_state(s);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
@@ -225,7 +225,7 @@ async fn start(s: Arc<Srv>) -> String {
 }
 
 /// Bytes that differ for every `seed`.
-fn data(seed: u8, len: usize) -> Vec<u8> {
+pub(crate) fn data(seed: u8, len: usize) -> Vec<u8> {
     (0..len).map(|i| (i as u32 * 31 + seed as u32 * 97) as u8 ^ seed).collect()
 }
 
@@ -236,11 +236,11 @@ fn out_path(name: &str) -> PathBuf {
     dir.join("video.m3u8")
 }
 
-fn opts() -> Options {
+pub(crate) fn opts() -> Options {
     Options { connections_per_link: 3, max_retries: 2, retry_delay: Duration::from_millis(10), ..Options::default() }
 }
 
-fn link() -> Vec<Link> {
+pub(crate) fn link() -> Vec<Link> {
     install();
     vec![Link::new("net", LO)]
 }
@@ -511,13 +511,13 @@ async fn separate_sound_without_ffmpeg_is_kept_as_its_own_file() {
 }
 
 /// Tests that depend on whether ffmpeg is found take turns.
-static FFMPEG_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static FFMPEG_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 // ---------------------------------------------------------------------------------------
 // Streams ffmpeg makes (CI installs ffmpeg on Linux and runs these)
 
 /// Serve the files of `dir` at `/`.
-async fn serve_dir(dir: &Path) -> (Arc<Srv>, String) {
+pub(crate) async fn serve_dir(dir: &Path) -> (Arc<Srv>, String) {
     let s = Arc::new(Srv::default());
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
@@ -527,7 +527,7 @@ async fn serve_dir(dir: &Path) -> (Arc<Srv>, String) {
     (s, base)
 }
 
-fn run(cmd: &str, args: &[&str], dir: &Path) -> String {
+pub(crate) fn run(cmd: &str, args: &[&str], dir: &Path) -> String {
     let o = std::process::Command::new(cmd).args(args).current_dir(dir).output().expect(cmd);
     assert!(o.status.success(), "{cmd} {args:?}: {}", String::from_utf8_lossy(&o.stderr));
     String::from_utf8_lossy(&o.stdout).into_owned()
@@ -549,7 +549,7 @@ fn make_stream(name: &str, extra: &[&str]) -> PathBuf {
 }
 
 /// (seconds, stream kinds) of a file, by ffprobe.
-fn probe(p: &Path) -> (f64, Vec<String>) {
+pub(crate) fn probe(p: &Path) -> (f64, Vec<String>) {
     let out = run(
         "ffprobe",
         &["-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json", &p.to_string_lossy()],
@@ -563,7 +563,7 @@ fn probe(p: &Path) -> (f64, Vec<String>) {
 
 /// MD5 of every decoded video frame (`input`: a file, or the source playlist, which
 /// ffmpeg reads itself).
-fn video_md5(input: &Path) -> String {
+pub(crate) fn video_md5(input: &Path) -> String {
     let input = input.to_string_lossy();
     let mut args = vec!["-v", "error"];
     if input.ends_with(".m3u8") {
@@ -575,7 +575,7 @@ fn video_md5(input: &Path) -> String {
     out.trim().to_string()
 }
 
-fn about(secs: f64, want: f64) -> bool {
+pub(crate) fn about(secs: f64, want: f64) -> bool {
     (secs - want).abs() < 0.3
 }
 

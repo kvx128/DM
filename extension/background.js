@@ -197,7 +197,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 // Video and sound on pages
 //
 // The extension watches the responses pages get (their addresses and content types,
-// never their contents) to spot HLS playlists and the files <video> and <audio>
+// never their contents) to spot video streams (HLS playlists and DASH manifests) and
+// the files <video> and <audio>
 // elements play, and lists them per tab in its popup. Nothing goes to dm until the
 // user picks one there. A playlist found is fetched once more, as the page did, to tell
 // its qualities and length, and whether dm can download it (not live, not DRM).
@@ -205,17 +206,19 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 const MAX_FOUND = 30;
 const MAX_PLAYLIST = 4 * MiB;
 const HLS_MIME = "application/vnd.apple.mpegurl";
+const DASH_MIME = "application/dash+xml";
 
 function header(d, name) {
   return (d.responseHeaders || []).find((h) => h.name.toLowerCase() === name)?.value || "";
 }
 
-/** "hls", "media" or null. Media only from <video>/<audio> elements: a player's own
+/** "hls", "dash", "media" or null. Media only from <video>/<audio> elements: a player's own
  *  requests for video (segments, DASH pieces) are parts, not files. */
 function kindOf(d, mime) {
   let path = "";
   try { path = new URL(d.url).pathname.toLowerCase(); } catch { return null; }
   if (/mpegurl/i.test(mime) || /\.m3u8?$/.test(path)) return "hls";
+  if (/dash\+xml/i.test(mime) || /\.mpd$/.test(path)) return "dash";
   if (d.type === "media" && /^(video|audio)\//i.test(mime) && !/mp2t|iso\.segment/i.test(mime) && !/\.(ts|m4s)$/.test(path)) return "media";
   return null;
 }
@@ -263,13 +266,41 @@ function describe(text, base) {
   return { ...out, duration, segments, live: !ended };
 }
 
-async function inspectPlaylist(url) {
+/** `PnDTnHnMn.nS` in seconds. */
+function isoSeconds(v) {
+  const m = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec((v || "").trim());
+  if (!m) return 0;
+  const [d, h, mi, s] = m.slice(1).map((x) => Number(x || 0));
+  return d * 86400 + h * 3600 + mi * 60 + s;
+}
+
+/** What a DASH manifest says: its video qualities, the tallest, its length; live, DRM
+ *  and several periods (parts stitched together, which dm doesn't download) marked.
+ *  Read with patterns: a service worker has no XML parser. */
+function describeDash(text) {
+  const mpd = text.match(/<(?:\w+:)?MPD\b[^>]*>/)?.[0];
+  if (!mpd) return { notPlaylist: true };
+  const reps = text.match(/<(?:\w+:)?Representation\b[^>]*>/g) || [];
+  const heights = [...text.matchAll(/<(?:\w+:)?(?:Representation|AdaptationSet)\b[^>]*\sheight="(\d+)"/g)].map((m) => Number(m[1]));
+  const video = reps.filter((r) => /\sheight="|mimeType="video\//.test(r)).length;
+  return {
+    parts: [],
+    qualities: video || null,
+    height: heights.length ? Math.max(...heights) : null,
+    duration: isoSeconds(mpd.match(/\smediaPresentationDuration="([^"]+)"/)?.[1]),
+    live: /\stype="dynamic"/.test(mpd),
+    drm: /<(?:\w+:)?ContentProtection\b/.test(text),
+    stitched: (text.match(/<(?:\w+:)?Period\b/g) || []).length > 1,
+  };
+}
+
+async function inspectPlaylist(url, kind) {
   try {
     const r = await fetch(url, { credentials: "include" });
     if (!r.ok) return {};
     const text = await r.text();
     if (text.length > MAX_PLAYLIST) return {};
-    return describe(text, r.url || url);
+    return kind === "dash" ? describeDash(text) : describe(text, r.url || url);
   } catch {
     return {};
   }
@@ -299,7 +330,7 @@ async function record(tabId, item) {
   if (!tab || (tab.incognito && !s.incognito)) return;
   let list = await foundIn(tabId);
   if (list.some((f) => f.url === item.url || (f.parts || []).includes(item.url))) return;
-  if (item.kind === "hls") Object.assign(item, await inspectPlaylist(item.url));
+  if (item.kind !== "media") Object.assign(item, await inspectPlaylist(item.url, item.kind));
   if (item.notPlaylist) return;
   // A master playlist stands for the playlists of its qualities and sound tracks.
   if (item.master) list = list.filter((f) => !item.parts.includes(f.url));
@@ -331,7 +362,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 function nameFrom(title, url, kind) {
   const clean = (title || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
   if (!clean) return null;
-  if (kind === "hls") return `${clean}.mp4`;
+  if (kind !== "media") return `${clean}.mp4`;
   const ext = (() => { try { return new URL(url).pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]; } catch { return null; } })();
   return ext ? `${clean}.${ext}` : null;
 }
@@ -354,9 +385,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       cookies: await cookiesFor(f.url, tab?.cookieStoreId),
       user_agent: navigator.userAgent,
       size: f.kind === "media" ? f.size : null,
-      mime: f.kind === "hls" ? HLS_MIME : f.mime || null,
+      mime: { hls: HLS_MIME, dash: DASH_MIME }[f.kind] || f.mime || null,
     });
-    await report(r, f.kind === "hls" ? "a video stream" : "a video");
+    await report(r, f.kind === "media" ? "a video" : "a video stream");
     return r;
   })().then(reply, (e) => reply({ ok: false, error: String(e) }));
   return true;
