@@ -3714,7 +3714,8 @@ async fn finished_archives_are_scanned_then_unpacked() {
     assert!(scan.clean && scan.by == if cfg!(windows) { "cmd" } else { "sh" }, "{a:?}");
     let u = a.unpacked.as_ref().unwrap();
     assert_eq!(u.path, d.join("pack").to_string_lossy());
-    assert_eq!((u.files, u.bytes, u.deleted), (2, 9, false));
+    // Two files and the folder "sub".
+    assert_eq!((u.files, u.bytes, u.deleted), (3, 9, false));
     assert_eq!(std::fs::read_to_string(d.join("pack").join("sub").join("b.txt")).unwrap(), "beta");
     assert!(d.join("pack.zip").is_file());
     assert!(a.error.is_none(), "{a:?}");
@@ -3728,7 +3729,7 @@ async fn finished_archives_are_scanned_then_unpacked() {
     // Kept with the queue.
     drop(m);
     let m = manager(&d);
-    assert_eq!(after_of(&m, id).unpacked.unwrap().files, 2);
+    assert_eq!(after_of(&m, id).unpacked.unwrap().files, 3);
     assert_eq!(m.view().after.settings, settings);
 }
 
@@ -3806,9 +3807,64 @@ async fn scans_and_unpacking_say_what_went_wrong() {
     assert!(m.scan_now(other).unwrap_err().contains("isn't there any more"));
     assert!(m.scan_now(9999).is_err());
 
-    // What a restart finds of work that was running.
-    let a = after::After { step: Some(after::Step::Unpacking), progress: Some(0.5), ..Default::default() }.interrupted();
+    // What a restart finds of work that was running: an unpack's work folder is cleared.
+    std::fs::create_dir_all(d.join("cut.dmunpack").join("in")).unwrap();
+    std::fs::write(d.join("cut.dmunpack").join("in").join("a.txt"), "part").unwrap();
+    let a = after::After { step: Some(after::Step::Unpacking), progress: Some(0.5), ..Default::default() }.interrupted(&d.join("cut.zip"));
     assert!(a.step.is_none() && a.progress.is_none() && a.error.unwrap().contains("right-click → Unpack"));
+    assert!(!d.join("cut.dmunpack").exists());
+    // A scan cut short leaves nothing to clear, and touches nothing.
+    std::fs::create_dir(d.join("scan.dmunpack")).unwrap();
+    let a = after::After { step: Some(after::Step::Scanning), ..Default::default() }.interrupted(&d.join("scan.zip"));
+    assert!(a.error.unwrap().contains("Scan for viruses") && d.join("scan.dmunpack").exists());
+}
+
+/// The queue's When-done action waits for a scan, and still comes when the scan's
+/// download is cleared from the list (the scan then stops).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clearing_a_download_being_scanned_lets_when_done_go_on() {
+    let d = dir("after-clear");
+    let base = file_server(b"bytes".to_vec()).await;
+    let m = manager(&d);
+    let quits = Arc::new(AtomicU64::new(0));
+    let q = quits.clone();
+    m.on_done(Arc::new(move |_| {
+        q.fetch_add(1, SeqCst);
+    }));
+    // Half a minute, the file named where it's ignored.
+    let slow = if cfg!(windows) {
+        ScanWith::Custom { program: "cmd".into(), args: "/c ping -n 30 127.0.0.1 >nul & rem {file}".into() }
+    } else {
+        ScanWith::Custom { program: "sh".into(), args: "-c \"sleep 30\" {file}".into() }
+    };
+    m.set_after(AfterSettings { scan: slow, ..Default::default() }).unwrap();
+    m.set_when_done(WhenDone::ShutDown);
+    let id = add(&m, &format!("{base}/file.bin"));
+    wait_for("scanning", || after_of(&m, id).step == Some(after::Step::Scanning)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(quits.load(SeqCst), 0, "the scan holds it back: {:?}", after_of(&m, id));
+    m.clear_done();
+    wait_for("when done", || quits.load(SeqCst) == 1).await;
+}
+
+/// "Then delete the archive" keeps it when something in it wasn't unpacked (a link):
+/// the archive is all that has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archive_with_entries_left_out_is_kept() {
+    let d = dir("after-keep");
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    z.start_file("pack/a.txt", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut z, b"a").unwrap();
+    z.add_symlink("pack/link", "a.txt", zip::write::SimpleFileOptions::default()).unwrap();
+    let base = file_server(z.finish().unwrap().into_inner()).await;
+    let m = manager(&d);
+    m.set_after(AfterSettings { unpack: true, delete_archive: true, scan: ScanWith::Off }).unwrap();
+    let id = add(&m, &format!("{base}/pack.zip"));
+    wait_for("unpacked", || settled(&m, id)).await;
+    let a = after_of(&m, id);
+    let u = a.unpacked.as_ref().unwrap();
+    assert!(u.skipped == 1 && !u.deleted && a.error.as_deref().unwrap_or("").contains("archive was kept"), "{a:?}");
+    assert!(d.join("pack.zip").is_file() && d.join("pack").join("a.txt").is_file());
 }
 
 #[test]
@@ -3846,6 +3902,22 @@ fn defenders_output_tells_a_threat_from_a_failure() {
     // Exit 2 as well, but it didn't scan: not a threat.
     let e = run("CmdTool: Failed with hr = 0x80004005.", 2).unwrap_err();
     assert!(e.contains("couldn't scan it") && e.contains("0x80004005") && e.ends_with("may be turned off"), "{e}");
+    // The threat's own line, not the report's heading above it.
+    let report = if cfg!(windows) {
+        "----- Threat information -----& echo Threat                  : Virus:DOS/EICAR_Test_File"
+    } else {
+        "----- Threat information -----'; echo 'Threat                  : Virus:DOS/EICAR_Test_File"
+    };
+    assert_eq!(run(report, 2).unwrap().detail.as_deref(), Some("Threat                  : Virus:DOS/EICAR_Test_File"));
+    // Output that isn't UTF-8 (cmd writes "é" in the console's code page) is still
+    // read: a failure, not a threat.
+    let e = run("CmdTool: Failed with hr = 0x80004005. See C:\\Users\\José\\MpCmdRun.log", 2).unwrap_err();
+    assert!(e.contains("couldn't scan it"), "{e}");
+    // A helper it leaves running with its output open doesn't hold the scan up.
+    let helper = if cfg!(windows) { "x& start /b ping -n 25 127.0.0.1" } else { "x'; sleep 25 & echo '" };
+    let t = Instant::now();
+    assert!(run(helper, 0).unwrap().clean);
+    assert!(t.elapsed() < Duration::from_secs(12), "{:?}", t.elapsed());
     // Some other code: a failure too.
     assert!(run("odd", 5).unwrap_err().contains("exit 5"));
     // Stopped.

@@ -10,7 +10,7 @@
 
 use super::*;
 use dm_core::unpack;
-use std::sync::OnceLock;
+use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Which scanner checks finished files.
@@ -98,8 +98,12 @@ pub struct UnpackedTo {
 }
 
 impl After {
-    /// As loaded after a restart: what was running then didn't finish.
-    pub(super) fn interrupted(mut self) -> Self {
+    /// As loaded after a restart: what was running then didn't finish. What an unpack
+    /// cut short left beside `archive` is cleared away.
+    pub(super) fn interrupted(mut self, archive: &Path) -> Self {
+        if self.step == Some(Step::Unpacking) {
+            unpack::remove_leftovers(archive);
+        }
         if let Some(step) = self.step.take() {
             self.progress = None;
             self.error = Some(match step {
@@ -128,12 +132,34 @@ pub struct Scanner {
     pub hint: Option<&'static str>,
 }
 
+/// How long what was found on this computer (the system's scanner, a RAR tool) is
+/// trusted before it's looked for again: Defender's updates move it, and a program
+/// installed while dm runs should be noticed.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
+
+/// `find`'s answer, kept in `cache` for [`LOOK_AGAIN`] (and while `still` says it's
+/// still there).
+fn cached<T: Clone>(cache: &StdMutex<Option<(Instant, T)>>, still: impl Fn(&T) -> bool, find: impl FnOnce() -> T) -> T {
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = c.as_ref()
+        && at.elapsed() < LOOK_AGAIN
+        && still(v)
+    {
+        return v.clone();
+    }
+    let v = find();
+    *c = Some((Instant::now(), v.clone()));
+    v
+}
+
 /// The system's scanner: Windows Defender on Windows (the newest platform's
-/// `MpCmdRun.exe`), else ClamAV's `clamscan` if it's installed. Looked for once.
-pub fn system_scanner() -> Option<&'static Scanner> {
-    static FOUND: OnceLock<Option<Scanner>> = OnceLock::new();
-    FOUND
-        .get_or_init(|| {
+/// `MpCmdRun.exe`), else ClamAV's `clamscan` if it's installed.
+pub fn system_scanner() -> Option<Scanner> {
+    static FOUND: StdMutex<Option<(Instant, Option<Scanner>)>> = StdMutex::new(None);
+    cached(
+        &FOUND,
+        |s| s.as_ref().is_none_or(|s| s.program.is_file()),
+        || {
             if cfg!(windows) {
                 let defender = defender()?;
                 // Exit 2: threats found, but also a scan that failed (Defender turned
@@ -160,8 +186,14 @@ pub fn system_scanner() -> Option<&'static Scanner> {
                 failed: &[],
                 hint: None,
             })
-        })
-        .as_ref()
+        },
+    )
+}
+
+/// The program RAR files are unpacked with, by name, if one is installed.
+pub fn rar_tool() -> Option<String> {
+    static FOUND: StdMutex<Option<(Instant, Option<String>)>> = StdMutex::new(None);
+    cached(&FOUND, |_| true, || unpack::rar_tool().and_then(|(p, _)| p.file_stem().map(|n| n.to_string_lossy().into_owned())))
 }
 
 fn defender() -> Option<PathBuf> {
@@ -244,31 +276,50 @@ pub fn run_scan(s: &Scanner, file: &Path, stop: &AtomicBool) -> Result<Scanned, 
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = cmd.spawn().map_err(|e| format!("Couldn't run {}: {e}", s.name))?;
-    // Read its output as it comes, so a chatty scanner never blocks on a full pipe.
+    // Read its output as it comes, so a chatty scanner never blocks on a full pipe. As
+    // bytes: Defender writes in the system's code page, not UTF-8.
+    // Kept as it comes in, so that what was read can be used even if the pipe never
+    // closes (a helper it started may hold it open).
     let read = |r: Option<Box<dyn std::io::Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(mut r) = r {
-                let _ = r.read_to_string(&mut s);
+        let said = Arc::new(StdMutex::new(Vec::new()));
+        let keep = said.clone();
+        let t = std::thread::spawn(move || {
+            let Some(mut r) = r else { return };
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = r.read(&mut buf) {
+                keep.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&buf[..n]);
             }
-            s
-        })
+        });
+        (said, t)
     };
     let out = read(child.stdout.take().map(|r| Box::new(r) as Box<dyn std::io::Read + Send>));
     let err = read(child.stderr.take().map(|r| Box::new(r) as Box<dyn std::io::Read + Send>));
     let started = Instant::now();
+    let over = |stop: &AtomicBool| {
+        (stop.load(Relaxed) || started.elapsed() > SCAN_TIME)
+            .then(|| if stop.load(Relaxed) { "Stopped".to_string() } else { format!("{} took over an hour: stopped", s.name) })
+    };
     let status = loop {
         if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
             break st;
         }
-        if stop.load(Relaxed) || started.elapsed() > SCAN_TIME {
+        if let Some(e) = over(stop) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(if stop.load(Relaxed) { "Stopped".into() } else { format!("{} took over an hour: stopped", s.name) });
+            return Err(e);
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let text = format!("{}\n{}", out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    // Its output, once it's all in: a few seconds at most after it ended.
+    let ended = Instant::now();
+    while !(out.1.is_finished() && err.1.is_finished()) && ended.elapsed() < Duration::from_secs(5) {
+        if let Some(e) = over(stop) {
+            return Err(e);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let text_of = |b: &Arc<StdMutex<Vec<u8>>>| String::from_utf8_lossy(&b.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+    let text = format!("{}\n{}", text_of(&out.0), text_of(&err.0));
     let last = text.lines().map(str::trim).rev().find(|l| !l.is_empty()).map(String::from);
     let code = status.code();
     let at = now_secs();
@@ -282,8 +333,9 @@ pub fn run_scan(s: &Scanner, file: &Path, stop: &AtomicBool) -> Result<Scanned, 
         )),
         Some(0) => Ok(Scanned { by: s.name.clone(), clean: true, detail: None, at }),
         Some(c) if s.threat.is_empty() || s.threat.contains(&c) => {
-            // Defender's report says which threat; ClamAV's line ends in "FOUND".
-            let detail = text.lines().map(str::trim).find(|l| l.contains("Threat ") || l.ends_with(" FOUND")).map(String::from).or(last);
+            // Defender's report has a "Threat    : name" line (after a "---- Threat
+            // information ----" one); ClamAV's line ends in "FOUND".
+            let detail = text.lines().map(str::trim).find(|l| l.starts_with("Threat ") || l.ends_with(" FOUND")).map(String::from).or(last);
             Ok(Scanned { by: s.name.clone(), clean: false, detail, at })
         }
         _ => Err(format!(
@@ -297,12 +349,13 @@ pub fn run_scan(s: &Scanner, file: &Path, stop: &AtomicBool) -> Result<Scanned, 
 }
 
 impl Manager {
-    /// The settings, with what this computer has.
-    pub(super) fn after_view(g: &Inner) -> AfterView {
+    /// The settings, with what this computer has (looked up before the lock was taken:
+    /// [`system_scanner`] and [`rar_tool`] may look through folders).
+    pub(super) fn after_view(g: &Inner, system_scanner: Option<Scanner>, rar_tool: Option<String>) -> AfterView {
         AfterView {
             settings: g.after.clone(),
-            system_scanner: system_scanner().map(|s| s.name.clone()),
-            rar_tool: unpack::rar_tool().and_then(|(p, _)| p.file_stem().map(|n| n.to_string_lossy().into_owned())),
+            system_scanner: system_scanner.map(|s| s.name),
+            rar_tool,
         }
     }
 
@@ -322,18 +375,21 @@ impl Manager {
         Ok(())
     }
 
-    fn scanner(g: &Inner) -> Result<Option<Scanner>, String> {
+    /// The scanner the settings choose; `system` is [`system_scanner`], looked up before
+    /// the lock was taken.
+    fn scanner(g: &Inner, system: Option<Scanner>) -> Result<Option<Scanner>, String> {
         match &g.after.scan {
             ScanWith::Off => Ok(None),
-            ScanWith::System => system_scanner().cloned().map(Some).ok_or_else(|| "The system's virus scanner wasn't found".into()),
+            ScanWith::System => system.map(Some).ok_or_else(|| "The system's virus scanner wasn't found".into()),
             ScanWith::Custom { program, args } => custom_scanner(program, args).map(Some),
         }
     }
 
     /// A web download has just finished: scan and unpack it, as the settings say.
-    pub(super) fn after_finished(&self, g: &mut Inner, id: u64) {
+    /// `system` is [`system_scanner`], looked up before the lock was taken.
+    pub(super) fn after_finished(&self, g: &mut Inner, id: u64, system: Option<Scanner>) {
         let unpack = g.after.unpack;
-        let scanner = Self::scanner(g);
+        let scanner = Self::scanner(g, system);
         let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return };
         let archive = unpack && j.stream.is_none() && file_name(&j.out).is_some_and(|n| unpack::kind_of(&n).is_some());
         match scanner {
@@ -346,8 +402,9 @@ impl Manager {
 
     /// Right-click → Scan for viruses.
     pub fn scan_now(&self, id: u64) -> Result<(), String> {
+        let system = system_scanner();
         let mut g = self.lock();
-        let scanner = Self::scanner(&g)?.ok_or("Choose a virus scanner in Settings first")?;
+        let scanner = Self::scanner(&g, system)?.ok_or("Choose a virus scanner in Settings first")?;
         let j = Self::finished_file(&mut g, id)?;
         self.start_after(j, Some(scanner), false, false);
         self.save(&mut g);
@@ -402,7 +459,7 @@ impl Manager {
         }
         j.after = Some(a);
         let (id, path, me) = (j.id, j.out.clone(), self.me.clone());
-        self.rt.spawn(async move {
+        j.after_task = Some(self.rt.spawn(async move {
             if let Some(s) = scan {
                 let (p, st) = (path.clone(), stop.clone());
                 let r = tokio::task::spawn_blocking(move || run_scan(&s, &p, &st)).await.unwrap_or_else(|e| Err(e.to_string()));
@@ -412,13 +469,16 @@ impl Manager {
                 }
             }
             if unpack {
-                let (p, st, m2) = (path.clone(), stop.clone(), me.clone());
+                let (p, st, m2, m3) = (path.clone(), stop.clone(), me.clone(), me.clone());
                 let r = tokio::task::spawn_blocking(move || {
-                    unpack::unpack(&p, &st, &|f| {
+                    let progress = |f| {
                         if let Some(m) = m2.upgrade() {
                             m.after_progress(id, f);
                         }
-                    })
+                    };
+                    // Names other downloads will take aren't unpacked to.
+                    let taken = |q: &Path| m3.upgrade().is_some_and(|m| m.lock().jobs.iter().any(|j| j.id != id && j.out == q));
+                    unpack::unpack(&p, &st, &progress, &taken)
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
@@ -426,7 +486,7 @@ impl Manager {
                     m.after_unpacked(id, &path, &stop, r, delete);
                 }
             }
-        });
+        }));
     }
 
     /// The job this work is for, if it's still the same (not removed, not downloaded
@@ -439,7 +499,11 @@ impl Manager {
     fn after_scanned(&self, id: u64, path: &Path, stop: &Arc<AtomicBool>, r: Result<Scanned, String>, unpack: bool) -> bool {
         let mut g = self.lock();
         let notify = g.notify;
-        let Some(j) = Self::after_job(&mut g, id, path, stop) else { return false };
+        // Gone (removed, cleared): what it held back may now go on.
+        let Some(j) = Self::after_job(&mut g, id, path, stop) else {
+            self.check_done(&mut g);
+            return false;
+        };
         let a = j.after.get_or_insert_with(Default::default);
         let go_on = unpack && r.as_ref().is_ok_and(|s| s.clean);
         let mut threat = None;
@@ -480,14 +544,21 @@ impl Manager {
 
     fn after_unpacked(&self, id: u64, path: &Path, stop: &Arc<AtomicBool>, r: Result<unpack::Unpacked, String>, delete: bool) {
         let mut g = self.lock();
-        let Some(j) = Self::after_job(&mut g, id, path, stop) else { return };
+        let Some(j) = Self::after_job(&mut g, id, path, stop) else {
+            self.check_done(&mut g);
+            return;
+        };
         j.after_stop = None;
         let a = j.after.get_or_insert_with(Default::default);
         a.step = None;
         a.progress = None;
         match r {
             Ok(u) => {
-                let deleted = delete && std::fs::remove_file(path).is_ok();
+                // Not if anything was left out: the archive is all that has it.
+                let deleted = delete && u.skipped == 0 && std::fs::remove_file(path).is_ok();
+                if delete && u.skipped > 0 {
+                    a.error = Some(format!("The archive was kept: {} of its entries (links and the like) weren't unpacked", u.skipped));
+                }
                 a.unpacked = Some(UnpackedTo { path: u.path.to_string_lossy().into_owned(), files: u.files, bytes: u.bytes, skipped: u.skipped, deleted });
             }
             Err(e) => a.error = Some(format!("Not unpacked: {e}")),

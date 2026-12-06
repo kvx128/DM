@@ -506,6 +506,12 @@ function afterText(a) {
 }
 
 const ARCHIVE = /\.(zip|7z|rar|tar|tgz|tbz2?|txz|tzst|gz|bz2|xz|zst)$/i;
+// As dm unpacks them: of a split RAR, only the first part ("x.part1.rar").
+const isArchive = (n) => {
+  if (!ARCHIVE.test(n)) return false;
+  const m = /\.part(\d+)\.rar$/i.exec(n);
+  return !m || m[1].replace(/^0+/, "") === "1";
+};
 
 function statusText(j) {
   const s = stateOf(j);
@@ -1533,9 +1539,9 @@ function openMenu(x, y) {
     ["Speed limit…", "", js.some(limitable), () => openLimit(js.filter(limitable))],
     ["Tags…", "", true, () => openTags(js)],
     ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
-    ["Scan for viruses", "", one && one.kind === "http" && one.state === "done" && !one.after?.step,
+    ["Scan for viruses", "", one && one.kind !== "torrent" && one.state === "done" && !one.after?.step,
       () => call("scan_now", { id: one.id }).then(refresh).catch((e) => toast(String(e)))],
-    ["Unpack", "", one && one.kind === "http" && one.state === "done" && !one.after?.step && ARCHIVE.test(one.name),
+    ["Unpack", "", one && one.kind === "http" && one.state === "done" && !one.after?.step && isArchive(one.name),
       () => call("unpack_now", { id: one.id }).then(refresh).catch((e) => toast(String(e)))],
     ["Copy link", "", one && !!one.url, () => copy(one.url)],
     ["Copy SHA-256", "", one && !!one.sha256, () => copy(one.sha256)],

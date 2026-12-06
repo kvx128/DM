@@ -740,6 +740,8 @@ struct Job {
     after: Option<after::After>,
     /// Stops the scan or unpacking running for it.
     after_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// That work's task, waited for when dm quits.
+    after_task: Option<JoinHandle<()>>,
 }
 
 struct Tor {
@@ -921,6 +923,7 @@ impl Job {
             note: None,
             after: None,
             after_stop: None,
+            after_task: None,
         }
     }
 
@@ -1344,8 +1347,9 @@ impl Manager {
                 tags: s.tags,
                 stream: s.stream,
                 note: s.note,
-                after: s.after.map(after::After::interrupted),
+                after: s.after.map(|a| a.interrupted(&s.out)),
                 after_stop: None,
+                after_task: None,
                 limiter: Arc::new(RateLimit::new(s.limit.unwrap_or(0).into())),
                 ..Job::new(s.id, s.url, s.mirrors, s.sha256, s.out)
             })
@@ -2730,7 +2734,7 @@ impl Manager {
     /// Stop every download (the app is closing) and wait briefly for them to save their
     /// journals. They come back paused next time.
     pub fn shutdown(&self) {
-        let tasks: Vec<JoinHandle<()>> = {
+        let (tasks, after): (Vec<JoinHandle<()>>, Vec<JoinHandle<()>>) = {
             let mut g = self.lock();
             let tasks = g
                 .jobs
@@ -2741,8 +2745,20 @@ impl Manager {
                     j.task.take()
                 })
                 .collect::<Vec<_>>();
+            // Scans and unpacks stop: an unpack clears its work folder, a scanner is
+            // ended rather than left running.
+            let after: Vec<JoinHandle<()>> = g
+                .jobs
+                .iter_mut()
+                .filter_map(|j| {
+                    if let Some(s) = j.after_stop.take() {
+                        s.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    j.after_task.take()
+                })
+                .collect();
             self.save(&mut g);
-            tasks
+            (tasks, after)
         };
         for t in &tasks {
             t.abort();
@@ -2752,6 +2768,7 @@ impl Manager {
             for t in tasks {
                 let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
             }
+            let _ = tokio::time::timeout(Duration::from_secs(5), futures_util::future::join_all(after)).await;
             // The router is told the port is free.
             if let Some(f) = forward {
                 f.stop().await;
@@ -2767,6 +2784,7 @@ impl Manager {
     pub fn view(&self) -> View {
         let today = self.today();
         let retry_count = self.retry_waits.lock().unwrap_or_else(|e| e.into_inner()).len() as u32;
+        let (scanner, rar) = (after::system_scanner(), after::rar_tool());
         let mut place = 0;
         let mut g = self.lock();
         let networks = self.networks(&mut g);
@@ -2889,7 +2907,7 @@ impl Manager {
             system_folder: self.folder.display().to_string(),
             by_category: g.by_category,
             notify: g.notify,
-            after: Self::after_view(&g),
+            after: Self::after_view(&g, scanner, rar),
             clipboard: g.clipboard,
             proxy: g.proxy.as_ref().map(|p| ProxyView {
                 kind: p.kind.clone(),
@@ -3116,9 +3134,11 @@ impl Manager {
     }
 
     fn on_finished(&self, id: u64, run: u64, r: Result<Summary, dm_core::Error>) {
+        let scanner = r.is_ok().then(after::system_scanner).flatten();
         let mut g = self.lock();
         let Inner { jobs, logins, .. } = &mut *g;
         let Some(j) = jobs.iter_mut().find(|j| j.id == id) else { return };
+        let ok = r.is_ok();
         // A run that was stopped (paused, restarted) as it ended: its failure doesn't
         // count, but a finished file does, or resuming would find it already there.
         if j.run != run && r.is_err() {
@@ -3203,7 +3223,9 @@ impl Manager {
             }
         }
         let name = || j.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let finished = j.state == State::Done && j.run == run && j.t.is_none();
+        // Scanned and unpacked like any finished file, even one that finished as it was
+        // paused.
+        let finished = ok && j.state == State::Done && j.t.is_none();
         let notice = match j.state {
             State::Done if j.run == run => Some(Notice::Finished { id, name: name() }),
             State::Failed if j.retry.is_none() => {
@@ -3215,7 +3237,7 @@ impl Manager {
             self.notice(g.notify, n);
         }
         if finished {
-            self.after_finished(&mut g, id);
+            self.after_finished(&mut g, id, scanner);
         }
         self.pump(&mut g);
         self.save(&mut g);
