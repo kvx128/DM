@@ -1922,6 +1922,86 @@ if (remote) {
   $("pw-now").hidden = true;
   for (const e of document.querySelectorAll("[data-desktop]")) e.hidden = true;
 }
+// On the computer only (not from a phone's browser): the history and the list's file.
+if (remote) for (const e of document.querySelectorAll("[data-local]")) e.hidden = true;
+
+// Removed downloads
+
+let removed = [];
+
+async function openHistory() {
+  try { removed = await call("history"); } catch (e) { toast(String(e)); return; }
+  $("h-search").value = "";
+  renderHistory();
+  $("dlg-history").showModal();
+}
+
+function renderHistory() {
+  const q = $("h-search").value.trim().toLowerCase();
+  const rows = removed.filter((r) => !q || r.name.toLowerCase().includes(q) || r.link.toLowerCase().includes(q));
+  $("h-clear").disabled = !removed.length;
+  if (!rows.length) {
+    $("h-list").replaceChildren(el("div", "empty muted small", removed.length ? "Nothing matches." : "No downloads have been removed."));
+    return;
+  }
+  $("h-list").replaceChildren(...rows.slice(0, 300).map((r) => {
+    const row = el("div", "feed-item");
+    const name = el("span", "t", r.name || r.link);
+    name.title = r.out ? `${r.link}\n${r.out}` : r.link;
+    const info = [r.size != null ? fmtBytes(r.size) : null, r.finished ? "finished" : "not finished", `removed ${fmtWhen(r.removed)}`].filter(Boolean).join(" · ");
+    const cp = el("button", "link small", "Copy link");
+    cp.type = "button";
+    cp.addEventListener("click", () => copy(r.link));
+    const again = el("button", "btn small", "Add again");
+    again.type = "button";
+    again.disabled = !r.link;
+    again.addEventListener("click", () => { $("dlg-history").close(); if (r.kind === "torrent") openTorrent(r.link); else openAdd(r.link); });
+    const forget = el("button", "icon-btn", "✕");
+    forget.type = "button";
+    forget.title = "Forget it";
+    forget.setAttribute("aria-label", `Forget ${r.name}`);
+    forget.addEventListener("click", async () => {
+      try { await call("forget_removed", { id: r.id }); } catch (e) { toast(String(e)); return; }
+      removed = removed.filter((x) => x.id !== r.id);
+      renderHistory();
+    });
+    row.append(el("span", "ico", r.kind === "torrent" ? "🧲" : catIcon(categoryOf(r.name))), name, el("span", "muted small", info), cp, again, forget);
+    return row;
+  }));
+  if (rows.length > 300) $("h-list").append(el("div", "empty muted small", `and ${rows.length - 300} more: search to find them`));
+}
+
+$("open-history").addEventListener("click", openHistory);
+$("h-search").addEventListener("input", renderHistory);
+$("h-clear").addEventListener("click", async () => {
+  if (!removed.length || !(await confirmBox("Clear the history?", "dm forgets every removed download listed here. No file is touched.", "Clear"))) return;
+  try { await call("forget_removed", { id: null }); } catch (e) { toast(String(e)); return; }
+  removed = [];
+  renderHistory();
+});
+
+// The download list in a file
+
+$("s-export").addEventListener("click", async () => {
+  try { toast(`Saved the list in ${await call("export_list")}`); } catch (e) { toast(String(e)); }
+});
+$("s-import").addEventListener("change", async (ev) => {
+  const f = ev.target.files[0];
+  ev.target.value = "";
+  if (!f) return;
+  if (f.size > 64 * 1024 * 1024) { toast("The file is too big for a download list"); return; }
+  let r;
+  try { r = await call("import_list", { text: await f.text() }); } catch (e) { toast(String(e)); return; }
+  await refresh();
+  const parts = [r.added === 1 ? "Added 1 download, paused" : `Added ${r.added} downloads, paused`];
+  if (r.skipped) parts.push(`${r.skipped} already in the list`);
+  if (r.finished) parts.push(`${r.finished} finished ones left out`);
+  toast(parts.join("; "));
+  if (r.failed.length) {
+    const more = r.failed.length > 12 ? `\n…and ${r.failed.length - 12} more` : "";
+    confirmBox(`${r.failed.length} couldn't be added`, r.failed.slice(0, 12).join("\n") + more, "OK");
+  }
+});
 
 function openSchedule() {
   const s = view.schedule || { on: false, days: 0x7f, start: 0, stop: 360 };
@@ -2841,6 +2921,18 @@ function previewBackend() {
         return site;
       }
       case "remove_login": s.logins = (s.logins || []).filter((l) => l.site !== a.site); return;
+      case "history": return (s.history ??= [
+        { id: 3, kind: "http", name: "report-2026.pdf", link: "https://files.example.com/report-2026.pdf", size: 2 * MiB, finished: true, out: "C:\\Users\\you\\Downloads\\Documents\\report-2026.pdf", added: now - 86400 * 3, completed: now - 86400 * 3 + 40, removed: now - 3600 },
+        { id: 2, kind: "torrent", name: "Sample Open Movie", link: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sample%20Open%20Movie", size: 700 * MiB, finished: false, out: "C:\\Users\\you\\Downloads\\Sample Open Movie", added: now - 86400 * 5, completed: null, removed: now - 86400 * 2 },
+        { id: 1, kind: "http", name: "backup.tar.gz", link: "sftp://nas.example.lan/~/backup.tar.gz", size: null, finished: false, out: "", added: now - 86400 * 9, completed: null, removed: now - 86400 * 8 },
+      ]).slice();
+      case "forget_removed": s.history = a.id == null ? [] : (s.history || []).filter((r) => r.id !== a.id); return;
+      case "export_list": return `${s.folder}\\dm-list-2026-12-06.json`;
+      case "import_list": {
+        const links = a.text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+        if (!a.text.trim().startsWith("{") && !links.some((l) => /^(https?|s?ftp|magnet):/i.test(l))) throw "Not a download list: a list is dm's file, or links one per line";
+        return { added: links.filter((l) => /^(https?|s?ftp|magnet):/i.test(l)).length, skipped: 0, finished: 0, failed: links.filter((l) => !/^(https?|s?ftp|magnet):/i.test(l)).map((l, i) => `line ${i + 1}: not a link`) };
+      }
       case "set_proxy": {
         if (a.proxy && !a.proxy.host) throw "The proxy's address isn't a valid name or IP address";
         const had = s.proxy?.has_password && a.proxy?.password === null;

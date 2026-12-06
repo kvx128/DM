@@ -78,7 +78,7 @@
     <!-- Sidebar ---------------------------------------------------------------->
     <nav class="sidebar" aria-label="Filters">
       <div class="side-group">
-        <div class="side-title">Downloads</div>
+        <div class="side-title">Downloads <button class="link small" id="open-history" data-local title="Downloads removed from the list, to find or add again">removed</button></div>
         <ul class="filters" id="f-state"></ul>
       </div>
       <div class="side-group">
@@ -282,6 +282,14 @@
           <label class="check"><input type="checkbox" id="s-notify"> Notify me when a download finishes or fails</label>
           <label class="check" data-desktop><input type="checkbox" id="s-clipboard"> Offer links to files I copy in other programs (and magnet links)</label>
           <span class="muted small">The dm extension for Chrome, Edge and Firefox hands downloads, .torrent files and magnet links to dm. It's in the <code>extension</code> folder where dm is installed.</span>
+        </div>
+        <div class="field" data-local>
+          <span>Download list</span>
+          <div class="row tight">
+            <button type="button" class="btn" id="s-export">Export the list</button>
+            <label class="btn">Import a list…<input type="file" id="s-import" accept=".json,.txt,application/json,text/plain" hidden></label>
+          </div>
+          <span class="muted small">Export saves the list (addresses, servers, checksums, tags, torrents) in a file in the download folder, without logins or cookies. Import takes such a file, or a text file of links one per line; what it adds is paused.</span>
         </div>
         <div class="field">
           <span>Download folder</span>
@@ -846,6 +854,25 @@
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-history" class="dialog wide">
+    <form method="dialog" id="history-form">
+      <header class="dlg-head">
+        <h2>Removed downloads</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <input id="h-search" type="search" placeholder="Find by name or address" spellcheck="false" autocomplete="off" aria-label="Find a removed download">
+        <div class="feed-items tall" id="h-list"></div>
+        <span class="muted small">dm remembers the last 1000 downloads taken off the list (their addresses without logins or cookies). Removing them here doesn't touch any file.</span>
+      </div>
+      <footer class="dlg-foot">
+        <button type="button" class="btn" id="h-clear">Clear the history</button>
+        <span class="grow"></span>
+        <button class="btn primary" value="close">Close</button>
       </footer>
     </form>
   </dialog>

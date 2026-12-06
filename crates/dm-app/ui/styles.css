@@ -378,6 +378,7 @@ input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var
 .drop { border: 2px dashed var(--line-strong); border-radius: 10px; padding: 18px; text-align: center; display: flex; gap: 10px; align-items: center; justify-content: center; }
 .drop p { margin: 0; }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.dialog .dlg-body > p { white-space: pre-line; }
 .files-head { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .file-list { max-height: 180px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; }
 .file-list label { display: flex; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--line); font-size: 12.5px; }

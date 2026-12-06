@@ -1162,6 +1162,8 @@ struct Inner {
     remote: remote::Remote,
     /// The IP block list for torrents.
     block: blocklist::Block,
+    /// Downloads removed from the list (see listio.rs), the oldest first.
+    history: Vec<listio::Removed>,
 }
 
 impl Inner {
@@ -1416,6 +1418,7 @@ impl Manager {
                     .collect(),
                 remote: remote::Remote::load(saved.remote),
                 block: blocklist::Block::load(saved.blocklist, saved.blocklist_updated),
+                history: listio::load_history(store.as_deref()),
             }),
             rt,
             discover,
@@ -1612,6 +1615,7 @@ impl Manager {
             return;
         }
         let mut job = g.jobs.remove(i);
+        self.remember_removed(&mut g, &[&job]);
         if let Some(t) = &job.t {
             // An unfinished torrent's files go; a finished one's stay.
             let c = t.cleanup(job.state != State::Done);
@@ -1817,6 +1821,7 @@ impl Manager {
         let mut g = self.lock();
         let (done, keep): (Vec<Job>, Vec<Job>) = std::mem::take(&mut g.jobs).into_iter().partition(|j| j.state == State::Done);
         g.jobs = keep;
+        self.remember_removed(&mut g, &done.iter().collect::<Vec<_>>());
         for mut j in done {
             if let Some(t) = &j.t {
                 let c = t.cleanup(false);
@@ -3816,6 +3821,8 @@ fn per_network(links: &[LinkProgress]) -> Vec<NetLive> {
 mod blocklist;
 mod create;
 mod feeds;
+mod listio;
+pub use listio::{ImportReport, Removed};
 mod remote;
 mod search;
 mod slow;

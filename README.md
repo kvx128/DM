@@ -77,7 +77,9 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
   - filters by state, kind and category (video, music, documents, compressed, programs, disk images, pictures);
   - tags of your own on downloads and torrents (several each), to filter and search by;
   - search, sortable columns and multi-select;
-  - a context menu and keyboard shortcuts.
+  - a context menu and keyboard shortcuts;
+  - a history of removed downloads (the last 1000), to find one again and add it back.
+- **Export and import the list:** save the download list to a file and read it back, on this computer or another (torrents included, with the files you picked). Logins and cookies aren't in the file. Import also takes a text file of links, one per line; what it adds is paused.
 - **Details per download:** speed, time left, and bytes per network and per server.
 - **Your folders:** choose the download folder, and optionally a folder per category inside it, as IDM does.
 - **Speed limits:** one for all web downloads together, one per download, and download and upload limits for torrents. Changes apply at once.

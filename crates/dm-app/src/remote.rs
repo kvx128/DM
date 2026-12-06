@@ -382,6 +382,11 @@ pub const DESKTOP_ONLY: &[&str] = &[
     "quit_app",
     "power_now",
     "set_remote",
+    // The history and the list's file: on the computer only (they name its files).
+    "history",
+    "forget_removed",
+    "export_list",
+    "import_list",
 ];
 
 #[cfg(test)]

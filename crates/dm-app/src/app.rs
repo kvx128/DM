@@ -567,6 +567,26 @@ fn clear_done(q: State<'_, Queue>) {
 }
 
 #[tauri::command]
+fn history(q: State<'_, Queue>) -> Vec<crate::manager::Removed> {
+    q.history()
+}
+
+#[tauri::command]
+fn forget_removed(q: State<'_, Queue>, id: Option<u64>) {
+    q.forget_removed(id)
+}
+
+#[tauri::command]
+fn export_list(q: State<'_, Queue>) -> Result<String, String> {
+    q.export_list()
+}
+
+#[tauri::command]
+fn import_list(q: State<'_, Queue>, text: String) -> Result<crate::manager::ImportReport, String> {
+    q.import_list(&text)
+}
+
+#[tauri::command]
 fn set_network(q: State<'_, Queue>, name: String, on: bool) {
     q.set_network(&name, on)
 }
@@ -1127,6 +1147,10 @@ pub fn run() {
             resume_all,
             remove,
             clear_done,
+            history,
+            forget_removed,
+            export_list,
+            import_list,
             set_network,
             set_cap,
             reset_cap,

@@ -3421,3 +3421,210 @@ async fn sftp_downloads_keep_their_login_apart() {
         .unwrap_err();
     assert!(e.contains("Mirrors"), "{e}");
 }
+
+/// A small two-file torrent's file, made here (nothing shares it).
+async fn small_torrent(d: &Path) -> Vec<u8> {
+    let src = d.join("made").join("album");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("one.bin"), vec![1u8; 300_000]).unwrap();
+    std::fs::write(src.join("two.bin"), vec![2u8; 200_000]).unwrap();
+    let made = librqbit::create_torrent(
+        &src,
+        librqbit::CreateTorrentOptions { name: None, trackers: vec!["udp://tracker.example:1337".into()], piece_length: Some(64 * 1024) },
+        &librqbit::spawn_utils::BlockingSpawner::new(2),
+    )
+    .await
+    .unwrap();
+    made.as_bytes().unwrap().to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_list_is_exported_without_secrets_and_imported_paused() {
+    let (url, _srv) = server(300_000, 0).await;
+    let d = dir("export");
+    let m = manager(&d);
+    // One finished, one waiting with servers, a checksum and tags, an FTP one with a
+    // login, a browser's with cookies, and a torrent with one of its files picked.
+    let done = add(&m, &url);
+    wait_for("done", || job(&m, done).state == State::Done).await;
+    let web = m
+        .add(NewDownload {
+            url: "http://127.0.0.1:1/big.iso".into(),
+            mirrors: vec!["http://127.0.0.1:2/big.iso".into()],
+            sha256: Some("ab".repeat(32)),
+            paused: true,
+            ..Default::default()
+        })
+        .unwrap();
+    m.set_tags(&[web], vec!["work".into()], vec![]).unwrap();
+    m.add(NewDownload { url: "ftp://me:hunter2@127.0.0.1:1/pub/os.iso".into(), paused: true, ..Default::default() }).unwrap();
+    let token = m
+        .catch(&dm_host::Caught {
+            url: "http://127.0.0.1:1/private.zip".into(),
+            cookies: Some("session=s3cr3t-cookie".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .token;
+    m.add(NewDownload { url: "http://127.0.0.1:1/private.zip".into(), browser: Some(token), paused: true, ..Default::default() })
+        .unwrap();
+    let tbytes = small_torrent(&d).await;
+    let t = m
+        .add_torrent(NewTorrent {
+            source: Source { bytes: Some(tbytes.clone()), ..Default::default() },
+            folder: None,
+            only_files: Some(vec![1]),
+            seed_ratio: 2.5,
+            seed_time: None,
+            paused: true,
+        })
+        .unwrap();
+
+    let text = m.export_text();
+    for secret in ["hunter2", "bWU6aHVudGVyMg", "s3cr3t-cookie", "Cookie"] {
+        assert!(!text.contains(secret), "{secret} exported: {text}");
+    }
+    assert!(!text.contains(&*d.display().to_string().replace('\\', "\\\\")), "no paths of this computer: {text}");
+    let path = m.export_list().unwrap();
+    assert!(path.starts_with(&*d.display().to_string()) && path.contains("dm-list-"), "{path}");
+    let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(written["dm_list"], 1);
+    assert_eq!(written["downloads"].as_array().unwrap().len(), 5);
+    let second = m.export_list().unwrap();
+    assert_ne!(path, second, "an earlier export isn't replaced");
+
+    // Another computer: everything but the finished one, paused, in its own folder.
+    let d2 = dir("import");
+    let m2 = manager(&d2);
+    let r = m2.import_list(&text).unwrap();
+    assert_eq!(r, ImportReport { added: 4, skipped: 0, finished: 1, failed: vec![] });
+    let jobs = m2.view().jobs;
+    assert!(jobs.iter().all(|j| j.state == State::Paused), "nothing started");
+    assert!(jobs.iter().all(|j| j.out.starts_with(&*d2.display().to_string())), "saved here");
+    let w = jobs.iter().find(|j| j.name == "big.iso").unwrap();
+    assert_eq!(w.mirrors, vec!["http://127.0.0.1:2/big.iso".to_string()]);
+    assert_eq!(w.sha256.as_deref(), Some(&*"ab".repeat(32)));
+    assert_eq!(w.tags, vec!["work".to_string()]);
+    let f = jobs.iter().find(|j| j.name == "os.iso").unwrap();
+    assert_eq!(f.url, "ftp://127.0.0.1:1/pub/os.iso", "the login stays behind");
+    let tv = jobs.iter().find(|j| j.kind == "torrent").unwrap();
+    let orig = job(&m, t);
+    assert_eq!(tv.name, orig.name);
+    assert_eq!(tv.total, orig.total, "the same file picked (from the .torrent file)");
+    // Again: all already there.
+    let r = m2.import_list(&text).unwrap();
+    assert_eq!((r.added, r.skipped, r.finished), (0, 4, 1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn imported_lists_are_checked() {
+    let d = dir("import-bad");
+    let m = manager(&d);
+    // A name aiming outside the download folder lands in it.
+    let evil = r#"{"dm_list":1,"downloads":[{"url":"http://127.0.0.1:1/x.exe","name":"..\\..\\..\\Windows\\evil.exe"},
+        {"url":"http://127.0.0.1:1/y.bin","name":"/etc/cron.d/y"}]}"#;
+    let r = m.import_list(evil).unwrap();
+    assert_eq!(r.added, 2, "{r:?}");
+    for j in m.view().jobs {
+        let out = PathBuf::from(&j.out);
+        assert_eq!(out.parent().map(|p| p.starts_with(&d)), Some(true), "{}", j.out);
+        assert!(!j.out.contains(".."), "{}", j.out);
+    }
+    // Links one per line (a magnet among them, a line that isn't a link, a comment).
+    let text = "\u{feff}# from another manager\r\nhttps://127.0.0.1:1/a.zip\r\n\r\nmagnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=thing\r\nnot a link\r\nsftp://me@127.0.0.1:1/~/b.tar\r\n";
+    let r = m.import_list(text).unwrap();
+    assert_eq!((r.added, r.skipped, r.finished), (3, 0, 0), "{r:?}");
+    assert_eq!(r.failed, vec!["line 5: not a link".to_string()]);
+    assert!(m.view().jobs.iter().all(|j| j.state == State::Paused));
+
+    for (bad, why) in [
+        ("{\"dm_list\": 1, \"downloads\": [", "Not a dm download list"),
+        ("{\"dm_list\": 7, \"downloads\": []}", "newer dm"),
+        ("hello\nworld", "Not a download list"),
+    ] {
+        let e = m.import_list(bad).unwrap_err();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
+    let big = "x".repeat(listio::IMPORT_MAX_BYTES + 1);
+    assert!(m.import_list(&big).unwrap_err().contains("too big"));
+    let many = format!("{{\"dm_list\":1,\"downloads\":[{}]}}", vec!["{}"; listio::IMPORT_MAX_ENTRIES + 1].join(","));
+    assert!(m.import_list(&many).unwrap_err().contains("at most"));
+    let damaged = r#"{"dm_list":1,"downloads":[{"name":"t","torrent":"%%%"},{"name":"nothing"}]}"#;
+    let r = m.import_list(damaged).unwrap();
+    assert_eq!(r.added, 0);
+    assert_eq!(r.failed.len(), 2, "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removed_downloads_are_remembered() {
+    let (url, _srv) = server(200_000, 0).await;
+    let d = dir("history");
+    let m = manager(&d);
+    let a = m.add(NewDownload { url: "ftp://me:hunter2@127.0.0.1:1/pub/a.iso".into(), paused: true, ..Default::default() }).unwrap();
+    let b = add(&m, &url);
+    wait_for("done", || job(&m, b).state == State::Done).await;
+    m.remove(a);
+    m.clear_done();
+    assert!(m.view().jobs.is_empty());
+    let h = m.history();
+    assert_eq!(h.len(), 2);
+    assert_eq!((h[0].name.as_str(), h[0].finished, h[0].size), ("file.bin", true, Some(200_000)), "the latest first");
+    assert_eq!((h[1].name.as_str(), h[1].finished, h[1].kind.as_str()), ("a.iso", false, "http"));
+    assert_eq!(h[1].link, "ftp://127.0.0.1:1/pub/a.iso", "no login kept");
+    assert!(h[0].removed >= h[0].added && h[0].completed.is_some());
+    let saved = std::fs::read_to_string(d.join("history.json")).unwrap();
+    assert!(!saved.contains("hunter2") && !saved.contains("bWU6aHVudGVyMg"));
+
+    // Kept across a restart; a torrent's is a magnet link.
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(m.history(), h);
+    let tbytes = small_torrent(&d).await;
+    let t = m
+        .add_torrent(NewTorrent {
+            source: Source { bytes: Some(tbytes), ..Default::default() },
+            folder: None,
+            only_files: None,
+            seed_ratio: 1.0,
+            seed_time: None,
+            paused: true,
+        })
+        .unwrap();
+    m.remove(t);
+    let h = m.history();
+    assert!(h[0].link.starts_with("magnet:?xt=urn:btih:") && h[0].link.contains("tr=udp"), "{}", h[0].link);
+    assert_eq!(h[0].kind, "torrent");
+
+    // Forgotten one by one or all at once.
+    m.forget_removed(Some(h[1].id));
+    assert_eq!(m.history().len(), 2);
+    assert!(!m.history().iter().any(|r| r.id == h[1].id));
+    m.forget_removed(None);
+    assert!(m.history().is_empty());
+    assert_eq!(manager(&d).history(), vec![]);
+
+    // At most HISTORY_MAX, the oldest dropped.
+    let old: Vec<Removed> = (1..=listio::HISTORY_MAX as u64)
+        .map(|i| Removed {
+            id: i,
+            kind: "http".into(),
+            name: format!("f{i}"),
+            link: format!("http://x/f{i}"),
+            size: None,
+            finished: true,
+            out: String::new(),
+            added: 0,
+            completed: None,
+            removed: 0,
+        })
+        .collect();
+    std::fs::write(d.join("history.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+    let m = manager(&d);
+    let c = m.add(NewDownload { url: "http://127.0.0.1:1/c.bin".into(), paused: true, ..Default::default() }).unwrap();
+    m.remove(c);
+    let h = m.history();
+    assert_eq!(h.len(), listio::HISTORY_MAX);
+    assert_eq!(h[0].name, "c.bin");
+    assert!(!h.iter().any(|r| r.name == "f1"), "the oldest went");
+    assert!(h.iter().all(|r| r.id != 0) && h[0].id == listio::HISTORY_MAX as u64 + 1, "ids stay unique");
+}
