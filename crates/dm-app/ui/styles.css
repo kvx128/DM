@@ -434,3 +434,4 @@ input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var
 .feed-item.grab-row { cursor: pointer; }
 .feed-item.grab-row .where { flex: 0 1 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #g-filter { flex: 1; min-width: 0; }
+.nowrap { white-space: nowrap; }

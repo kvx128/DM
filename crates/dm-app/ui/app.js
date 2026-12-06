@@ -494,6 +494,19 @@ function updateBar(bar, j) {
   setText(bar.querySelector(".pct"), total || parts ? `${pct >= 99.95 || j.state === "done" ? 100 : pct.toFixed(1)}%` : (j.state === "done" ? "100%" : ""));
 }
 
+/** A finished download's virus scan and unpacking, in a few words. */
+function afterText(a) {
+  if (a.step === "scanning") return "Scanning for viruses…";
+  if (a.step === "unpacking") return a.progress != null ? `Unpacking ${Math.floor(a.progress * 100)}%` : "Unpacking…";
+  if (a.scan && !a.scan.clean) return `⚠ ${a.scan.by} flagged it${a.scan.detail ? `: ${a.scan.detail}` : ""}`;
+  if (a.error) return `Done · ${a.error}`;
+  if (a.unpacked) return `Done · unpacked${a.unpacked.deleted ? ", archive deleted" : ""}${a.scan ? `, no threats found by ${a.scan.by}` : ""}`;
+  if (a.scan) return `Done · no threats found by ${a.scan.by}`;
+  return null;
+}
+
+const ARCHIVE = /\.(zip|7z|rar|tar|tgz|tbz2?|txz|tzst|gz|bz2|xz|zst)$/i;
+
 function statusText(j) {
   const s = stateOf(j);
   if (j.state === "failed" && j.retry) {
@@ -510,6 +523,7 @@ function statusText(j) {
   if (s === "seeding" && j.ratio !== undefined) return `Seeding · ratio ${j.ratio.toFixed(2)}`;
   if (j.state === "running" && j.limit) return `Downloading · at most ${Math.round(j.limit / 1024)} KiB/s`;
   if (j.state === "running" && j.parts) return `Downloading · segment ${j.parts[0]} of ${j.parts[1]}`;
+  if (j.state === "done" && j.after) { const t = afterText(j.after); if (t) return t; }
   if (j.state === "done" && j.note) return `Done · ${j.note}`;
   return STATE_LABEL[s] || s;
 }
@@ -1519,6 +1533,10 @@ function openMenu(x, y) {
     ["Speed limit…", "", js.some(limitable), () => openLimit(js.filter(limitable))],
     ["Tags…", "", true, () => openTags(js)],
     ["Add servers…", "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
+    ["Scan for viruses", "", one && one.kind === "http" && one.state === "done" && !one.after?.step,
+      () => call("scan_now", { id: one.id }).then(refresh).catch((e) => toast(String(e)))],
+    ["Unpack", "", one && one.kind === "http" && one.state === "done" && !one.after?.step && ARCHIVE.test(one.name),
+      () => call("unpack_now", { id: one.id }).then(refresh).catch((e) => toast(String(e)))],
     ["Copy link", "", one && !!one.url, () => copy(one.url)],
     ["Copy SHA-256", "", one && !!one.sha256, () => copy(one.sha256)],
     null,
@@ -2673,6 +2691,18 @@ async function openSettings() {
   $("s-browser-ask").checked = view.browser_ask ?? true;
   $("s-tray").checked = view.close_to_tray ?? true;
   $("s-notify").checked = view.notify ?? true;
+  const af = view.after || {};
+  const sys = $("s-scan").querySelector('option[value="system"]');
+  sys.textContent = af.system_scanner || "The system's scanner (none found)";
+  sys.disabled = !af.system_scanner;
+  $("s-scan").value = af.scan?.kind || "off";
+  $("s-scan-prog").value = af.scan?.kind === "custom" ? af.scan.program : "";
+  $("s-scan-args").value = af.scan?.kind === "custom" ? af.scan.args : "{file}";
+  $("s-scan-custom").hidden = $("s-scan").value !== "custom";
+  $("s-unpack").checked = !!af.unpack;
+  $("s-unpack-del").checked = !!af.delete_archive;
+  $("s-unpack-del").disabled = !af.unpack;
+  setText($("s-rar-note"), af.rar_tool ? `; RAR with ${af.rar_tool}` : "; RAR needs 7-Zip installed");
   $("s-clipboard").checked = view.clipboard ?? true;
   fillProxy();
   fillLogins();
@@ -2827,6 +2857,19 @@ $("s-groups-reset").addEventListener("click", async () => {
   $("s-groups").value = groupsToText(await call("mirror_groups"));
 });
 
+$("s-scan").addEventListener("change", () => { $("s-scan-custom").hidden = $("s-scan").value !== "custom"; });
+$("s-unpack").addEventListener("change", () => { $("s-unpack-del").disabled = !$("s-unpack").checked; });
+
+/** The scan and unpack settings, if they changed. */
+async function saveAfter() {
+  const kind = $("s-scan").value;
+  const scan = kind === "custom" ? { kind, program: $("s-scan-prog").value.trim(), args: $("s-scan-args").value.trim() } : { kind };
+  const after = { unpack: $("s-unpack").checked, delete_archive: $("s-unpack").checked && $("s-unpack-del").checked, scan };
+  const was = view.after || {};
+  if (JSON.stringify(after) === JSON.stringify({ unpack: !!was.unpack, delete_archive: !!was.delete_archive, scan: was.scan || { kind: "off" } })) return;
+  await call("set_after", { after });
+}
+
 $("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
@@ -2836,6 +2879,7 @@ $("settings-form").addEventListener("submit", async (e) => {
     if (!remote) await call("set_close_to_tray", { on: $("s-tray").checked });
     await call("set_notify", { on: $("s-notify").checked });
     if (!remote) await call("set_clipboard", { on: $("s-clipboard").checked });
+    if (!remote) await saveAfter();
     await saveProxy();
     if (!remote && $("s-autostart").checked !== settingsAutostart) await call("set_autostart", { on: $("s-autostart").checked });
     await saveRemote();
@@ -3064,6 +3108,7 @@ function previewBackend() {
       case "state": return { jobs: (() => { let q = 0; return s.jobs.map((j) => ({ ...j, queue: j.state === "done" ? null : ++q })); })(), networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done,
         torrent_limits: s.torrent_limits, encryption: s.encryption ?? "allow", slow: s.slow, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
+        after: { unpack: false, delete_archive: false, scan: { kind: "off" }, system_scanner: "Windows Defender", rar_tool: "7z", ...(s.after || {}) },
         proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [],
         listen: s.listen || { port: null, upnp: true }, seed_default: s.seed_default || { ratio: 1, time: null }, listening: (s.listen && s.listen.port) || 51413,
         watch: s.watch || null, watch_error: s.watch_error || null,
@@ -3293,6 +3338,26 @@ function previewBackend() {
       case "mirror_groups": return s.groups;
       case "set_mirror_groups": s.groups = a.groups; return;
       case "set_lookup_network": s.lookup_choice = a.name || ""; return;
+      case "set_after": {
+        if (a.after.scan.kind === "custom" && !a.after.scan.program) throw "Name the scanner's program";
+        s.after = { ...s.after, ...a.after };
+        return;
+      }
+      case "scan_now": case "unpack_now": {
+        const j = s.jobs.find((x) => x.id === a.id);
+        if (!j || j.state !== "done") throw "Only a finished web download can be scanned or unpacked";
+        if (cmd === "scan_now" && (s.after?.scan?.kind || "off") === "off") throw "Choose a virus scanner in Settings first";
+        const scanning = cmd === "scan_now";
+        j.after = { ...(j.after || {}), step: scanning ? "scanning" : "unpacking", progress: scanning ? undefined : 0, error: undefined };
+        const tick = setInterval(() => {
+          if (!scanning && j.after.progress < 1) { j.after.progress = Math.min(1, j.after.progress + 0.25); return; }
+          clearInterval(tick);
+          j.after.step = undefined; j.after.progress = undefined;
+          if (scanning) j.after.scan = { by: s.after?.system_scanner || "Windows Defender", clean: true, at: Math.floor(Date.now() / 1000) };
+          else j.after.unpacked = { path: j.out.replace(/\.[^.\\]+$/, ""), files: 12, bytes: 3 * MiB, skipped: 0, deleted: false };
+        }, 400);
+        return;
+      }
       case "grab_page": {
         await new Promise((r) => setTimeout(r, 500));
         if (!/^https?:\/\//i.test(a.url)) throw "A web page's address starts with http:// or https://";

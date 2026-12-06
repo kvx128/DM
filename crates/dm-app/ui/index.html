@@ -291,6 +291,30 @@
           </div>
           <span class="muted small">Export saves the list (addresses, servers, checksums, tags, torrents) in a file in the download folder, without logins or cookies. Import takes such a file, or a text file of links one per line; what it adds is paused.</span>
         </div>
+        <div class="field" data-local>
+          <span>When a download finishes</span>
+          <div class="row tight">
+            <label for="s-scan" class="small nowrap">Virus scan</label>
+            <select id="s-scan">
+              <option value="off">Off</option>
+              <option value="system">The system's scanner</option>
+              <option value="custom">Another program…</option>
+            </select>
+          </div>
+          <div class="grid2" id="s-scan-custom" hidden>
+            <label class="field">
+              <span>Scanner program</span>
+              <input id="s-scan-prog" type="text" spellcheck="false" placeholder="C:\Program Files\…\scanner.exe">
+            </label>
+            <label class="field">
+              <span>Its arguments (<code>{file}</code> is the file)</span>
+              <input id="s-scan-args" type="text" spellcheck="false" placeholder="/scan {file}">
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" id="s-unpack"> Unpack archives into a folder beside them (zip, 7z, tar, tar.gz and the like<span id="s-rar-note"></span>)</label>
+          <label class="check"><input type="checkbox" id="s-unpack-del"> Then delete the archive</label>
+          <span class="muted small">For web downloads, not torrents (their files are being shared). A file the scanner flags isn't unpacked. A scanner program passes a file by ending with 0. Right-click a finished download to scan or unpack it now.</span>
+        </div>
         <div class="field">
           <span>Download folder</span>
           <input id="s-folder" type="text" spellcheck="false">

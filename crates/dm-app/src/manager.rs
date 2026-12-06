@@ -207,6 +207,8 @@ pub enum Notice {
     Finished { id: u64, name: String },
     /// Failed for good (not while it waits to be tried again).
     Failed { id: u64, name: String, error: String },
+    /// The virus scanner flagged a finished file.
+    Threat { id: u64, name: String, by: String },
 }
 
 /// A download the user asked for.
@@ -359,6 +361,9 @@ pub struct JobView {
     /// Something to know about the finished file (a stream's sound kept apart, say).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Its virus scan and unpacking, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<after::After>,
     /// Its place in the queue (1 starts first), unless it has finished.
     pub queue: Option<usize>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -461,6 +466,8 @@ pub struct View {
     /// Web downloads go into a folder per category (Video, Music…) inside `folder`.
     pub by_category: bool,
     pub notify: bool,
+    /// Virus scans and unpacking of finished downloads.
+    pub after: AfterView,
     /// A link to a file copied in another program is offered for download.
     pub clipboard: bool,
     /// The proxy for web downloads, if one is set, and the networks that don't use it.
@@ -561,6 +568,8 @@ struct Saved {
     #[serde(default)]
     notify: Option<bool>,
     #[serde(default)]
+    after: Option<AfterSettings>,
+    #[serde(default)]
     clipboard: Option<bool>,
     #[serde(default)]
     proxy: Option<ProxySet>,
@@ -596,6 +605,8 @@ struct SavedJob {
     stream: Option<Stream>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<after::After>,
     /// The secret ones (Cookie), sealed for this Windows user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<String>,
@@ -725,6 +736,10 @@ struct Job {
     /// A stream's segments saved, of how many, in the current run.
     parts: Option<(u64, u64)>,
     note: Option<String>,
+    /// Its virus scan and unpacking (see after.rs).
+    after: Option<after::After>,
+    /// Stops the scan or unpacking running for it.
+    after_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 struct Tor {
@@ -904,6 +919,8 @@ impl Job {
             stream: None,
             parts: None,
             note: None,
+            after: None,
+            after_stop: None,
         }
     }
 
@@ -1137,6 +1154,8 @@ struct Inner {
     by_category: bool,
     /// System notifications when downloads finish or fail.
     notify: bool,
+    /// Scanning and unpacking finished downloads (see after.rs).
+    after: AfterSettings,
     /// Offer links to files copied elsewhere.
     clipboard: bool,
     proxy: Option<ProxySet>,
@@ -1325,6 +1344,8 @@ impl Manager {
                 tags: s.tags,
                 stream: s.stream,
                 note: s.note,
+                after: s.after.map(after::After::interrupted),
+                after_stop: None,
                 limiter: Arc::new(RateLimit::new(s.limit.unwrap_or(0).into())),
                 ..Job::new(s.id, s.url, s.mirrors, s.sha256, s.out)
             })
@@ -1387,6 +1408,7 @@ impl Manager {
                 folder: saved.folder,
                 by_category: saved.by_category,
                 notify: saved.notify.unwrap_or(true),
+                after: saved.after.unwrap_or_default(),
                 clipboard: saved.clipboard.unwrap_or(true),
                 proxy: saved.proxy,
                 proxy_pass: saved
@@ -1602,6 +1624,9 @@ impl Manager {
             return;
         }
         let mut job = g.jobs.remove(i);
+        if let Some(s) = &job.after_stop {
+            s.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.remember_removed(&mut g, &[&job]);
         if let Some(t) = &job.t {
             // An unfinished torrent's files go; a finished one's stay.
@@ -1824,6 +1849,9 @@ impl Manager {
         g.jobs = keep;
         self.remember_removed(&mut g, &done.iter().collect::<Vec<_>>());
         for mut j in done {
+            if let Some(s) = &j.after_stop {
+                s.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             if let Some(t) = &j.t {
                 let c = t.cleanup(false);
                 self.stop(&mut j, AfterStop::Remove(c));
@@ -2588,7 +2616,11 @@ impl Manager {
     /// for something then (quit, sleep, shut down), it happens.
     fn check_done(&self, g: &mut Inner) {
         if g.when_done == WhenDone::Nothing
-            || g.jobs.iter().any(|j| matches!(j.state, State::Queued | State::Running) || j.retry.is_some())
+            || g.jobs.iter().any(|j| {
+                matches!(j.state, State::Queued | State::Running)
+                    || j.retry.is_some()
+                    || j.after.as_ref().is_some_and(|a| a.step.is_some())
+            })
         {
             return;
         }
@@ -2833,6 +2865,7 @@ impl Manager {
                     tags: j.tags.clone(),
                     parts: j.parts.filter(|_| j.state != State::Done),
                     note: j.note.clone(),
+                    after: j.after.clone(),
                     torrent: j.torrent_view(),
                     queue: (j.state != State::Done).then(|| {
                         place += 1;
@@ -2856,6 +2889,7 @@ impl Manager {
             system_folder: self.folder.display().to_string(),
             by_category: g.by_category,
             notify: g.notify,
+            after: Self::after_view(&g),
             clipboard: g.clipboard,
             proxy: g.proxy.as_ref().map(|p| ProxyView {
                 kind: p.kind.clone(),
@@ -3169,6 +3203,7 @@ impl Manager {
             }
         }
         let name = || j.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let finished = j.state == State::Done && j.run == run && j.t.is_none();
         let notice = match j.state {
             State::Done if j.run == run => Some(Notice::Finished { id, name: name() }),
             State::Failed if j.retry.is_none() => {
@@ -3178,6 +3213,9 @@ impl Manager {
         };
         if let Some(n) = notice {
             self.notice(g.notify, n);
+        }
+        if finished {
+            self.after_finished(&mut g, id);
         }
         self.pump(&mut g);
         self.save(&mut g);
@@ -3634,6 +3672,7 @@ impl Manager {
                     tags: j.tags.clone(),
                     stream: j.stream.clone(),
                     note: j.note.clone(),
+                    after: j.after.clone(),
                     id: j.id,
                     url: j.url.clone(),
                     mirrors: j.mirrors.clone(),
@@ -3709,6 +3748,7 @@ impl Manager {
             folder: g.folder.clone(),
             by_category: g.by_category,
             notify: Some(g.notify),
+            after: Some(g.after.clone()),
             clipboard: Some(g.clipboard),
             proxy: g.proxy.clone(),
             proxy_pass: g.proxy_pass.as_deref().and_then(|p| crate::secret::seal(p.as_bytes())),
@@ -3819,6 +3859,8 @@ fn per_network(links: &[LinkProgress]) -> Vec<NetLive> {
     out
 }
 
+mod after;
+pub use after::{AfterSettings, AfterView, ScanWith};
 mod blocklist;
 mod create;
 mod feeds;

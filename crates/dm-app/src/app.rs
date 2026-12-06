@@ -249,6 +249,7 @@ fn notify(app: &AppHandle, n: crate::manager::Notice) {
     let (title, body) = match n {
         crate::manager::Notice::Finished { name, .. } => ("Download finished".to_string(), name),
         crate::manager::Notice::Failed { name, error, .. } => ("Download failed".to_string(), format!("{name}: {error}")),
+        crate::manager::Notice::Threat { name, by, .. } => ("Virus scan: threat found".to_string(), format!("{by} flagged {name}")),
     };
     if let Err(e) = app.notification().builder().title(title).body(body).show() {
         eprintln!("couldn't show a notification: {e}");
@@ -856,6 +857,24 @@ async fn find_mirrors(q: State<'_, Queue>, url: String, browser: Option<u64>) ->
     Ok(json!({ "network": network, "found": found }))
 }
 
+/// Scanning and unpacking finished downloads.
+#[tauri::command]
+fn set_after(q: State<'_, Queue>, after: crate::manager::AfterSettings) -> Result<(), String> {
+    q.set_after(after)
+}
+
+/// Right-click → Scan for viruses.
+#[tauri::command]
+fn scan_now(q: State<'_, Queue>, id: u64) -> Result<(), String> {
+    q.scan_now(id)
+}
+
+/// Right-click → Unpack.
+#[tauri::command]
+fn unpack_now(q: State<'_, Queue>, id: u64) -> Result<(), String> {
+    q.unpack_now(id)
+}
+
 /// The links of a web page, for the site grabber (over the lookup network).
 #[tauri::command]
 async fn grab_page(q: State<'_, Queue>, url: String, deeper: bool) -> Result<Value, String> {
@@ -1192,6 +1211,9 @@ pub fn run() {
             set_lookup_network,
             find_mirrors,
             grab_page,
+            set_after,
+            scan_now,
+            unpack_now,
             inspect_stream,
             test_mirrors,
             torrent_info,

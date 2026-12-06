@@ -344,6 +344,8 @@ commands! { q;
     set_lookup_network(name: Option<String>) => ok(q.set_lookup_network(name));
     find_mirrors(url: String, browser: Option<u64>) =>
         q.find_mirrors(&url, browser).await.map(|(network, found)| json!({ "network": network, "found": found }));
+    scan_now(id: u64) => q.scan_now(id);
+    unpack_now(id: u64) => q.unpack_now(id);
     grab_page(url: String, deeper: bool) =>
         q.grab_page(&url, deeper).await.map(|(network, grabbed)| json!({ "network": network, "grabbed": grabbed }));
     inspect_stream(url: String, browser: Option<u64>) =>
@@ -384,6 +386,8 @@ pub const DESKTOP_ONLY: &[&str] = &[
     "quit_app",
     "power_now",
     "set_remote",
+    // It names a program to run on this computer: never set from afar.
+    "set_after",
     // The history and the list's file: on the computer only (they name its files).
     "history",
     "forget_removed",

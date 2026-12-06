@@ -19,6 +19,7 @@ pub mod naming;
 pub mod pinned;
 mod ranged;
 pub mod sftp;
+pub mod unpack;
 pub mod ratelimit;
 pub mod stream;
 

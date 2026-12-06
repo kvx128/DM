@@ -3658,3 +3658,200 @@ async fn the_grabber_reads_a_page_over_the_lookup_network_with_its_login() {
     let found: Vec<(&str, &str)> = g.found.iter().map(|f| (f.name.as_str(), f.category.as_str())).collect();
     assert_eq!(found, [("a.iso", "Disk images"), ("b.pdf", "Documents"), ("next", "Web pages")]);
 }
+
+/// A zip of `files`, made in memory.
+fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (n, data) in files {
+        z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(data).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+/// A server for one file's bytes, at any name: its base address.
+async fn file_server(body: Vec<u8>) -> String {
+    let body = Bytes::from(body);
+    let app = Router::new().route("/{name}", get(move || async move { body.clone() }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// A stand-in virus scanner that ends with `code` (the file is passed after it).
+fn fake_scanner(code: i32) -> ScanWith {
+    if cfg!(windows) {
+        ScanWith::Custom { program: "cmd".into(), args: format!("/c exit {code}") }
+    } else {
+        ScanWith::Custom { program: "sh".into(), args: format!("-c \"exit {code}\"") }
+    }
+}
+
+fn after_of(m: &Manager, id: u64) -> after::After {
+    job(m, id).after.unwrap_or_default()
+}
+
+fn settled(m: &Manager, id: u64) -> bool {
+    let j = job(m, id);
+    j.state == State::Done && j.after.as_ref().is_some_and(|a| a.step.is_none())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn finished_archives_are_scanned_then_unpacked() {
+    let d = dir("after-ok");
+    let base = file_server(zip_of(&[("a.txt", b"alpha"), ("sub/b.txt", b"beta")])).await;
+    let m = manager(&d);
+    let settings = AfterSettings { unpack: true, delete_archive: false, scan: fake_scanner(0) };
+    m.set_after(settings.clone()).unwrap();
+    assert_eq!(m.view().after.settings, settings);
+
+    let id = add(&m, &format!("{base}/pack.zip"));
+    wait_for("scanned and unpacked", || settled(&m, id)).await;
+    let a = after_of(&m, id);
+    let scan = a.scan.as_ref().unwrap();
+    assert!(scan.clean && scan.by == if cfg!(windows) { "cmd" } else { "sh" }, "{a:?}");
+    let u = a.unpacked.as_ref().unwrap();
+    assert_eq!(u.path, d.join("pack").to_string_lossy());
+    assert_eq!((u.files, u.bytes, u.deleted), (2, 9, false));
+    assert_eq!(std::fs::read_to_string(d.join("pack").join("sub").join("b.txt")).unwrap(), "beta");
+    assert!(d.join("pack.zip").is_file());
+    assert!(a.error.is_none(), "{a:?}");
+
+    // Not an archive: scanned only.
+    let plain = add(&m, &format!("{base}/notes.bin"));
+    wait_for("scanned", || settled(&m, plain)).await;
+    let a = after_of(&m, plain);
+    assert!(a.scan.is_some_and(|s| s.clean) && a.unpacked.is_none(), "{:?}", after_of(&m, plain));
+
+    // Kept with the queue.
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(after_of(&m, id).unpacked.unwrap().files, 2);
+    assert_eq!(m.view().after.settings, settings);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flagged_file_is_not_unpacked_and_is_announced() {
+    let d = dir("after-threat");
+    let base = file_server(zip_of(&[("x.exe", b"MZ")])).await;
+    let m = manager(&d);
+    let seen: Arc<std::sync::Mutex<Vec<Notice>>> = Default::default();
+    let s2 = seen.clone();
+    m.on_notice(Arc::new(move |n| s2.lock().unwrap().push(n)));
+    m.set_after(AfterSettings { unpack: true, delete_archive: true, scan: fake_scanner(1) }).unwrap();
+    let id = add(&m, &format!("{base}/bad.zip"));
+    wait_for("flagged", || settled(&m, id)).await;
+    let a = after_of(&m, id);
+    assert!(a.scan.as_ref().is_some_and(|s| !s.clean), "{a:?}");
+    assert!(a.unpacked.is_none() && a.error.as_deref().unwrap_or("").contains("flagged"), "{a:?}");
+    assert!(!d.join("x.exe").exists() && d.join("bad.zip").is_file());
+    wait_for("the notice", || seen.lock().unwrap().iter().any(|n| matches!(n, Notice::Threat { name, .. } if name == "bad.zip"))).await;
+
+    // Unpack anyway, from the menu: the archive is then deleted, as set.
+    m.unpack_now(id).unwrap();
+    wait_for("unpacked", || after_of(&m, id).unpacked.is_some()).await;
+    let a = after_of(&m, id);
+    assert!(a.unpacked.as_ref().unwrap().deleted && !d.join("bad.zip").exists(), "{a:?}");
+    assert!(d.join("x.exe").is_file());
+    // The scan's finding stays on record.
+    assert!(a.scan.is_some_and(|s| !s.clean));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scans_and_unpacking_say_what_went_wrong() {
+    let d = dir("after-bad");
+    let base = file_server(b"plain bytes".to_vec()).await;
+    let m = manager(&d);
+    // Nothing set: nothing runs.
+    let id = add(&m, &format!("{base}/file.zip"));
+    wait_for("done", || job(&m, id).state == State::Done).await;
+    assert!(job(&m, id).after.is_none());
+    assert_eq!(m.scan_now(id).unwrap_err(), "Choose a virus scanner in Settings first");
+
+    // A program that isn't there, and one that can't be run.
+    let e = m.set_after(AfterSettings { scan: ScanWith::Custom { program: "no-such-scanner-dm".into(), args: String::new() }, ..Default::default() }).unwrap_err();
+    assert!(e.contains("no program"), "{e}");
+    std::fs::write(d.join("not-a-program.txt"), "text").unwrap();
+    let not_run = ScanWith::Custom { program: d.join("not-a-program.txt").to_string_lossy().into_owned(), args: String::new() };
+    m.set_after(AfterSettings { scan: not_run, ..Default::default() }).unwrap();
+    m.scan_now(id).unwrap();
+    wait_for("the scan's failure", || settled(&m, id)).await;
+    let a = after_of(&m, id);
+    assert!(a.scan.is_none() && a.error.as_deref().unwrap_or("").contains("Couldn't run"), "{a:?}");
+
+    // A scan that fails doesn't let the archive be unpacked unchecked.
+    let zips = file_server(zip_of(&[("a.txt", b"alpha")])).await;
+    m.set_after(AfterSettings { unpack: true, scan: ScanWith::Custom { program: d.join("not-a-program.txt").to_string_lossy().into_owned(), args: String::new() }, ..Default::default() }).unwrap();
+    let packed = add(&m, &format!("{zips}/unchecked.zip"));
+    wait_for("the scan's failure", || settled(&m, packed)).await;
+    let a = after_of(&m, packed);
+    assert!(a.unpacked.is_none() && a.error.as_deref().unwrap_or("").contains("Not unpacked: right-click"), "{a:?}");
+    assert!(!d.join("unchecked").exists() && d.join("unchecked.zip").is_file());
+    m.set_after(AfterSettings { scan: ScanWith::Custom { program: d.join("not-a-program.txt").to_string_lossy().into_owned(), args: String::new() }, ..Default::default() }).unwrap();
+
+    // It isn't a zip at all.
+    m.unpack_now(id).unwrap();
+    wait_for("the unpack's failure", || after_of(&m, id).error.as_deref().is_some_and(|e| e.contains("Not unpacked"))).await;
+    assert!(after_of(&m, id).error.unwrap().contains("Not a zip"));
+    assert_eq!(std::fs::read_dir(&d).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".dmunpack")).count(), 0);
+
+    // Not an archive by name; not finished; gone.
+    let other = add(&m, &format!("{base}/movie.mkv"));
+    wait_for("done", || job(&m, other).state == State::Done).await;
+    assert!(m.unpack_now(other).unwrap_err().contains("isn't an archive"));
+    std::fs::remove_file(d.join("movie.mkv")).unwrap();
+    m.set_after(AfterSettings { scan: fake_scanner(0), ..Default::default() }).unwrap();
+    assert!(m.scan_now(other).unwrap_err().contains("isn't there any more"));
+    assert!(m.scan_now(9999).is_err());
+
+    // What a restart finds of work that was running.
+    let a = after::After { step: Some(after::Step::Unpacking), progress: Some(0.5), ..Default::default() }.interrupted();
+    assert!(a.step.is_none() && a.progress.is_none() && a.error.unwrap().contains("right-click → Unpack"));
+}
+
+#[test]
+fn scanner_arguments_split_like_a_command_line() {
+    assert_eq!(after::split_args(r#"--a "two words" {file}  x"#), ["--a", "two words", "{file}", "x"]);
+    assert_eq!(after::split_args(r#""" a"#), ["", "a"]);
+    assert!(after::split_args("   ").is_empty());
+}
+
+/// A scanner that prints `say` and ends with `code`, read as Windows Defender is.
+fn defender_like(say: &str, code: i32) -> after::Scanner {
+    let (program, args) = if cfg!(windows) {
+        ("cmd", vec!["/c".to_string(), format!("echo {say}& exit {code}")])
+    } else {
+        ("sh", vec!["-c".to_string(), format!("echo '{say}'; exit {code}")])
+    };
+    let mut s = after::custom_scanner(program, "").unwrap();
+    s.args = args;
+    s.threat = &[2];
+    s.failed = &["[Failed]", "Failed with hr"];
+    s.hint = Some("may be turned off");
+    s
+}
+
+#[test]
+fn defenders_output_tells_a_threat_from_a_failure() {
+    let f = std::env::temp_dir().join("dm-scan-target.txt");
+    std::fs::write(&f, "x").unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let run = |say: &str, code| after::run_scan(&defender_like(say, code), &f, &stop);
+    let clean = run("Scanning the file found no threats.", 0).unwrap();
+    assert!(clean.clean && clean.detail.is_none());
+    let threat = run("Threat                  : Virus:DOS/EICAR_Test_File", 2).unwrap();
+    assert!(!threat.clean && threat.detail.as_deref() == Some("Threat                  : Virus:DOS/EICAR_Test_File"), "{threat:?}");
+    // Exit 2 as well, but it didn't scan: not a threat.
+    let e = run("CmdTool: Failed with hr = 0x80004005.", 2).unwrap_err();
+    assert!(e.contains("couldn't scan it") && e.contains("0x80004005") && e.ends_with("may be turned off"), "{e}");
+    // Some other code: a failure too.
+    assert!(run("odd", 5).unwrap_err().contains("exit 5"));
+    // Stopped.
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let slow = if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" };
+    let t = Instant::now();
+    assert_eq!(run(slow, 0).unwrap_err(), "Stopped");
+    assert!(t.elapsed() < Duration::from_secs(10));
+}
