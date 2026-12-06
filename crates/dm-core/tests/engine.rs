@@ -36,9 +36,14 @@ struct Srv {
     slow: Option<(IpAddr, Duration)>,
     /// Delay before every 16 KiB piece, for every client.
     delay_all: Option<Duration>,
-    /// While non-zero, the delay (ms) before every piece of a response that starts now,
-    /// instead of `slow` and `delay_all` (a server whose speed changes).
+    /// While non-zero, the delay (ms) before every piece, read as each piece is sent (so
+    /// responses already under way change speed too), instead of `slow` and `delay_all`:
+    /// a server whose speed changes.
     delay_ms_now: AtomicU64,
+    /// Delays are deadlines: piece n of a response is due n delays after it began, so
+    /// a sleep the system's timer stretches (Windows ticks every ~15.6 ms) is made up by
+    /// the next pieces and the speed is what the delays say, on any system.
+    paced: bool,
     /// Max requests in flight per client IP; extra ones get 429 (like Hetzner's mirrors).
     per_ip_limit: Option<usize>,
     in_flight: Mutex<std::collections::HashMap<IpAddr, usize>>,
@@ -100,6 +105,7 @@ impl Srv {
             slow: None,
             delay_all: None,
             delay_ms_now: AtomicU64::new(0),
+            paced: false,
             per_ip_limit: None,
             in_flight: Mutex::new(Default::default()),
             rejected_429: AtomicUsize::new(0),
@@ -116,6 +122,7 @@ fn stream_body(s: Arc<Srv>, data: Bytes, delay: Option<Duration>, guard: Option<
     let pieces: Vec<Bytes> = (0..data.len()).step_by(PIECE).map(|i| data.slice(i..(i + PIECE).min(data.len()))).collect();
     let last = pieces.len().saturating_sub(1);
     let ip = guard.as_ref().map(|g| g.1);
+    let due = Arc::new(Mutex::new(tokio::time::Instant::now()));
     if pieces.is_empty()
         && let Some(g) = &guard
     {
@@ -123,14 +130,28 @@ fn stream_body(s: Arc<Srv>, data: Bytes, delay: Option<Duration>, guard: Option<
     }
     Body::from_stream(futures_util::stream::iter(pieces.into_iter().enumerate()).then(move |(i, p)| {
         let s = s.clone();
+        let due = due.clone();
         if i == last
             && let Some(g) = &guard
         {
             g.2.store(true, SeqCst);
         }
         async move {
+            let delay = match s.delay_ms_now.load(SeqCst) {
+                0 => delay,
+                ms => Some(Duration::from_millis(ms)),
+            };
             if let Some(d) = delay {
-                tokio::time::sleep(d).await;
+                if s.paced {
+                    let at = {
+                        let mut due = due.lock().unwrap();
+                        *due += d;
+                        *due
+                    };
+                    tokio::time::sleep_until(at).await;
+                } else {
+                    tokio::time::sleep(d).await;
+                }
             }
             if s.served.load(SeqCst) + p.len() as u64 > s.byte_budget.load(SeqCst) {
                 return Err(std::io::Error::other("connection dropped (test)"));
@@ -965,14 +986,16 @@ fn event_log() -> (Arc<Mutex<Vec<dm_core::Event>>>, dm_core::EventFn) {
 async fn far_slower_mirror_is_parked() {
     // Big enough that the fast server is still busy for many rebalancing windows
     // after the slow one has sent its first data (those first windows aren't judged).
-    let body = data(24 * 1024 * 1024, 54);
-    let mut a = Srv::new(body.clone(), true);
-    let mut b = mirror(body.clone(), true);
-    // Per connection, the mirror moves well under an eighth (the parking ratio) of what
-    // the primary does, even on a busy machine: at 80 ms (a twentieth when idle) CI's
-    // Ubuntu runner once parked it on one network only.
-    a.delay_all = Some(Duration::from_millis(4));
-    b.delay_all = Some(Duration::from_millis(300));
+    let body = data(64 * 1024 * 1024, 54);
+    let (mut a, mut b) = (Srv::new(body.clone(), true), mirror(body.clone(), true));
+    // The primary at ~26 Mbit/s a connection (~5 s for the file), the mirror at ~0.5.
+    // The engine counts a slow server's bytes in bursts, so in a window where the
+    // mirror shows at all it reads ~1-1.6 Mbit/s however slow it is: the primary has to
+    // be well over 8 times that (the parking ratio). Paced, so that Windows' timer
+    // (~15.6 ms ticks) doesn't hold it to ~8 Mbit/s, as it did on CI.
+    (a.paced, b.paced) = (true, true);
+    a.delay_all = Some(Duration::from_millis(5));
+    b.delay_all = Some(Duration::from_millis(250));
     let (a, b) = (Arc::new(a), Arc::new(b));
     let (ua, ub) = (start(a).await, start(b.clone()).await);
     let out = out_path("mirror-park");
@@ -995,16 +1018,17 @@ async fn far_slower_mirror_is_parked() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parked_mirror_takes_over_when_the_fast_server_fails() {
-    // Big enough for several half-second windows in which to judge the mirror, even on
-    // a busy machine (8 MiB was sometimes done first).
-    let body = data(24 * 1024 * 1024, 55);
-    let mut a = Srv::new(body.clone(), true);
-    let b = mirror(body.clone(), true);
-    a.delay_all = Some(Duration::from_millis(4));
-    // Far slower than the parking ratio asks while the fast server lives: at 80 ms a
-    // busy CI machine slowed the fast server until the mirror was only ~9x slower per
-    // connection, and the download finished without it ever being parked.
-    b.delay_ms_now.store(300, SeqCst);
+    // Big enough for many half-second windows in which to judge the mirror (24 MiB
+    // was done in ~1.5 s on an idle CI runner, before any window judged it).
+    let body = data(64 * 1024 * 1024, 55);
+    let (mut a, mut b) = (Srv::new(body.clone(), true), mirror(body.clone(), true));
+    // As in far_slower_mirror_is_parked: the primary paced at ~26 Mbit/s a connection,
+    // the mirror at ~0.5 while the primary lives (it reads ~1-1.6 when it shows at all:
+    // the engine counts its bytes in bursts). Unpaced, Windows' timer held the primary
+    // to ~8 Mbit/s on CI, only ~7x the mirror, and it was never parked.
+    (a.paced, b.paced) = (true, true);
+    a.delay_all = Some(Duration::from_millis(5));
+    b.delay_ms_now.store(250, SeqCst);
     let (a, b) = (Arc::new(a), Arc::new(b));
     let (ua, ub) = (start(a.clone()).await, start(b.clone()).await);
     let out = out_path("mirror-unpark");
@@ -1017,7 +1041,7 @@ async fn parked_mirror_takes_over_when_the_fast_server_fails() {
     let events: dm_core::EventFn = Arc::new(move |e: &dm_core::Event| {
         match e {
             dm_core::Event::Parked { .. } => a.byte_budget.store(a.served.load(SeqCst), SeqCst),
-            dm_core::Event::Unparked { .. } => b.delay_ms_now.store(20, SeqCst),
+            dm_core::Event::Unparked { .. } => b.delay_ms_now.store(2, SeqCst),
             _ => {}
         }
         record(e);
