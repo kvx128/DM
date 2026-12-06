@@ -3121,7 +3121,7 @@ function previewBackend() {
         blocklist: { source: s.block || null, ranges: s.block ? 41234 : 0, updated: s.block ? Math.floor(Date.now() / 1000) - 3600 : null, error: null, loading: false, blocked: s.block ? 17 : 0 },
         remote: { possible: true, on: !!s.remote_on, port: s.remote_port || 8765, others: !!s.remote_others, has_password: !!s.remote_pass, error: null,
           addresses: s.remote_on ? ["http://127.0.0.1:" + (s.remote_port || 8765) + "/", ...(s.remote_others ? ["http://192.168.1.5:" + (s.remote_port || 8765) + "/"] : [])] : [] },
-        forwarded: s.listen && s.listen.upnp === false ? null : `the router forwards 203.0.113.5:${(s.listen && s.listen.port) || 51413} (NAT-PMP)` };
+        forwarded: s.listen && s.listen.upnp === false ? null : `the router forwards 203.0.113.5:${(s.listen && s.listen.port) || 51413} (PCP)` };
       case "set_notify": s.notify = a.on; return;
       case "set_clipboard": s.clipboard = a.on; return;
       case "set_login": {

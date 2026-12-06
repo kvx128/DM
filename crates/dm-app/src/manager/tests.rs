@@ -1022,7 +1022,8 @@ async fn torrents_reach_ipv6_peers_both_ways() {
     l2.stop().await;
 }
 
-/// A NAT-PMP router on 127.0.0.1: answers with result `code`, public address
+/// A NAT-PMP router on 127.0.0.1 (PCP gets "unsupported version", as RFC 6886 says, so
+/// dm falls back to NAT-PMP): answers with result `code`, public address
 /// 203.0.113.5 and public ports 1000 above those asked for. Keeps each mapping request
 /// as (op, inside port, lifetime).
 async fn natpmp_router(code: Arc<AtomicU64>) -> (SocketAddr, Arc<std::sync::Mutex<Vec<(u8, u16, u32)>>>) {
@@ -1033,6 +1034,10 @@ async fn natpmp_router(code: Arc<AtomicU64>) -> (SocketAddr, Arc<std::sync::Mute
     tokio::spawn(async move {
         let mut buf = [0u8; 64];
         while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+            if buf[0] != 0 {
+                let _ = sock.send_to(&[0, buf[1] | 0x80, 0, 1, 0, 0, 0, 7], from).await;
+                continue;
+            }
             let c = (code.load(SeqCst) as u16).to_be_bytes();
             let mut r = vec![0, buf[1] | 0x80, c[0], c[1], 0, 0, 0, 7];
             match buf[1] {

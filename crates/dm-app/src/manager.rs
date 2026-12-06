@@ -506,7 +506,7 @@ pub struct View {
     /// Torrents' port setting, and the port they listen on now (while they run).
     pub listen: Listen,
     pub listening: Option<u16>,
-    /// What the router said when asked (NAT-PMP) to forward that port.
+    /// What the router said when asked (PCP, NAT-PMP) to forward that port.
     pub forwarded: Option<String>,
     /// Bytes per second for all web downloads together.
     pub web_limit: Option<u32>,
@@ -1252,7 +1252,7 @@ pub struct Manager {
     /// The BitTorrent session and the network it is bound to (made when first needed,
     /// replaced when torrents move to another network).
     swarm: tokio::sync::Mutex<Option<(Net, Arc<Session>)>>,
-    /// The session's port forwarded by NAT-PMP, while it runs.
+    /// The session's port forwarded by PCP or NAT-PMP, while it runs.
     forward: Mutex<Option<crate::natpmp::Forward>>,
     /// The time for data caps and the schedule, if set (tests); else the local time.
     now: Mutex<Option<NaiveDateTime>>,

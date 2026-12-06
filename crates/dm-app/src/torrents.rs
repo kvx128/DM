@@ -168,7 +168,7 @@ pub struct Net {
     pub ip: Ipv4Addr,
     /// The system's name for it (what sockets bind to outside Windows).
     pub device: String,
-    /// Its router (asked to forward the torrents' port by NAT-PMP).
+    /// Its router (asked to forward the torrents' port by PCP or NAT-PMP).
     pub gateway: Option<Ipv4Addr>,
 }
 
@@ -185,7 +185,7 @@ pub struct TorrentOptions {
     /// The IPv6 address to take IPv6 peers on (tests); by default any of the network's
     /// own global IPv6 addresses, if it has any.
     pub listen_ip6: Option<Ipv6Addr>,
-    /// Where to ask for the port by NAT-PMP (tests); by default the network's gateway.
+    /// Where to ask for the port by PCP or NAT-PMP (tests); by default the network's gateway.
     pub natpmp: Option<SocketAddr>,
     /// Peers every torrent is told about at the start (tests).
     pub initial_peers: Vec<SocketAddr>,
@@ -654,7 +654,7 @@ mod windows_binding {
     }
 }
 
-/// Start asking the router to forward the torrents' port by NAT-PMP, if the port is to
+/// Start asking the router to forward the torrents' port by PCP or NAT-PMP, if the port is to
 /// be forwarded: from the network's own address, bound to it, to its gateway.
 pub fn start_natpmp(net: &Net, opts: &TorrentOptions, listen: Listen, port: u16, report: impl Fn(crate::natpmp::State) + Send + Sync + 'static) -> Option<crate::natpmp::Forward> {
     if !listen.upnp {

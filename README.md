@@ -116,7 +116,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Super-seeding:** for a torrent you are first to share, each peer is offered one piece at a time, so more of it gets out sooner.
 - **Fast resume:** after a restart a torrent checks a sample of its pieces, not every file, and the DHT's nodes are remembered.
 - **Download and upload speed limits**, for all torrents and for each one.
-- **A fixed port**, if you want one, which dm asks the router to forward (UPnP or NAT-PMP), on the torrents' network only.
+- **A fixed port**, if you want one, which dm asks the router to forward (UPnP, PCP or NAT-PMP), on the torrents' network only.
 - Torrents are bound to one network that isn't mobile data, so they can't use your phone's data by accident.
 - On Windows, the installer makes `.torrent` files and magnet links open in dm. What opened them before is restored on uninstall.
 
