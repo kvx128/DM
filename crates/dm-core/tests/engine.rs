@@ -992,16 +992,25 @@ async fn parked_mirror_takes_over_when_the_fast_server_fails() {
     a.delay_all = Some(Duration::from_millis(4));
     b.delay_all = Some(Duration::from_millis(80));
     let (a, b) = (Arc::new(a), Arc::new(b));
-    // The fast server dies once it has sent most of the file.
-    a.byte_budget.store(7 * 1024 * 1024, SeqCst);
-    let (ua, ub) = (start(a).await, start(b).await);
+    let (ua, ub) = (start(a.clone()).await, start(b).await);
     let out = out_path("mirror-unpark");
-    let (log, events) = event_log();
-    // A fixed budget: with the mirror's extra connections it carries over 1 MiB before
-    // being parked, and the fast server never reaches the point where it dies.
+    let (log, record) = event_log();
+    // The fast server dies as soon as the mirror is parked, whenever that is: a fixed
+    // byte budget raced the parking, and on a slow machine the mirror carried enough
+    // before being parked that the fast server finished without reaching its budget.
+    let events: dm_core::EventFn = Arc::new(move |e: &dm_core::Event| {
+        if matches!(e, dm_core::Event::Parked { .. }) {
+            a.byte_budget.store(a.served.load(SeqCst), SeqCst);
+        }
+        record(e);
+    });
     let o = Options { connections_per_link: 3, extra_connections_per_mirror: 0, events: Some(events), ..with_mirrors(&[&ub]) };
 
-    let s = dm_core::download(&ua, &out, &two_links(), o).await.unwrap();
+    // Without unparking the download would wait forever on the parked mirror.
+    let s = tokio::time::timeout(Duration::from_secs(60), dm_core::download(&ua, &out, &two_links(), o))
+        .await
+        .unwrap_or_else(|_| panic!("stalled: the parked mirror never came back: {:?}", log.lock().unwrap()))
+        .unwrap();
 
     assert!(std::fs::read(&out).unwrap() == body);
     let log = log.lock().unwrap().clone();
