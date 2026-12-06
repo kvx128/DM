@@ -529,7 +529,10 @@ async fn resumed_after_a_data_cap_and_started_over_when_the_file_changed() {
     assert!(sum.resumed_bytes >= 512 * 1024, "resumed {}", sum.resumed_bytes);
     let fetched: u64 = sum.links.iter().map(|l| l.bytes).sum();
     assert!(fetched <= file.len() as u64 - sum.resumed_bytes + 4 * 128 * 1024, "fetched {fetched}");
-    assert!(!s.reads.lock().unwrap()[reads..].contains(&0), "nothing fetched from the start again");
+    // (A chunk the cap cut short is fetched again from its start, the first one too.)
+    let asked = (s.reads.lock().unwrap().len() - reads) as u64 * READ_LEN as u64;
+    let most = file.len() as u64 - sum.resumed_bytes + 4 * 128 * 1024 + 2 * DEPTH as u64 * READ_LEN as u64;
+    assert!(asked <= most, "{asked} bytes asked for, at most {most} wanted");
 
     // Interrupted again; then the file changes on the server (same size, new time).
     std::fs::remove_file(&out).unwrap();

@@ -323,6 +323,14 @@ impl Conn {
     }
 }
 
+impl Drop for Conn {
+    /// Read requests in flight die with the connection (a dropped JoinHandle doesn't
+    /// stop its task).
+    fn drop(&mut self) {
+        self.drop_pending();
+    }
+}
+
 impl Source for Sftp {
     type Conn = Conn;
 
