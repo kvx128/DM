@@ -790,6 +790,165 @@ $("batch-form").addEventListener("submit", async (e) => {
   toast(`Added ${added} download${added === 1 ? "" : "s"}${skipped ? `, skipped ${skipped} already in the list` : ""}`);
 });
 
+// The site grabber: files a web page links to
+
+const PAGES = "Web pages";
+const grab = { found: [], picked: new Set(), shown: new Set(), asked: 0 };
+
+function openGrab(page) {
+  $("g-error").hidden = true;
+  $("g-page").value = page || "";
+  $("g-folder").value = view.folder || "";
+  $("g-paused").checked = false;
+  if (!grab.found.length || page) {
+    Object.assign(grab, { found: [], picked: new Set(), shown: new Set() });
+    setText($("g-status"), "");
+    $("g-filter").value = "";
+  }
+  renderGrab();
+  $("dlg-grab").showModal();
+  $("g-page").focus();
+}
+
+async function lookGrab() {
+  const page = $("g-page").value.trim();
+  if (!page) return;
+  const asked = ++grab.asked;
+  $("g-error").hidden = true;
+  $("g-look").disabled = true;
+  setText($("g-status"), $("g-deeper").checked ? "Reading the page and the pages it links to…" : "Reading the page…");
+  try {
+    const r = await call("grab_page", { url: page, deeper: $("g-deeper").checked });
+    if (asked !== grab.asked) return;
+    const g = r.grabbed;
+    grab.found = g.found;
+    grab.picked = new Set();
+    // Every kind of file found is shown at first; pages only when asked for.
+    grab.shown = new Set(g.found.filter((f) => !f.page).map((f) => f.category));
+    const files = g.found.filter((f) => !f.page).length;
+    const parts = [`${files} file${files === 1 ? "" : "s"} found over ${r.network}`];
+    if ($("g-deeper").checked) parts.push(`${g.deeper} more page${g.deeper === 1 ? "" : "s"} read`);
+    if (g.failed.length) parts.push(`${g.failed.length} couldn't be read`);
+    if (g.cut) parts.push("only the first 5000 links");
+    setText($("g-status"), parts.join(" · "));
+    $("g-status").title = g.failed.map(([u, e]) => `${u}: ${e}`).join("\n");
+  } catch (e) {
+    if (asked !== grab.asked) return;
+    setText($("g-status"), "");
+    showErr("g-error", String(e));
+  } finally {
+    if (asked === grab.asked) $("g-look").disabled = false;
+  }
+  renderGrab();
+}
+
+/** The name filter: words match anywhere in the name, `*` patterns the whole name. */
+function grabFilter() {
+  const words = $("g-filter").value.trim().toLowerCase().split(/[\s,;]+/).filter(Boolean);
+  if (!words.length) return () => true;
+  const tests = words.map((w) => {
+    if (!w.includes("*") && !w.includes("?")) return (n) => n.includes(w);
+    const re = new RegExp("^" + w.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+    return (n) => re.test(n);
+  });
+  return (f) => tests.some((t) => t(f.name.toLowerCase()));
+}
+
+function grabShown() {
+  const match = grabFilter();
+  return grab.found.filter((f) => grab.shown.has(f.category) && match(f));
+}
+
+function grabTodo() {
+  return grabShown().filter((f) => grab.picked.has(f.url));
+}
+
+function renderGrab() {
+  const kinds = [...CATEGORIES.map((c) => c[0]), PAGES]
+    .map((k) => [k, grab.found.filter((f) => f.category === k).length])
+    .filter(([, n]) => n);
+  $("g-kinds").replaceChildren(...kinds.map(([k, n]) => {
+    const box = el("input");
+    box.type = "checkbox";
+    box.checked = grab.shown.has(k);
+    box.addEventListener("change", () => { if (box.checked) grab.shown.add(k); else grab.shown.delete(k); renderGrab(); });
+    const label = el("label");
+    label.append(box, `${k === PAGES ? "🌐" : catIcon(k)} ${k} (${n})`);
+    if (k === PAGES) label.title = "Links to web pages, and links with no file type (some of them may be files)";
+    return label;
+  }));
+  const rows = grabShown();
+  const known = new Set(view.jobs.filter((j) => j.kind === "http").map((j) => j.url));
+  if (!rows.length) {
+    const why = !grab.found.length ? "Enter a page's address and press Look." : "Nothing matches: tick a kind above, or change the filter.";
+    $("g-list").replaceChildren(el("div", "empty muted small", why));
+  } else {
+    $("g-list").replaceChildren(...rows.slice(0, 1000).map((f) => {
+      const row = el("label", "feed-item grab-row");
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = grab.picked.has(f.url);
+      box.addEventListener("change", () => { if (box.checked) grab.picked.add(f.url); else grab.picked.delete(f.url); grabCount(); });
+      const name = el("span", "t", f.name);
+      let where = f.url;
+      try { const u = new URL(f.url); where = u.host + u.pathname.replace(/[^/]*$/, ""); } catch {}
+      const w = el("span", "where muted small", known.has(f.url) ? `in the list · ${where}` : where);
+      row.title = f.url;
+      row.append(box, el("span", "ico", f.page ? "🌐" : catIcon(f.category)), name, w);
+      return row;
+    }));
+    if (rows.length > 1000) $("g-list").append(el("div", "empty muted small", `and ${rows.length - 1000} more: narrow them down with the filter`));
+  }
+  grabCount();
+}
+
+function grabCount() {
+  const n = grabTodo().length;
+  setText($("g-add"), n ? `Add ${n}` : "Add");
+  $("g-add").disabled = !n || n > MAX_BATCH;
+  $("g-add").title = n > MAX_BATCH ? `At most ${MAX_BATCH} at once` : "";
+}
+
+$("a-grab").addEventListener("click", () => { const t = $("a-url").value.trim(); add.dlg.close(); openGrab(/^https?:\/\//i.test(t) ? t : ""); });
+$("g-look").addEventListener("click", lookGrab);
+$("g-page").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); lookGrab(); } });
+$("g-filter").addEventListener("input", renderGrab);
+$("g-all").addEventListener("click", () => { for (const f of grabShown()) grab.picked.add(f.url); renderGrab(); });
+$("g-none").addEventListener("click", () => { grab.picked.clear(); renderGrab(); });
+
+$("grab-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const picked = grabTodo();
+  if (!picked.length || picked.length > MAX_BATCH) return;
+  const known = new Set(view.jobs.filter((j) => j.kind === "http").map((j) => j.url));
+  const todo = $("g-skip").checked ? picked.filter((f) => !known.has(f.url)) : picked;
+  const typed = $("g-folder").value.trim();
+  const folder = typed && typed !== (view.folder || "") ? typed : null;
+  $("g-add").disabled = true;
+  let added = 0;
+  const failed = [];
+  for (const f of todo) {
+    try {
+      await call("add", { download: { url: f.url, mirrors: [], sha256: null, folder, paused: $("g-paused").checked } });
+      added++;
+      grab.picked.delete(f.url);
+    } catch (err) {
+      failed.push(`${f.name}: ${err}`);
+    }
+  }
+  refresh();
+  const skipped = picked.length - todo.length;
+  if (failed.length) {
+    renderGrab();
+    const more = failed.length > 5 ? `; and ${failed.length - 5} more` : "";
+    showErr("g-error", `Added ${added}. Not added: ${failed.slice(0, 5).join("; ")}${more}`);
+    return;
+  }
+  grab.picked.clear();
+  $("dlg-grab").close();
+  toast(`Added ${added} download${added === 1 ? "" : "s"}${skipped ? `, skipped ${skipped} already in the list` : ""}`);
+});
+
 // A new address for a download (an expired link)
 
 let urlId = null;
@@ -1430,6 +1589,7 @@ document.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]")) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); openBatch(""); return; }
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "g") { e.preventDefault(); openGrab(""); return; }
   if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); openAdd(""); return; }
   if (e.ctrlKey && e.key.toLowerCase() === "o") { e.preventDefault(); openTorrent(); return; }
   if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); $("search").focus(); return; }
@@ -3133,6 +3293,17 @@ function previewBackend() {
       case "mirror_groups": return s.groups;
       case "set_mirror_groups": s.groups = a.groups; return;
       case "set_lookup_network": s.lookup_choice = a.name || ""; return;
+      case "grab_page": {
+        await new Promise((r) => setTimeout(r, 500));
+        if (!/^https?:\/\//i.test(a.url)) throw "A web page's address starts with http:// or https://";
+        const base = a.url.replace(/[^/]*$/, "");
+        const f = (n, page = false) => ({ url: base + encodeURI(n), name: n, category: page ? "Web pages" : categoryOf(n), page });
+        const found = [f("example-os-24.04-x86_64.iso"), f("example-os-24.04-arm64.iso"), f("SHA256SUMS.txt"), f("release notes.pdf"),
+          f("screenshot-1.png"), f("screenshot-2.png"), f("logo.svg"), f("intro.mp4"), f("theme.mp3"), f("tools-1.2.zip"), f("setup.exe"),
+          f("older/", true), f("about.html", true), f("download", true)];
+        if (a.deeper) found.push(f("older/example-os-22.04-x86_64.iso"), f("older/notes-22.04.pdf"));
+        return { network: "Sample network A", grabbed: { page: a.url, found, deeper: a.deeper ? 2 : 0, failed: a.deeper ? [[base + "about.html", "server replied HTTP 404"]] : [], cut: false } };
+      }
       case "find_mirrors": await new Promise((r) => setTimeout(r, 600));
         return { network: "Sample network A", found: { mirrors: [
           { url: a.url.replace(/^https?:\/\/[^/]+/, "https://mirror-one.example"), origin: "metalink", priority: 1, location: "DE" },

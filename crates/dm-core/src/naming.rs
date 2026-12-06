@@ -86,6 +86,22 @@ pub fn free_path_avoiding(path: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf
         .expect("unbounded search")
 }
 
+/// The kind of file, by extension, as download managers group them: Video, Music,
+/// Documents, Compressed, Programs, Disk images, Pictures, else Other.
+pub fn category(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" | "mpg" | "mpeg" | "ts" => "Video",
+        "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "opus" | "wma" => "Music",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "epub" | "odt" | "csv" | "md" => "Documents",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "zst" | "tgz" => "Compressed",
+        "exe" | "msi" | "msix" | "appx" | "dmg" | "pkg" | "deb" | "rpm" | "apk" | "appimage" => "Programs",
+        "iso" | "img" | "vhd" | "vhdx" | "qcow2" | "vmdk" => "Disk images",
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "svg" | "bmp" | "tiff" | "heic" => "Pictures",
+        _ => "Other",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

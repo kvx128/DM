@@ -856,6 +856,14 @@ async fn find_mirrors(q: State<'_, Queue>, url: String, browser: Option<u64>) ->
     Ok(json!({ "network": network, "found": found }))
 }
 
+/// The links of a web page, for the site grabber (over the lookup network).
+#[tauri::command]
+async fn grab_page(q: State<'_, Queue>, url: String, deeper: bool) -> Result<Value, String> {
+    let q = q.inner().clone();
+    let (network, grabbed) = q.grab_page(&url, deeper).await?;
+    Ok(json!({ "network": network, "grabbed": grabbed }))
+}
+
 /// A video stream's qualities and length, and whether dm can download it (over the
 /// lookup network).
 #[tauri::command]
@@ -1183,6 +1191,7 @@ pub fn run() {
             set_mirror_groups,
             set_lookup_network,
             find_mirrors,
+            grab_page,
             inspect_stream,
             test_mirrors,
             torrent_info,

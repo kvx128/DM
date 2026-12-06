@@ -1086,20 +1086,7 @@ fn server_of(url: &str) -> String {
     rest.split(['/', '?', '#']).next().unwrap_or(rest).to_string()
 }
 
-/// The kind of file, by extension, as download managers group them.
-pub fn category(name: &str) -> &'static str {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    match ext.as_str() {
-        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" | "mpg" | "mpeg" | "ts" => "Video",
-        "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "opus" | "wma" => "Music",
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "epub" | "odt" | "csv" | "md" => "Documents",
-        "zip" | "rar" | "7z" | "tar" | "gz" | "xz" | "bz2" | "zst" | "tgz" => "Compressed",
-        "exe" | "msi" | "msix" | "appx" | "dmg" | "pkg" | "deb" | "rpm" | "apk" | "appimage" => "Programs",
-        "iso" | "img" | "vhd" | "vhdx" | "qcow2" | "vmdk" => "Disk images",
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "svg" | "bmp" | "tiff" | "heic" => "Pictures",
-        _ => "Other",
-    }
-}
+pub use dm_core::naming::category;
 
 struct Inner {
     jobs: Vec<Job>,
@@ -1731,6 +1718,20 @@ impl Manager {
             (link, g.groups.clone().unwrap_or_else(dm_core::mirrors::default_groups), self.caught_headers(&g, browser, url))
         };
         let found = dm_core::mirrors::find_with(url, &link, &groups, &headers).await;
+        Ok((link.name, found))
+    }
+
+    /// The links of a web page (the site grabber), and with `deeper` the files of the
+    /// pages it links to on the same site: read over the lookup network, with the
+    /// site's login if dm has one.
+    pub async fn grab_page(&self, url: &str, deeper: bool) -> Result<(String, dm_core::grab::Grabbed), String> {
+        let url = url.trim();
+        let (link, headers) = {
+            let mut g = self.lock();
+            let link = self.lookup_link(&mut g).ok_or("No network is turned on and connected")?;
+            (link, g.login_header(url).into_iter().collect::<Vec<_>>())
+        };
+        let found = dm_core::grab::grab(url, &link, &headers, deeper).await.map_err(|e| e.to_string())?;
         Ok((link.name, found))
     }
 

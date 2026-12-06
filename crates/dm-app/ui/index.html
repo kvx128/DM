@@ -155,7 +155,7 @@
       </header>
       <div class="dlg-body">
         <label class="field">
-          <span>Link <button type="button" class="link small" id="a-many" title="A list of links, or numbered ones (Ctrl+Shift+N)">Add many links…</button></span>
+          <span>Link <button type="button" class="link small" id="a-many" title="A list of links, or numbered ones (Ctrl+Shift+N)">Add many links…</button> <button type="button" class="link small" id="a-grab" title="Pick files a web page links to (Ctrl+Shift+G)">From a web page…</button></span>
           <input id="a-url" type="url" placeholder="https://example.com/file.iso" autocomplete="off" spellcheck="false" required>
         </label>
         <div class="file-line">
@@ -854,6 +854,47 @@
         <span class="grow"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-grab" class="dialog wide">
+    <form method="dialog" id="grab-form">
+      <header class="dlg-head">
+        <h2>Files on a web page</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <div class="row tight feed-add">
+          <input id="g-page" type="text" placeholder="A web page's address: https://example.org/downloads/" spellcheck="false" autocomplete="off" aria-label="Web page address">
+          <button type="button" class="btn" id="g-look">Look</button>
+        </div>
+        <label class="check"><input type="checkbox" id="g-deeper"> Also look in the pages it links to on the same site (up to 30), for their files</label>
+        <p class="small" id="g-status"></p>
+        <div class="grab-kinds" id="g-kinds"></div>
+        <div class="row tight">
+          <input id="g-filter" type="search" placeholder="Only names with… (words, or patterns such as *.pdf)" spellcheck="false" autocomplete="off" aria-label="Filter by name">
+          <button type="button" class="link small" id="g-all">Select all shown</button>
+          <button type="button" class="link small" id="g-none">None</button>
+        </div>
+        <div class="feed-items tall" id="g-list"></div>
+        <div class="grid2">
+          <label class="field">
+            <span>Save to</span>
+            <input id="g-folder" type="text" spellcheck="false">
+          </label>
+          <div class="field">
+            <span>&nbsp;</span>
+            <label class="check"><input type="checkbox" id="g-skip" checked> Skip links already in the list</label>
+            <label class="check"><input type="checkbox" id="g-paused"> Add paused</label>
+          </div>
+        </div>
+        <p class="error" id="g-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary" id="g-add" disabled>Add</button>
       </footer>
     </form>
   </dialog>

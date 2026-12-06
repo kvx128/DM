@@ -3628,3 +3628,33 @@ async fn removed_downloads_are_remembered() {
     assert!(!h.iter().any(|r| r.name == "f1"), "the oldest went");
     assert!(h.iter().all(|r| r.id != 0) && h[0].id == listio::HISTORY_MAX as u64 + 1, "ids stay unique");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_grabber_reads_a_page_over_the_lookup_network_with_its_login() {
+    use axum::response::IntoResponse;
+    use base64::Engine as _;
+    let want = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("me:pw"));
+    let app = Router::new().route(
+        "/files/",
+        get(move |h: HeaderMap| async move {
+            if h.get("authorization").and_then(|v| v.to_str().ok()) != Some(want.as_str()) {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            ([("content-type", "text/html")], r#"<a href="a.iso">a</a><a href="b.pdf">b</a><a href="next/">more</a>"#).into_response()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let page = format!("http://{addr}/files/");
+    let d = dir("grab");
+    let m = manager(&d);
+
+    let e = m.grab_page(&page, false).await.unwrap_err();
+    assert!(e.contains("401"), "{e}");
+    m.set_login(&page, "me", Some("pw".into())).unwrap();
+    let (network, g) = m.grab_page(&format!("  {page} "), false).await.unwrap();
+    assert_eq!(network, "net-a");
+    let found: Vec<(&str, &str)> = g.found.iter().map(|f| (f.name.as_str(), f.category.as_str())).collect();
+    assert_eq!(found, [("a.iso", "Disk images"), ("b.pdf", "Documents"), ("next", "Web pages")]);
+}

@@ -79,6 +79,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
   - search, sortable columns and multi-select;
   - a context menu and keyboard shortcuts;
   - a history of removed downloads (the last 1000), to find one again and add it back.
+- **Files on a web page (site grabber):** give dm a page's address and it lists the files the page links to (links, images, video and audio), by kind, to tick and add in one go; a name filter takes words or patterns such as `*.pdf`. It can also look in the pages that page links to on the same site (up to 30). The page is read over a network that isn't the phone, with the site's login if dm has one. Add dialog → From a web page…, or Ctrl+Shift+G; `dm grab` lists them on the command line.
 - **Export and import the list:** save the download list to a file and read it back, on this computer or another (torrents included, with the files you picked). Logins and cookies aren't in the file. Import also takes a text file of links, one per line; what it adds is paused.
 - **Details per download:** speed, time left, and bytes per network and per server.
 - **Your folders:** choose the download folder, and optionally a folder per category inside it, as IDM does.
@@ -146,6 +147,7 @@ dm get URL -m MIRROR_URL --sha256 HASH         # add a mirror and check the resu
 dm get URL -i Wi-Fi -i Ethernet -c 8 -v        # chosen networks, 8 connections each, show decisions
 dm get URL --limit 2M                          # at most 2 MiB/s over all networks together
 dm get URL --proxy socks5h://127.0.0.1:9050    # through a proxy (http, https, socks5), user:pass@ if needed
+dm grab https://example.com/files/ -t video    # list the video files a page links to (--deeper: its pages too)
 ```
 
 Run `dm get --help` for every option, including `--remember-speeds` and `--steady-ramp` (gentler on mobile data).

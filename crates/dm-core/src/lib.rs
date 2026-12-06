@@ -9,6 +9,7 @@ mod engine;
 mod fileio;
 pub mod dash;
 pub mod ftp;
+pub mod grab;
 pub mod hls;
 mod journal;
 pub mod links;

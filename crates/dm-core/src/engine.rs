@@ -467,7 +467,7 @@ impl reqwest::dns::Resolve for FamilyResolver {
 /// (pinned to its network, through the user's proxy if it has one): at most `max`
 /// bytes, or an error. Not for files: no resuming, no other networks.
 pub async fn fetch(url: &str, link: &Link, max: usize) -> Result<Vec<u8>, Error> {
-    let resp = get_small(url, link).await?;
+    let resp = get_small(url, link, &[]).await?;
     read_capped(resp, max).await
 }
 
@@ -475,7 +475,7 @@ pub async fn fetch(url: &str, link: &Link, max: usize) -> Result<Vec<u8>, Error>
 /// Jackett or Prowlarr, say) is asked without pinning to `link`'s network, which can't
 /// reach it, nor its proxy; and it may not redirect elsewhere, which would then go out
 /// on whatever route the system picks. A redirect to a magnet link is not followed.
-async fn get_small(url: &str, link: &Link) -> Result<reqwest::Response, Error> {
+pub(crate) async fn get_small(url: &str, link: &Link, headers: &[(String, String)]) -> Result<reqwest::Response, Error> {
     let local = on_this_computer(url);
     let link = if local {
         let v6 = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.starts_with('['))).unwrap_or(false);
@@ -483,7 +483,7 @@ async fn get_small(url: &str, link: &Link) -> Result<reqwest::Response, Error> {
     } else {
         link.clone()
     };
-    let client = client_builder(&link, 1, &[])?
+    let client = client_builder(&link, 1, headers)?
         .redirect(reqwest::redirect::Policy::custom(move |a| {
             if a.url().scheme().eq_ignore_ascii_case("magnet") {
                 a.stop()
@@ -511,7 +511,7 @@ pub enum TorrentFile {
 
 /// [`fetch`] a .torrent file, taking a redirect to a magnet link as the answer.
 pub async fn fetch_torrent(url: &str, link: &Link, max: usize) -> Result<TorrentFile, Error> {
-    let resp = get_small(url, link).await?;
+    let resp = get_small(url, link, &[]).await?;
     if resp.status().is_redirection()
         && let Some(m) = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok())
         && m.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
@@ -521,7 +521,7 @@ pub async fn fetch_torrent(url: &str, link: &Link, max: usize) -> Result<Torrent
     read_capped(resp, max).await.map(TorrentFile::Bytes)
 }
 
-async fn read_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, Error> {
+pub(crate) async fn read_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, Error> {
     use futures_util::StreamExt;
     if !resp.status().is_success() {
         return Err(Error::Status(resp.status().as_u16()));

@@ -344,6 +344,8 @@ commands! { q;
     set_lookup_network(name: Option<String>) => ok(q.set_lookup_network(name));
     find_mirrors(url: String, browser: Option<u64>) =>
         q.find_mirrors(&url, browser).await.map(|(network, found)| json!({ "network": network, "found": found }));
+    grab_page(url: String, deeper: bool) =>
+        q.grab_page(&url, deeper).await.map(|(network, grabbed)| json!({ "network": network, "grabbed": grabbed }));
     inspect_stream(url: String, browser: Option<u64>) =>
         q.inspect_stream(&url, browser).await.map(|(network, info)| json!({ "network": network, "info": info }));
     test_mirrors(urls: Vec<String>, size: Option<u64>, browser: Option<u64>) =>

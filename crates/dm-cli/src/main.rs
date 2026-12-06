@@ -71,6 +71,28 @@ enum Cmd {
         #[arg(long, value_name = "N")]
         quality: Option<usize>,
     },
+    /// List the files a web page links to (links, images, video and audio), one
+    /// address per line, to download with `dm get` or paste into dm's "Add many links"
+    Grab {
+        /// The web page (http:// or https://)
+        page: String,
+        /// Read the page over this network (default: the first usable one)
+        #[arg(short = 'i', long = "iface")]
+        iface: Option<String>,
+        /// Also read the pages it links to on the same site (at most 30), for their files
+        #[arg(long)]
+        deeper: bool,
+        /// Only files of these kinds (repeatable): video, music, documents, compressed,
+        /// programs, "disk images", pictures, other
+        #[arg(short = 't', long = "type", value_name = "KIND")]
+        kinds: Vec<String>,
+        /// Also list links to web pages (and links with no file type)
+        #[arg(long)]
+        pages: bool,
+        /// Go through a proxy: http://, https://, socks5:// or socks5h://
+        #[arg(long, value_name = "URL")]
+        proxy: Option<String>,
+    },
 }
 
 struct GetArgs {
@@ -128,7 +150,48 @@ async fn main() -> Result<()> {
             })
             .await
         }
+        Cmd::Grab { page, iface, deeper, kinds, pages, proxy } => grab(&page, iface, deeper, &kinds, pages, proxy).await,
     }
+}
+
+/// `dm grab`: the page's links on stdout, what was read on stderr.
+async fn grab(page: &str, iface: Option<String>, deeper: bool, kinds: &[String], pages: bool, proxy: Option<String>) -> Result<()> {
+    const KINDS: &[&str] = &["video", "music", "documents", "compressed", "programs", "disk images", "pictures", "other"];
+    if let Some(k) = kinds.iter().find(|k| !KINDS.contains(&k.to_ascii_lowercase().as_str())) {
+        bail!("no kind of file called {k:?}: {}", KINDS.join(", "));
+    }
+    let mut link = pick_links(&iface.into_iter().collect::<Vec<_>>())?.remove(0);
+    if let Some(p) = proxy {
+        if !["http://", "https://", "socks5://", "socks5h://"].iter().any(|s| p.starts_with(s)) {
+            bail!("--proxy must start with http://, https://, socks5:// or socks5h://");
+        }
+        link = link.via_proxy(p);
+    }
+    let g = dm_core::grab::grab(page, &link, &[], deeper).await?;
+    let wanted = |f: &dm_core::grab::Found| {
+        if f.page {
+            return pages;
+        }
+        kinds.is_empty() || kinds.iter().any(|k| k.eq_ignore_ascii_case(&f.category))
+    };
+    let mut out = std::io::stdout().lock();
+    let mut listed = 0;
+    for f in g.found.iter().filter(|f| wanted(f)) {
+        writeln!(out, "{}", f.url)?;
+        listed += 1;
+    }
+    let files = g.found.iter().filter(|f| !f.page).count();
+    eprintln!("{}: {files} file{} found over {}, {listed} listed", g.page, if files == 1 { "" } else { "s" }, link.name);
+    if deeper {
+        eprintln!("{} more page{} read", g.deeper, if g.deeper == 1 { "" } else { "s" });
+    }
+    for (u, e) in &g.failed {
+        eprintln!("couldn't read {u}: {e}");
+    }
+    if g.cut {
+        eprintln!("more than {} links: the rest were left out", dm_core::grab::MAX_LINKS);
+    }
+    Ok(())
 }
 
 fn ifaces() -> Result<()> {
