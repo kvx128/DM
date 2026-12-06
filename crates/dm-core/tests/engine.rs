@@ -36,6 +36,9 @@ struct Srv {
     slow: Option<(IpAddr, Duration)>,
     /// Delay before every 16 KiB piece, for every client.
     delay_all: Option<Duration>,
+    /// While non-zero, the delay (ms) before every piece of a response that starts now,
+    /// instead of `slow` and `delay_all` (a server whose speed changes).
+    delay_ms_now: AtomicU64,
     /// Max requests in flight per client IP; extra ones get 429 (like Hetzner's mirrors).
     per_ip_limit: Option<usize>,
     in_flight: Mutex<std::collections::HashMap<IpAddr, usize>>,
@@ -96,6 +99,7 @@ impl Srv {
             byte_budget: AtomicU64::new(u64::MAX),
             slow: None,
             delay_all: None,
+            delay_ms_now: AtomicU64::new(0),
             per_ip_limit: None,
             in_flight: Mutex::new(Default::default()),
             rejected_429: AtomicUsize::new(0),
@@ -145,7 +149,10 @@ async fn serve_file(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    let delay = s.slow.filter(|(ip, _)| *ip == peer.ip()).map(|(_, d)| d).or(s.delay_all);
+    let delay = match s.delay_ms_now.load(SeqCst) {
+        0 => s.slow.filter(|(ip, _)| *ip == peer.ip()).map(|(_, d)| d).or(s.delay_all),
+        ms => Some(Duration::from_millis(ms)),
+    };
     if let Some((_, d)) = s.header_delay.filter(|(ip, _)| *ip == peer.ip()) {
         tokio::time::sleep(d).await;
     }
@@ -958,12 +965,14 @@ fn event_log() -> (Arc<Mutex<Vec<dm_core::Event>>>, dm_core::EventFn) {
 async fn far_slower_mirror_is_parked() {
     // Big enough that the fast server is still busy for many rebalancing windows
     // after the slow one has sent its first data (those first windows aren't judged).
-    let body = data(16 * 1024 * 1024, 54);
+    let body = data(24 * 1024 * 1024, 54);
     let mut a = Srv::new(body.clone(), true);
     let mut b = mirror(body.clone(), true);
-    // Per connection, the mirror moves a twentieth of what the primary does.
+    // Per connection, the mirror moves well under an eighth (the parking ratio) of what
+    // the primary does, even on a busy machine: at 80 ms (a twentieth when idle) CI's
+    // Ubuntu runner once parked it on one network only.
     a.delay_all = Some(Duration::from_millis(4));
-    b.delay_all = Some(Duration::from_millis(80));
+    b.delay_all = Some(Duration::from_millis(300));
     let (a, b) = (Arc::new(a), Arc::new(b));
     let (ua, ub) = (start(a).await, start(b.clone()).await);
     let out = out_path("mirror-park");
@@ -986,21 +995,30 @@ async fn far_slower_mirror_is_parked() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parked_mirror_takes_over_when_the_fast_server_fails() {
-    let body = data(8 * 1024 * 1024, 55);
+    // Big enough for several half-second windows in which to judge the mirror, even on
+    // a busy machine (8 MiB was sometimes done first).
+    let body = data(24 * 1024 * 1024, 55);
     let mut a = Srv::new(body.clone(), true);
-    let mut b = mirror(body.clone(), true);
+    let b = mirror(body.clone(), true);
     a.delay_all = Some(Duration::from_millis(4));
-    b.delay_all = Some(Duration::from_millis(80));
+    // Far slower than the parking ratio asks while the fast server lives: at 80 ms a
+    // busy CI machine slowed the fast server until the mirror was only ~9x slower per
+    // connection, and the download finished without it ever being parked.
+    b.delay_ms_now.store(300, SeqCst);
     let (a, b) = (Arc::new(a), Arc::new(b));
-    let (ua, ub) = (start(a.clone()).await, start(b).await);
+    let (ua, ub) = (start(a.clone()).await, start(b.clone()).await);
     let out = out_path("mirror-unpark");
     let (log, record) = event_log();
     // The fast server dies as soon as the mirror is parked, whenever that is: a fixed
     // byte budget raced the parking, and on a slow machine the mirror carried enough
     // before being parked that the fast server finished without reaching its budget.
+    // Once back, the mirror speeds up so that it finishes the file in seconds (sooner,
+    // it could finish it on the other network before this one took it back).
     let events: dm_core::EventFn = Arc::new(move |e: &dm_core::Event| {
-        if matches!(e, dm_core::Event::Parked { .. }) {
-            a.byte_budget.store(a.served.load(SeqCst), SeqCst);
+        match e {
+            dm_core::Event::Parked { .. } => a.byte_budget.store(a.served.load(SeqCst), SeqCst),
+            dm_core::Event::Unparked { .. } => b.delay_ms_now.store(20, SeqCst),
+            _ => {}
         }
         record(e);
     });
