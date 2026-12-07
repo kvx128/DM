@@ -9,28 +9,28 @@
   <header>
     <img src="icons/icon32.png" alt="" width="20" height="20">
     <b>dm</b>
-    <span id="status" class="status">checking…</span>
+    <span id="status" class="status" data-msg="statusChecking">checking…</span>
   </header>
 
   <section id="found" hidden>
-    <h2>Video on this page</h2>
+    <h2 data-msg="foundTitle">Video on this page</h2>
     <ul id="found-list"></ul>
   </section>
 
-  <label class="check"><input type="checkbox" id="enabled"> Send downloads to dm</label>
-  <label class="row">Only files from <input type="number" id="minSizeMB" min="0" step="0.5"> MB</label>
-  <label class="field">Keep these in the browser (file types or sites)
+  <label class="check"><input type="checkbox" id="enabled"> <span data-msg="sendDownloads">Send downloads to dm</span></label>
+  <label class="row" data-msg="onlyFilesFrom">Only files from <input type="number" id="minSizeMB" min="0" step="0.5" data-slot="size"> MB</label>
+  <label class="field"><span data-msg="keepInBrowser">Keep these in the browser (file types or sites)</span>
     <input type="text" id="skip" placeholder="pdf, jpg, example.com" spellcheck="false">
   </label>
-  <label class="check"><input type="checkbox" id="incognito"> Also in private windows</label>
+  <label class="check"><input type="checkbox" id="incognito"> <span data-msg="alsoPrivate">Also in private windows</span></label>
 
   <div class="buttons">
-    <button id="bypass" title="For the next minute, downloads stay in the browser">Let the browser have the next download</button>
-    <button id="open">Open dm</button>
+    <button id="bypass" title="For the next minute, downloads stay in the browser" data-msg-title="bypassTitle" data-msg="bypassButton">Let the browser have the next download</button>
+    <button id="open" data-msg="openDm">Open dm</button>
   </div>
   <p id="bypassing" class="muted" hidden></p>
   <p id="error" class="error" hidden></p>
-  <p class="muted small">Right-click a link for "Download with dm". Magnet links open in dm; hold Alt while clicking to skip it.</p>
+  <p class="muted small" data-msg="rightClickHint">Right-click a link for "Download with dm". Magnet links open in dm; hold Alt while clicking to skip it.</p>
 
   <script src="popup.js"></script>
 </body>

@@ -229,6 +229,15 @@ async fn a_remote_session() {
     assert!(page.contains(&format!("<head>\n  {REMOTE_MARK}")), "marked remote in the page itself");
     assert!(head.contains("content-security-policy: default-src 'self'") && head.contains("x-frame-options: deny"));
     assert_eq!(http(port, "GET", "/app.js", &[], "").await.unwrap().2, APP_JS);
+    // In dm's language, even before signing in; and with its catalogues.
+    assert!(page.contains(&format!("<meta name=\"dm-lang\" content=\"{}\">", q.lang())), "told the language");
+    assert_eq!(http(port, "GET", "/i18n.js", &[], "").await.unwrap().2, I18N_JS);
+    for l in crate::i18n::LANGUAGES {
+        assert_eq!(http(port, "GET", &format!("/i18n/{}.js", l.code), &[], "").await.unwrap().2, l.catalogue);
+    }
+    for none in ["/i18n/xx.js", "/i18n/en.js", "/i18n/de", "/i18n/"] {
+        assert_eq!(http(port, "GET", none, &[], "").await.unwrap().0, 404, "{none}");
+    }
 
     // Nothing without logging in.
     assert_eq!(http(port, "POST", "/api/state", &[], "").await.unwrap().0, 401);

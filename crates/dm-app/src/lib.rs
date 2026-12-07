@@ -9,6 +9,7 @@ pub mod caps;
 pub mod clipboard;
 pub mod manager;
 pub mod maketorrent;
+pub mod i18n;
 pub mod natpmp;
 #[cfg(desktop)]
 pub mod remote;

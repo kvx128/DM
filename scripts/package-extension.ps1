@@ -23,9 +23,9 @@ New-Item -ItemType Directory -Force $out | Out-Null
 $manifest = Get-Content -Raw -Encoding UTF8 (Join-Path $src "manifest.json") | ConvertFrom-Json
 $version = $manifest.version
 
-# What goes in: the extension's own files.
+# What goes in: the extension's own files, its translations (_locales) among them.
 $files = Get-ChildItem $src -Recurse -File |
-    Where-Object { $_.Name -ne "manifest.json" -and $_.Extension -in ".js", ".html", ".css", ".png" } |
+    Where-Object { $_.Name -ne "manifest.json" -and $_.Extension -in ".js", ".html", ".css", ".png", ".json" } |
     ForEach-Object { $_.FullName.Substring($src.Length + 1).Replace("\", "/") } |
     Sort-Object
 

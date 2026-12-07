@@ -1,4 +1,35 @@
 const $ = (id) => document.getElementById(id);
+
+// The extension's own text, in the browser's language (_locales/<code>/messages.json; English
+// where there's none). A message's $NAME$ placeholders take the arguments in order.
+const msg = (name, ...subs) => chrome.i18n.getMessage(name, subs.map(String));
+// (Written as a browser does, pt-BR; a folder name, pt_BR, read as one; anything else: English.)
+const LOCALE = (() => {
+  try { return Intl.getCanonicalLocales((msg("locale") || "en").replace(/_/g, "-"))[0]; } catch { return "en"; }
+})();
+/** A message with plural forms: name_one, name_few, name_many, name_other, as the language has. */
+function msgN(n, name, ...subs) {
+  return msg(`${name}_${new Intl.PluralRules(LOCALE).select(n)}`, n, ...subs) || msg(`${name}_other`, n, ...subs);
+}
+/** `v` with `digits` decimals, as the language writes numbers. */
+function num(v, digits) {
+  if (LOCALE === "en") return v.toFixed(digits);
+  return new Intl.NumberFormat(LOCALE, { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }).format(v);
+}
+
+/** The popup's own text: data-msg (the text; a {name} in it stands for the child with
+ * data-slot="name", kept where the translation puts it) and data-msg-title. */
+function translatePopup() {
+  document.documentElement.lang = LOCALE;
+  for (const e of document.querySelectorAll("[data-msg-title]")) e.title = msg(e.dataset.msgTitle);
+  for (const e of document.querySelectorAll("[data-msg]")) {
+    const text = msg(e.dataset.msg);
+    if (!text) continue;
+    const slots = Object.fromEntries([...e.querySelectorAll("[data-slot]")].map((c) => [c.dataset.slot, c]));
+    e.replaceChildren(...text.split(/\{(\w+)\}/).map((p, i) => (i % 2 ? slots[p] ?? `{${p}}` : p)).filter((p) => p !== ""));
+  }
+}
+translatePopup();
 const DEFAULTS = { enabled: true, minSizeMB: 1, skip: "", incognito: false, bypassUntil: 0 };
 
 async function load() {
@@ -9,7 +40,9 @@ async function load() {
   $("incognito").checked = s.incognito;
   showBypass(s.bypassUntil);
   if (s.lastError) {
-    $("error").textContent = `Last time dm couldn't take ${s.lastError.what}: ${s.lastError.error}. The browser kept it.`;
+    // What it was is a kind ("magnet"); before, an English phrase ("a magnet link").
+    const { what, error } = s.lastError;
+    $("error").textContent = msg(`lastError_${what}`, error) || msg("lastErrorOther", what, error);
     $("error").hidden = false;
   }
   chrome.action.setBadgeText({ text: "" });
@@ -19,17 +52,17 @@ async function load() {
 function showBypass(until) {
   const left = Math.ceil((until - Date.now()) / 1000);
   $("bypassing").hidden = left <= 0;
-  $("bypassing").textContent = `Downloads stay in the browser for ${left} s more.`;
+  $("bypassing").textContent = msg("bypassLeft", left);
 }
 
 async function status() {
   const el = $("status");
   let r;
   try { r = await chrome.runtime.sendNativeMessage("app.dm.host", { type: "ping" }); } catch (e) { r = { ok: false, error: String(e?.message || e), missing: true }; }
-  if (r?.ok && r.running) { el.textContent = `dm ${r.version || ""} is running`; el.className = "status ok"; }
-  else if (r?.ok) { el.textContent = "dm starts when a download comes"; el.className = "status"; }
-  else if (r?.missing) { el.textContent = "dm isn't installed"; el.className = "status bad"; el.title = r.error; }
-  else { el.textContent = "dm doesn't answer"; el.className = "status bad"; el.title = r?.error || ""; }
+  if (r?.ok && r.running) { el.textContent = msg("statusRunning", r.version || ""); el.className = "status ok"; }
+  else if (r?.ok) { el.textContent = msg("statusStarts"); el.className = "status"; }
+  else if (r?.missing) { el.textContent = msg("statusMissing"); el.className = "status bad"; el.title = r.error; }
+  else { el.textContent = msg("statusNoAnswer"); el.className = "status bad"; el.title = r?.error || ""; }
 }
 
 for (const id of ["enabled", "incognito"]) $(id).addEventListener("change", (e) => chrome.storage.local.set({ [id]: e.target.checked }));
@@ -47,16 +80,16 @@ $("open").addEventListener("click", async () => {
 
 function fmtSize(n) {
   if (!n) return null;
-  const u = ["B", "KB", "MB", "GB"];
+  const u = ["sizeB", "sizeKB", "sizeMB", "sizeGB"];
   let i = 0;
   while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
-  return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
+  return msg(u[i], num(n, i ? 1 : 0));
 }
 
 function fmtLength(s) {
   if (!s) return null;
   const m = Math.floor(s / 60), h = Math.floor(m / 60);
-  return h ? `${h} h ${m % 60} min` : m ? `${m} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`;
+  return h ? msg("lengthHours", h, m % 60) : m ? msg("lengthMinutes", m, Math.round(s % 60)) : msg("lengthSeconds", Math.round(s));
 }
 
 /** What the page played: HLS streams and video or sound files, newest last. */
@@ -76,23 +109,24 @@ async function found() {
     name.title = f.url;
     const info = document.createElement("div");
     info.className = "muted small";
-    const why = f.live ? "live: dm downloads only finished videos"
-      : f.drm ? "protected (DRM): dm can't download it"
-      : f.stitched ? "made of several parts (such as ads): dm can't download it" : null;
+    const why = f.live ? msg("whyLive")
+      : f.drm ? msg("whyDrm")
+      : f.stitched ? msg("whyStitched") : null;
+    const qualities = !f.qualities ? null : f.height ? msgN(f.qualities, "qualitiesUpTo", f.height) : msgN(f.qualities, "qualities");
     const bits = f.kind !== "media"
-      ? ["Stream", f.qualities ? `${f.qualities} ${f.qualities === 1 ? "quality" : "qualities"}${f.height ? `, up to ${f.height}p` : ""}` : null, fmtLength(f.duration), why]
-      : [/^audio/i.test(f.mime) ? "Sound file" : "Video file", fmtSize(f.size)];
+      ? [msg("stream"), qualities, fmtLength(f.duration), why]
+      : [/^audio/i.test(f.mime) ? msg("soundFile") : msg("videoFile"), fmtSize(f.size)];
     info.textContent = bits.filter(Boolean).join(" · ");
     what.append(name, info);
     const b = document.createElement("button");
-    b.textContent = "Download";
+    b.textContent = msg("download");
     b.disabled = !!why;
     b.addEventListener("click", async () => {
       b.disabled = true;
-      b.textContent = "Sending…";
+      b.textContent = msg("sending");
       const r = await chrome.runtime.sendMessage({ type: "found", tabId: tab.id, url: f.url }).catch((e) => ({ ok: false, error: String(e) }));
-      b.textContent = r?.ok ? "Sent to dm" : "Failed";
-      if (!r?.ok) { $("error").textContent = `dm couldn't take it: ${r?.error || "no answer"}`; $("error").hidden = false; b.disabled = false; }
+      b.textContent = r?.ok ? msg("sentToDm") : msg("failed");
+      if (!r?.ok) { $("error").textContent = msg("couldntTake", r?.error || msg("noAnswer")); $("error").hidden = false; b.disabled = false; }
     });
     li.append(what, b);
     return li;

@@ -23,7 +23,7 @@
           </g>
           <path d="M88 160h80l-40 46z" fill="#fff"/>
         </svg>
-        <span class="brand-name">dm</span>
+        <span class="brand-name" translate="no">dm</span>
       </div>
 
       <div class="tools" role="toolbar" aria-label="Downloads">
@@ -115,7 +115,7 @@
         <div class="empty" id="empty" hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 17v3h16v-3"/></svg>
           <p class="empty-title">Nothing here yet</p>
-          <p class="empty-hint">Paste a link (Ctrl+V), click <b>Add link</b>, or drop a <b>.torrent</b> file on the window.</p>
+          <p class="empty-hint" data-i18n="html">Paste a link (Ctrl+V), click <b>Add link</b>, or drop a <b>.torrent</b> file on the window.</p>
         </div>
       </div>
 
@@ -134,8 +134,8 @@
     <footer class="statusbar">
       <span id="st-count"></span>
       <span class="grow"></span>
-      <label class="st-item" title="How many downloads run at the same time">Run
-        <select id="max-active"><option>1</option><option>2</option><option>3</option><option>4</option></select> at a time</label>
+      <label class="st-item" title="How many downloads run at the same time" data-i18n="slots">Run
+        <select id="max-active" data-slot="count"><option>1</option><option>2</option><option>3</option><option>4</option></select> at a time</label>
       <button class="st-item link st-schedule" id="st-schedule" hidden></button>
       <button class="st-item link st-slow" id="st-slow" title="Slow mode: its own speed limits (set them in Schedule)"></button>
       <span class="st-item" id="st-lookup" title="Mirror lookups and tests go over this network"></span>
@@ -156,7 +156,7 @@
       <div class="dlg-body">
         <label class="field">
           <span>Link <button type="button" class="link small" id="a-many" title="A list of links, or numbered ones (Ctrl+Shift+N)">Add many links…</button> <button type="button" class="link small" id="a-grab" title="Pick files a web page links to (Ctrl+Shift+G)">From a web page…</button></span>
-          <input id="a-url" type="url" placeholder="https://example.com/file.iso" autocomplete="off" spellcheck="false" required>
+          <input id="a-url" type="url" translate="no" placeholder="https://example.com/file.iso" autocomplete="off" spellcheck="false" required>
         </label>
         <div class="file-line">
           <span class="cat-icon" id="a-cat-icon"></span>
@@ -180,7 +180,7 @@
             <span class="muted small" id="a-folder-note" hidden>Left as it is, the file goes in its category's folder inside it.</span>
           </label>
           <label class="field" id="a-sha-field">
-            <span>SHA-256 <span class="muted small" id="a-sha-from"></span></span>
+            <span translate="no">SHA-256 <span class="muted small" id="a-sha-from"></span></span>
             <input id="a-sha" type="text" placeholder="optional: checked when the download finishes" spellcheck="false" autocomplete="off">
           </label>
         </div>
@@ -223,12 +223,12 @@
       </header>
       <div class="dlg-body">
         <div class="drop" id="t-drop">
-          <p><b>Drop a .torrent file here</b>, or</p>
+          <p data-i18n="html"><b>Drop a .torrent file here</b>, or</p>
           <label class="btn">Choose a file…<input type="file" id="t-file" accept=".torrent,application/x-bittorrent" hidden></label>
         </div>
         <label class="field">
           <span>…or paste a magnet link</span>
-          <input id="t-magnet" type="text" placeholder="magnet:?xt=urn:btih:…" spellcheck="false" autocomplete="off">
+          <input id="t-magnet" type="text" translate="no" placeholder="magnet:?xt=urn:btih:…" spellcheck="false" autocomplete="off">
         </label>
         <div id="t-info" class="torrent-info" hidden>
           <div class="file-line">
@@ -249,8 +249,8 @@
         </label>
         <div class="seed-box">
           <h3>After downloading</h3>
-          <label class="check"><input type="radio" name="seed" value="wifi" checked> Share back on non-mobile networks until ratio <input id="t-ratio" type="number" min="0" step="0.1" value="1.0" class="tiny"></label>
-          <label class="check indent">and for at most <input id="t-minutes" type="number" min="1" step="1" class="tiny" placeholder="any"> minutes</label>
+          <label class="check" data-i18n="slots"><input type="radio" name="seed" value="wifi" checked data-slot="radio"> Share back on non-mobile networks until ratio <input id="t-ratio" data-slot="ratio" type="number" min="0" step="0.1" value="1.0" class="tiny"></label>
+          <label class="check indent" data-i18n="slots">and for at most <input id="t-minutes" data-slot="minutes" type="number" min="1" step="1" class="tiny" placeholder="any"> minutes</label>
           <label class="check"><input type="radio" name="seed" value="none"> Stop sharing as soon as it's finished</label>
           <p class="muted small">Torrents upload while they download. dm never uses a network that looks like a phone or mobile connection for torrents.</p>
           <p class="muted small" id="t-net"></p>
@@ -274,6 +274,10 @@
         <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
       </header>
       <div class="dlg-body">
+        <label class="field">
+          <span>Language</span>
+          <select id="s-language"></select>
+        </label>
         <div class="field">
           <span>Browser and window</span>
           <label class="check"><input type="checkbox" id="s-browser-ask"> Show this dialog for links caught in the browser (off: they start at once)</label>
@@ -281,7 +285,7 @@
           <label class="check" data-desktop><input type="checkbox" id="s-autostart"> Start dm when I sign in, in the tray</label>
           <label class="check"><input type="checkbox" id="s-notify"> Notify me when a download finishes or fails</label>
           <label class="check" data-desktop><input type="checkbox" id="s-clipboard"> Offer links to files I copy in other programs (and magnet links)</label>
-          <span class="muted small">The dm extension for Chrome, Edge and Firefox hands downloads, .torrent files and magnet links to dm. It's in the <code>extension</code> folder where dm is installed.</span>
+          <span class="muted small" data-i18n="html">The dm extension for Chrome, Edge and Firefox hands downloads, .torrent files and magnet links to dm. It's in the <code>extension</code> folder where dm is installed.</span>
         </div>
         <div class="field" data-local>
           <span>Download list</span>
@@ -304,14 +308,14 @@
           <div class="grid2" id="s-scan-custom" hidden>
             <label class="field">
               <span>Scanner program</span>
-              <input id="s-scan-prog" type="text" spellcheck="false" placeholder="C:\Program Files\…\scanner.exe">
+              <input id="s-scan-prog" type="text" translate="no" spellcheck="false" placeholder="C:\Program Files\…\scanner.exe">
             </label>
             <label class="field">
-              <span>Its arguments (<code>{file}</code> is the file)</span>
-              <input id="s-scan-args" type="text" spellcheck="false" placeholder="/scan {file}">
+              <span data-i18n="html">Its arguments (<code>{file}</code> is the file)</span>
+              <input id="s-scan-args" type="text" translate="no" spellcheck="false" placeholder="/scan {file}">
             </label>
           </div>
-          <label class="check"><input type="checkbox" id="s-unpack"> Unpack archives into a folder beside them (zip, 7z, tar, tar.gz and the like<span id="s-rar-note"></span>)</label>
+          <label class="check" data-i18n="slots"><input type="checkbox" id="s-unpack" data-slot="checkbox"> Unpack archives into a folder beside them (zip, 7z, tar, tar.gz and the like<span id="s-rar-note" data-slot="rar"></span>)</label>
           <label class="check"><input type="checkbox" id="s-unpack-del"> Then delete the archive</label>
           <span class="muted small">For web downloads, not torrents (their files are being shared). A file the scanner flags isn't unpacked. A scanner program passes a file by ending with 0. Right-click a finished download to scan or unpack it now.</span>
         </div>
@@ -324,19 +328,19 @@
         <div class="field">
           <span>Speed limits</span>
           <div class="row tight">
-            <label class="limit">Web downloads, all together <input type="number" id="s-wdown" min="16" step="1" placeholder="no limit"> KiB/s</label>
+            <label class="limit" data-i18n="slots">Web downloads, all together <input type="number" id="s-wdown" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>
           <div class="row tight">
-            <label class="limit">Torrents: download <input type="number" id="s-tdown" min="16" step="1" placeholder="no limit"> KiB/s</label>
-            <label class="limit">upload <input type="number" id="s-tup" min="16" step="1" placeholder="no limit"> KiB/s</label>
+            <label class="limit" data-i18n="slots">Torrents: download <input type="number" id="s-tdown" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
+            <label class="limit" data-i18n="slots">upload <input type="number" id="s-tup" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>
           <span class="muted small">Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).</span>
         </div>
         <div class="field">
           <span>New torrents share</span>
           <div class="row tight">
-            <label class="limit">until ratio <input type="number" id="s-sratio" min="0" step="0.1"></label>
-            <label class="limit">and for at most <input type="number" id="s-sminutes" min="1" step="1" placeholder="any time"> minutes</label>
+            <label class="limit" data-i18n="slots">until ratio <input type="number" id="s-sratio" data-slot="ratio" min="0" step="0.1"></label>
+            <label class="limit" data-i18n="slots">and for at most <input type="number" id="s-sminutes" data-slot="minutes" min="1" step="1" placeholder="any time"> minutes</label>
           </div>
           <span class="muted small">Ratio 0: stop sharing once finished. Each torrent's own can be changed when adding it, or later (right-click → Sharing).</span>
         </div>
@@ -388,9 +392,9 @@
           <div class="row tight proxy-row">
             <select id="s-proxy-kind" aria-label="Kind of proxy">
               <option value="">None</option>
-              <option value="http">HTTP</option>
-              <option value="https">HTTPS</option>
-              <option value="socks5">SOCKS5</option>
+              <option value="http" translate="no">HTTP</option>
+              <option value="https" translate="no">HTTPS</option>
+              <option value="socks5" translate="no">SOCKS5</option>
             </select>
             <input type="text" id="s-proxy-host" placeholder="proxy.example.com" aria-label="Proxy address" spellcheck="false" autocomplete="off">
             <label class="limit">port <input type="number" id="s-proxy-port" min="1" max="65535" step="1"></label>
@@ -475,8 +479,8 @@
       <div class="dlg-body">
         <label class="field">
           <span>Links, one per line (or any text with links in it)</span>
-          <textarea id="b-links" rows="9" spellcheck="false" placeholder="https://example.com/photos/img[001-120].jpg&#10;https://example.com/part[a-f].zip&#10;https://example.com/other-file.iso"></textarea>
-          <span class="muted small">A number range in brackets, <code>[001-120]</code>, makes one link per number (keeping the zeros); a letter range, <code>[a-f]</code>, one per letter.</span>
+          <textarea id="b-links" translate="no" rows="9" spellcheck="false" placeholder="https://example.com/photos/img[001-120].jpg&#10;https://example.com/part[a-f].zip&#10;https://example.com/other-file.iso"></textarea>
+          <span class="muted small" data-i18n="html">A number range in brackets, <code>[001-120]</code>, makes one link per number (keeping the zeros); a letter range, <code>[a-f]</code>, one per letter.</span>
         </label>
         <p class="small" id="b-count"></p>
         <div class="grid2">
@@ -531,7 +535,7 @@
       <div class="dlg-body">
         <label class="field">
           <span>Site</span>
-          <input type="text" id="lg-site" placeholder="files.example.com" spellcheck="false" autocomplete="off" required>
+          <input type="text" id="lg-site" translate="no" placeholder="files.example.com" spellcheck="false" autocomplete="off" required>
         </label>
         <div class="row">
           <label class="field grow"><span>User name</span><input type="text" id="lg-user" spellcheck="false" autocomplete="off" required></label>
@@ -577,8 +581,8 @@
       </header>
       <div class="dlg-body">
         <div class="row tight">
-          <label class="limit">Share until ratio <input type="number" id="seed-ratio" min="0" step="0.1" required></label>
-          <label class="limit">and for at most <input type="number" id="seed-minutes" min="1" step="1" placeholder="any time"> minutes</label>
+          <label class="limit" data-i18n="slots">Share until ratio <input type="number" id="seed-ratio" data-slot="ratio" min="0" step="0.1" required></label>
+          <label class="limit" data-i18n="slots">and for at most <input type="number" id="seed-minutes" data-slot="minutes" min="1" step="1" placeholder="any time"> minutes</label>
         </div>
         <p class="muted small" id="seed-note"></p>
         <p class="error" id="seed-error" hidden></p>
@@ -706,7 +710,7 @@
         <label class="check"><input type="checkbox" id="sch-on"> Download only at set times</label>
         <fieldset class="sch-times" id="sch-times">
           <div class="field">
-            <span>On</span>
+            <span data-i18n-ctx="days">On</span>
             <div class="days" id="sch-days"></div>
           </div>
           <div class="field">
@@ -722,18 +726,18 @@
         <div class="field">
           <span>Slow mode: speed limits used instead of the usual ones</span>
           <div class="row tight">
-            <label class="limit">Web downloads <input type="number" id="slow-web" min="16" step="1" placeholder="no limit"> KiB/s</label>
+            <label class="limit" data-i18n="slots">Web downloads <input type="number" id="slow-web" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>
           <div class="row tight">
-            <label class="limit">Torrents: download <input type="number" id="slow-down" min="16" step="1" placeholder="no limit"> KiB/s</label>
-            <label class="limit">upload <input type="number" id="slow-up" min="16" step="1" placeholder="no limit"> KiB/s</label>
+            <label class="limit" data-i18n="slots">Torrents: download <input type="number" id="slow-down" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
+            <label class="limit" data-i18n="slots">upload <input type="number" id="slow-up" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>
           <span class="muted small">Turn it on and off from the status bar, or at set times below.</span>
         </div>
         <label class="check"><input type="checkbox" id="slow-on-times"> Slow mode at set times</label>
         <fieldset class="sch-times" id="slow-times">
           <div class="field">
-            <span>On</span>
+            <span data-i18n-ctx="days">On</span>
             <div class="days" id="slow-days"></div>
           </div>
           <div class="field">
@@ -777,14 +781,14 @@
       </header>
       <div class="dlg-body">
         <label class="field"><span>File or folder to share (its full path)</span>
-          <input id="cr-path" type="text" spellcheck="false" autocomplete="off" required placeholder="C:\Users\you\Videos\Holiday">
+          <input id="cr-path" type="text" translate="no" spellcheck="false" autocomplete="off" required placeholder="C:\Users\you\Videos\Holiday">
         </label>
         <div class="grid2">
           <label class="field"><span>Trackers, one per line (none: peers come from the DHT)</span>
-            <textarea id="cr-trackers" rows="3" spellcheck="false" placeholder="udp://tracker.example.org:1337/announce"></textarea>
+            <textarea id="cr-trackers" translate="no" rows="3" spellcheck="false" placeholder="udp://tracker.example.org:1337/announce"></textarea>
           </label>
           <label class="field"><span>Web seeds, one per line (servers with the same files)</span>
-            <textarea id="cr-seeds" rows="3" spellcheck="false" placeholder="https://files.example.org/holiday/"></textarea>
+            <textarea id="cr-seeds" translate="no" rows="3" spellcheck="false" placeholder="https://files.example.org/holiday/"></textarea>
           </label>
           <label class="field"><span>Comment</span><input id="cr-comment" type="text" autocomplete="off"></label>
           <label class="field"><span>Source (some private trackers ask for one)</span><input id="cr-source" type="text" spellcheck="false" autocomplete="off"></label>
@@ -804,7 +808,7 @@
         <label class="field"><span>Save the .torrent file as</span>
           <input id="cr-save" type="text" spellcheck="false" autocomplete="off" required>
         </label>
-        <label class="check"><input type="checkbox" id="cr-share" checked> Share it now, on non-mobile networks, until ratio <input id="cr-ratio" type="number" min="0" step="0.1" value="1.0" class="tiny"></label>
+        <label class="check" data-i18n="slots"><input type="checkbox" id="cr-share" checked data-slot="checkbox"> Share it now, on non-mobile networks, until ratio <input id="cr-ratio" data-slot="ratio" type="number" min="0" step="0.1" value="1.0" class="tiny"></label>
         <div class="row tight" id="cr-progress" hidden>
           <span class="minibar wide"><i id="cr-bar"></i></span>
           <span class="muted small" id="cr-done"></span>
@@ -847,7 +851,7 @@
           <button type="button" class="btn small" id="sr-add-source">Add source…</button>
         </div>
         <div class="logins" id="sr-sources"></div>
-        <p class="muted small">dm comes with no sources. Add a site's RSS search address with <code>{query}</code> where the words go, or a Torznab address from Jackett or Prowlarr, with <code>{key}</code> where its API key goes. Searches go over the torrents' network (never a phone or mobile connection), through the proxy if one is set, and wait while there is no such network. A Jackett or Prowlarr on this computer is asked directly, and reaches the sites over the system's own route, not dm's.</p>
+        <p class="muted small" data-i18n="html">dm comes with no sources. Add a site's RSS search address with <code>{query}</code> where the words go, or a Torznab address from Jackett or Prowlarr, with <code>{key}</code> where its API key goes. Searches go over the torrents' network (never a phone or mobile connection), through the proxy if one is set, and wait while there is no such network. A Jackett or Prowlarr on this computer is asked directly, and reaches the sites over the system's own route, not dm's.</p>
         <p class="error" id="sr-error" hidden></p>
       </div>
       <footer class="dlg-foot">
@@ -866,9 +870,9 @@
       <div class="dlg-body">
         <label class="field"><span>Name</span><input id="so-name" type="text" spellcheck="false" autocomplete="off" required></label>
         <label class="field"><span>Search address</span>
-          <input id="so-url" type="text" spellcheck="false" autocomplete="off" required placeholder="https://indexer.example/api?apikey={key}&amp;t=search&amp;q={query}">
+          <input id="so-url" type="text" translate="no" spellcheck="false" autocomplete="off" required placeholder="https://indexer.example/api?apikey={key}&amp;t=search&amp;q={query}">
         </label>
-        <label class="field"><span>Key, if the address has <code>{key}</code></span>
+        <label class="field"><span data-i18n="html">Key, if the address has <code>{key}</code></span>
           <input id="so-key" type="password" autocomplete="new-password">
         </label>
         <p class="muted small" id="so-note"></p>
@@ -956,7 +960,7 @@
         <div class="feed-list" id="fd-list"></div>
         <div class="files-head"><h3 id="fd-items-title">Entries</h3><span class="grow"></span>
           <button type="button" class="btn small" id="fd-refresh">Check now</button>
-          <label class="limit small">every <input type="number" id="fd-every" min="5" step="1"> min</label>
+          <label class="limit small" data-i18n="slots">every <input type="number" id="fd-every" data-slot="minutes" min="5" step="1"> min</label>
         </div>
         <div class="feed-items" id="fd-items"></div>
         <div class="files-head"><h3>Rules</h3><span class="grow"></span>
@@ -1004,6 +1008,7 @@
     </form>
   </dialog>
 
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

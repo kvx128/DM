@@ -22,24 +22,29 @@ async function settings() {
   return { ...DEFAULTS, ...(await chrome.storage.local.get(Object.keys(DEFAULTS))) };
 }
 
+// The extension's own text, in the browser's language (_locales/<code>/messages.json).
+const msg = (name, ...subs) => chrome.i18n.getMessage(name, subs.map(String));
+
 /** Send one message to dm. Never throws: failures come back as { ok: false, error }. */
-async function send(msg) {
+async function send(message) {
   try {
-    const r = await chrome.runtime.sendNativeMessage(HOST, msg);
-    return r || { ok: false, error: "dm gave no answer" };
+    const r = await chrome.runtime.sendNativeMessage(HOST, message);
+    return r || { ok: false, error: msg("errNoAnswer") };
   } catch (e) {
     const text = String(e?.message || e);
     const missing = /not found|no such native application|access to the specified native/i.test(text);
-    return { ok: false, missing, error: missing ? "dm's browser helper isn't installed" : text };
+    return { ok: false, missing, error: missing ? msg("errHelperMissing") : text };
   }
 }
 
+/** `what`: the kind of thing dm was handed ("torrent", "download", "magnet", "link",
+ * "video", "stream"), for the popup to say. */
 async function report(r, what) {
   if (r?.ok) {
     await chrome.storage.local.set({ lastError: null });
     await chrome.action.setBadgeText({ text: "" });
   } else {
-    await chrome.storage.local.set({ lastError: { what, error: r?.error || "unknown error", at: Date.now() } });
+    await chrome.storage.local.set({ lastError: { what, error: r?.error || msg("errUnknown"), at: Date.now() } });
     await chrome.action.setBadgeBackgroundColor({ color: "#b91c1c" });
     await chrome.action.setBadgeText({ text: "!" });
   }
@@ -90,11 +95,11 @@ function toBase64(bytes) {
 /** Fetch a .torrent file as the browser would (with its cookies) and hand dm its bytes. */
 async function sendTorrent(item, url) {
   const resp = await fetch(url, { credentials: "include" });
-  if (!resp.ok) return { ok: false, error: `the .torrent link answered HTTP ${resp.status}` };
+  if (!resp.ok) return { ok: false, error: msg("errTorrentHttp", resp.status) };
   const len = Number(resp.headers.get("content-length") || 0);
-  if (len > MAX_TORRENT) return { ok: false, error: "that .torrent file is too large" };
+  if (len > MAX_TORRENT) return { ok: false, error: msg("errTorrentTooLarge") };
   const bytes = new Uint8Array(await resp.arrayBuffer());
-  if (!bytes.length || bytes.length > MAX_TORRENT) return { ok: false, error: "that .torrent file is empty or too large" };
+  if (!bytes.length || bytes.length > MAX_TORRENT) return { ok: false, error: msg("errTorrentEmpty") };
   return send({ type: "torrent", data: toBase64(bytes), name: await chosenName(item.id) });
 }
 
@@ -135,7 +140,7 @@ async function onDownload(item) {
       user_agent: navigator.userAgent,
       size,
       mime: item.mime || null,
-    });
+    }).catch((e) => ({ ok: false, error: String(e?.message || e) }));
   }
   if (r.ok) {
     await chrome.downloads.cancel(item.id).catch(() => {});
@@ -148,7 +153,7 @@ async function onDownload(item) {
     await chrome.downloads.erase({ id: item.id }).catch(() => {});
     await chrome.downloads.download(name ? { url, filename: name } : { url }).catch(() => {});
   }
-  await report(r, torrent ? "a .torrent file" : "a download");
+  await report(r, torrent ? "torrent" : "download");
 }
 
 chrome.downloads.onCreated.addListener((item) => {
@@ -156,13 +161,13 @@ chrome.downloads.onCreated.addListener((item) => {
 });
 
 // Magnet links clicked on a page (content.js).
-chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-  if (msg?.type !== "magnet" || !/^magnet:\?/i.test(msg.uri || "")) return false;
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (m?.type !== "magnet" || !/^magnet:\?/i.test(m.uri || "")) return false;
   (async () => {
     const s = await settings();
     if (!s.enabled || (sender.tab?.incognito && !s.incognito)) return { ok: false, off: true };
-    const r = await send({ type: "magnet", uri: msg.uri });
-    await report(r, "a magnet link");
+    const r = await send({ type: "magnet", uri: m.uri });
+    await report(r, "magnet");
     return r;
   })().then(reply, (e) => reply({ ok: false, error: String(e) }));
   return true;
@@ -171,7 +176,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 // Right-click a link: "Download with dm".
 function menus() {
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: "dm-link", title: "Download with dm", contexts: ["link"] });
+    chrome.contextMenus.create({ id: "dm-link", title: msg("menuDownloadWithDm"), contexts: ["link"] });
   });
 }
 chrome.runtime.onInstalled.addListener(menus);
@@ -189,8 +194,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       cookies: await cookiesFor(url, tab?.cookieStoreId),
       user_agent: navigator.userAgent,
     });
-  else r = { ok: false, error: "dm downloads http(s) and magnet links" };
-  await report(r, "a link");
+  else r = { ok: false, error: msg("errOnlyHttp") };
+  await report(r, "link");
 });
 
 // ---------------------------------------------------------------------------------------
@@ -368,12 +373,12 @@ function nameFrom(title, url, kind) {
 }
 
 // The popup's Download button.
-chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-  if (msg?.type !== "found") return false;
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (m?.type !== "found") return false;
   (async () => {
-    const f = (await foundIn(msg.tabId)).find((x) => x.url === msg.url);
-    if (!f) return { ok: false, error: "it isn't on this page any more" };
-    const tab = await chrome.tabs.get(msg.tabId).catch(() => null);
+    const f = (await foundIn(m.tabId)).find((x) => x.url === m.url);
+    if (!f) return { ok: false, error: msg("errGone") };
+    const tab = await chrome.tabs.get(m.tabId).catch(() => null);
     let origin = null;
     try { origin = new URL(f.page).origin; } catch {}
     const r = await send({
@@ -387,7 +392,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       size: f.kind === "media" ? f.size : null,
       mime: { hls: HLS_MIME, dash: DASH_MIME }[f.kind] || f.mime || null,
     });
-    await report(r, f.kind === "media" ? "a video" : "a video stream");
+    await report(r, f.kind === "media" ? "video" : "stream");
     return r;
   })().then(reply, (e) => reply({ ok: false, error: String(e) }));
   return true;

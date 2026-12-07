@@ -466,6 +466,8 @@ pub struct View {
     /// Web downloads go into a folder per category (Video, Music…) inside `folder`.
     pub by_category: bool,
     pub notify: bool,
+    /// The interface's language.
+    pub language: crate::i18n::LanguageView,
     /// Virus scans and unpacking of finished downloads.
     pub after: AfterView,
     /// A link to a file copied in another program is offered for download.
@@ -567,6 +569,9 @@ struct Saved {
     by_category: bool,
     #[serde(default)]
     notify: Option<bool>,
+    /// The interface's language: a code, or "" for the system's.
+    #[serde(default)]
+    language: String,
     #[serde(default)]
     after: Option<AfterSettings>,
     #[serde(default)]
@@ -1157,6 +1162,10 @@ struct Inner {
     by_category: bool,
     /// System notifications when downloads finish or fail.
     notify: bool,
+    /// The interface's language: a code, or "" for the system's.
+    language: String,
+    /// The languages the page's browser says the user reads (where the system doesn't say).
+    page_languages: Vec<String>,
     /// Scanning and unpacking finished downloads (see after.rs).
     after: AfterSettings,
     /// Offer links to files copied elsewhere.
@@ -1412,6 +1421,8 @@ impl Manager {
                 folder: saved.folder,
                 by_category: saved.by_category,
                 notify: saved.notify.unwrap_or(true),
+                language: saved.language,
+                page_languages: Vec::new(),
                 after: saved.after.unwrap_or_default(),
                 clipboard: saved.clipboard.unwrap_or(true),
                 proxy: saved.proxy,
@@ -2513,6 +2524,45 @@ impl Manager {
         self.save(&mut g);
     }
 
+    /// The language shown: the one chosen, else the first of the user's that dm has
+    /// (as the system says, then as the page's browser says), else English.
+    pub fn lang(&self) -> &'static str {
+        Self::lang_of(&self.lock())
+    }
+
+    fn lang_of(g: &Inner) -> &'static str {
+        let mut wanted = crate::i18n::system_languages().to_vec();
+        wanted.extend(g.page_languages.iter().cloned());
+        crate::i18n::resolve(&g.language, &wanted)
+    }
+
+    fn language_view(g: &Inner) -> crate::i18n::LanguageView {
+        crate::i18n::LanguageView {
+            setting: g.language.clone(),
+            lang: Self::lang_of(g).into(),
+            languages: crate::i18n::available().into_iter().map(|(c, n)| (c.into(), n.into())).collect(),
+        }
+    }
+
+    /// The page, starting: the languages its browser says the user reads (for a system
+    /// that doesn't say). The language to show.
+    pub fn page_language(&self, browser: Vec<String>) -> crate::i18n::LanguageView {
+        let mut g = self.lock();
+        g.page_languages = browser.into_iter().filter(|l| l.len() <= 35).take(20).collect();
+        Self::language_view(&g)
+    }
+
+    /// Choose the interface's language: a code dm has, or "" for the system's.
+    pub fn set_language(&self, language: &str) -> Result<crate::i18n::LanguageView, String> {
+        if !language.is_empty() && !crate::i18n::available().iter().any(|(c, _)| *c == language) {
+            return Err(format!("dm has no {language} translation"));
+        }
+        let mut g = self.lock();
+        g.language = language.into();
+        self.save(&mut g);
+        Ok(Self::language_view(&g))
+    }
+
     pub fn set_clipboard(&self, on: bool) {
         let mut g = self.lock();
         g.clipboard = on;
@@ -2907,6 +2957,7 @@ impl Manager {
             system_folder: self.folder.display().to_string(),
             by_category: g.by_category,
             notify: g.notify,
+            language: Self::language_view(&g),
             after: Self::after_view(&g, scanner, rar),
             clipboard: g.clipboard,
             proxy: g.proxy.as_ref().map(|p| ProxyView {
@@ -3770,6 +3821,7 @@ impl Manager {
             folder: g.folder.clone(),
             by_category: g.by_category,
             notify: Some(g.notify),
+            language: g.language.clone(),
             after: Some(g.after.clone()),
             clipboard: Some(g.clipboard),
             proxy: g.proxy.clone(),

@@ -28,6 +28,7 @@ type Q = Arc<Manager>;
 
 const INDEX: &str = include_str!("../ui/index.html");
 const APP_JS: &str = include_str!("../ui/app.js");
+const I18N_JS: &str = include_str!("../ui/i18n.js");
 const STYLES: &str = include_str!("../ui/styles.css");
 /// Tells the page it is remote (it then calls the API, and never shows sample data). In
 /// the page itself, so the page can't load without it.
@@ -123,8 +124,10 @@ impl axum::extract::connect_info::Connected<IncomingStream<'_, Guarded>> for Pee
 fn router(q: Q) -> Router {
     let names = Arc::new(own_names());
     Router::new()
-        .route("/", get(|| async { page(INDEX.replacen("<head>", &format!("<head>\n  {REMOTE_MARK}"), 1), "text/html") }))
+        .route("/", get(|State(q): State<Q>| async move { page(index(q.lang()), "text/html") }))
         .route("/app.js", get(|| async { page(APP_JS.into(), "text/javascript") }))
+        .route("/i18n.js", get(|| async { page(I18N_JS.into(), "text/javascript") }))
+        .route("/i18n/{file}", get(catalogue))
         .route("/styles.css", get(|| async { page(STYLES.into(), "text/css") }))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
@@ -132,6 +135,21 @@ fn router(q: Q) -> Router {
         .layer(middleware::from_fn_with_state((q.clone(), names), guard))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
         .with_state(q)
+}
+
+/// The page, marked as remote and with the language to show (as dm shows it here, so
+/// even the sign-in is in it).
+fn index(lang: &str) -> String {
+    INDEX.replacen("<head>", &format!("<head>\n  {REMOTE_MARK}\n  <meta name=\"dm-lang\" content=\"{lang}\">"), 1)
+}
+
+/// A language's catalogue, `/i18n/<code>.js`.
+async fn catalogue(axum::extract::Path(file): axum::extract::Path<String>) -> Response {
+    let found = file.strip_suffix(".js").and_then(|code| crate::i18n::LANGUAGES.iter().find(|l| l.code == code));
+    match found {
+        Some(l) => page(l.catalogue.into(), "text/javascript"),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 fn page(body: String, kind: &'static str) -> Response {
@@ -332,6 +350,7 @@ commands! { q;
     set_url(id: u64, url: String) => q.set_url(id, &url);
     move_jobs(ids: Vec<u64>, to: m::Move) => ok(q.move_jobs(&ids, to));
     set_notify(on: bool) => ok(q.set_notify(on));
+    set_language(language: String) => q.set_language(&language);
     set_folder(folder: Option<String>, by_category: bool) => q.set_folder(folder, by_category);
     set_web_limit(limit: Option<u32>) => q.set_web_limit(limit);
     set_limit(id: u64, limit: Option<u32>) => q.set_limit(id, limit);
@@ -376,6 +395,8 @@ commands! { q;
 /// computer, belong to its window or desktop, power it off now, or change remote control.
 pub const DESKTOP_ONLY: &[&str] = &[
     "window_shown",
+    // The remote page is told the language in the page itself.
+    "language",
     "take_intents",
     "open_file",
     "reveal",

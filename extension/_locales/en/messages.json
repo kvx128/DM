@@ -1,0 +1,325 @@
+{
+  "locale": {
+    "message": "en",
+    "description": "This catalogue's language code with a hyphen, as dm's own list writes it (pt-BR, not the folder's pt_BR), for numbers and plurals. Not shown."
+  },
+  "extDescription": {
+    "message": "Hands downloads, video streams, .torrent files and magnet links to the dm app, which downloads over every network at once.",
+    "description": "The store's and browser's description of the extension."
+  },
+  "menuDownloadWithDm": {
+    "message": "Download with dm",
+    "description": "Right-click menu on a link."
+  },
+  "statusChecking": {
+    "message": "checking…",
+    "description": "Popup: while asking whether dm is there."
+  },
+  "statusRunning": {
+    "message": "dm $VERSION$ is running",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.1.0"
+      }
+    }
+  },
+  "statusStarts": {
+    "message": "dm starts when a download comes"
+  },
+  "statusMissing": {
+    "message": "dm isn't installed"
+  },
+  "statusNoAnswer": {
+    "message": "dm doesn't answer"
+  },
+  "foundTitle": {
+    "message": "Video on this page"
+  },
+  "sendDownloads": {
+    "message": "Send downloads to dm"
+  },
+  "onlyFilesFrom": {
+    "message": "Only files from {size} MB",
+    "description": "{size} is a number field; keep {size} as it is, anywhere in the sentence."
+  },
+  "keepInBrowser": {
+    "message": "Keep these in the browser (file types or sites)"
+  },
+  "alsoPrivate": {
+    "message": "Also in private windows"
+  },
+  "bypassTitle": {
+    "message": "For the next minute, downloads stay in the browser"
+  },
+  "bypassButton": {
+    "message": "Let the browser have the next download"
+  },
+  "openDm": {
+    "message": "Open dm"
+  },
+  "rightClickHint": {
+    "message": "Right-click a link for \"Download with dm\". Magnet links open in dm; hold Alt while clicking to skip it."
+  },
+  "bypassLeft": {
+    "message": "Downloads stay in the browser for $SECONDS$ s more.",
+    "placeholders": {
+      "seconds": {
+        "content": "$1",
+        "example": "42"
+      }
+    }
+  },
+  "lastError_torrent": {
+    "message": "Last time dm couldn't take a .torrent file: $ERROR$. The browser kept it.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_download": {
+    "message": "Last time dm couldn't take a download: $ERROR$. The browser kept it.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_magnet": {
+    "message": "Last time dm couldn't take a magnet link: $ERROR$. The browser kept it.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_link": {
+    "message": "Last time dm couldn't take a link: $ERROR$. The browser kept it.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_video": {
+    "message": "Last time dm couldn't take a video: $ERROR$. The browser kept it.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_stream": {
+    "message": "Last time dm couldn't take a video stream: $ERROR$. The browser kept it.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastErrorOther": {
+    "message": "Last time dm couldn't take $WHAT$: $ERROR$. The browser kept it.",
+    "description": "$WHAT$ is in English (from an older version).",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "a link"
+      },
+      "error": {
+        "content": "$2"
+      }
+    }
+  },
+  "sizeB": {
+    "message": "$N$ B",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "512"
+      }
+    }
+  },
+  "sizeKB": {
+    "message": "$N$ KB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.5"
+      }
+    }
+  },
+  "sizeMB": {
+    "message": "$N$ MB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "12.5"
+      }
+    }
+  },
+  "sizeGB": {
+    "message": "$N$ GB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.2"
+      }
+    }
+  },
+  "lengthHours": {
+    "message": "$H$ h $M$ min",
+    "placeholders": {
+      "h": {
+        "content": "$1",
+        "example": "1"
+      },
+      "m": {
+        "content": "$2",
+        "example": "5"
+      }
+    }
+  },
+  "lengthMinutes": {
+    "message": "$M$ min $S$ s",
+    "placeholders": {
+      "m": {
+        "content": "$1",
+        "example": "3"
+      },
+      "s": {
+        "content": "$2",
+        "example": "20"
+      }
+    }
+  },
+  "lengthSeconds": {
+    "message": "$S$ s",
+    "placeholders": {
+      "s": {
+        "content": "$1",
+        "example": "40"
+      }
+    }
+  },
+  "whyLive": {
+    "message": "live: dm downloads only finished videos"
+  },
+  "whyDrm": {
+    "message": "protected (DRM): dm can't download it"
+  },
+  "whyStitched": {
+    "message": "made of several parts (such as ads): dm can't download it"
+  },
+  "stream": {
+    "message": "Stream"
+  },
+  "qualities_one": {
+    "message": "$N$ quality",
+    "description": "Plural: give one message per form the language has (_one, _few, _many, _other).",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualitiesUpTo_one": {
+    "message": "$N$ quality, up to $HEIGHT$p",
+    "description": "Plural, as qualities_*.",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "qualities_other": {
+    "message": "$N$ qualities",
+    "description": "Plural: give one message per form the language has (_one, _few, _many, _other).",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualitiesUpTo_other": {
+    "message": "$N$ qualities, up to $HEIGHT$p",
+    "description": "Plural, as qualities_*.",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "soundFile": {
+    "message": "Sound file"
+  },
+  "videoFile": {
+    "message": "Video file"
+  },
+  "download": {
+    "message": "Download",
+    "description": "A button."
+  },
+  "sending": {
+    "message": "Sending…"
+  },
+  "sentToDm": {
+    "message": "Sent to dm"
+  },
+  "failed": {
+    "message": "Failed"
+  },
+  "couldntTake": {
+    "message": "dm couldn't take it: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "noAnswer": {
+    "message": "no answer"
+  },
+  "errNoAnswer": {
+    "message": "dm gave no answer"
+  },
+  "errHelperMissing": {
+    "message": "dm's browser helper isn't installed"
+  },
+  "errUnknown": {
+    "message": "unknown error"
+  },
+  "errTorrentHttp": {
+    "message": "the .torrent link answered HTTP $STATUS$",
+    "placeholders": {
+      "status": {
+        "content": "$1",
+        "example": "404"
+      }
+    }
+  },
+  "errTorrentTooLarge": {
+    "message": "that .torrent file is too large"
+  },
+  "errTorrentEmpty": {
+    "message": "that .torrent file is empty or too large"
+  },
+  "errOnlyHttp": {
+    "message": "dm downloads http(s) and magnet links"
+  },
+  "errGone": {
+    "message": "it isn't on this page any more"
+  }
+}

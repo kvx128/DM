@@ -2065,6 +2065,45 @@ async fn finished_and_failed_downloads_are_announced_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_language_is_chosen_and_kept() {
+    let d = dir("language");
+    let m = manager(&d);
+    let v = m.view().language;
+    assert_eq!(v.setting, "", "the system's, to start with");
+    assert_eq!(v.languages[0], ("en".to_string(), "English".to_string()));
+    assert_eq!(v.languages.len(), crate::i18n::LANGUAGES.len() + 1);
+    assert!(v.languages.iter().any(|(c, _)| c == &v.lang));
+    assert!(m.set_language("xx").is_err());
+    assert!(m.set_language("en-US").is_err(), "a code as dm has it");
+    assert_eq!(m.view().language.setting, "");
+    let v = m.set_language("en").unwrap();
+    assert_eq!((v.setting.as_str(), v.lang.as_str()), ("en", "en"));
+    // English chosen: whatever the page's browser says.
+    assert_eq!(m.page_language(vec!["de-DE".into(), "fr".into()]).lang, "en");
+    assert_eq!(m.lang(), "en");
+    drop(m);
+
+    let m = manager(&d);
+    assert_eq!(m.view().language.setting, "en", "kept");
+    m.set_language("").unwrap();
+    // The system's again: the first of the user's languages dm has, else English.
+    let mut wanted = crate::i18n::system_languages().to_vec();
+    wanted.push("zz".into());
+    let lang = m.page_language(vec!["zz".into()]).lang;
+    assert_eq!(lang, crate::i18n::resolve("", &wanted));
+    // A browser saying far too much is cut short: names too long dropped (first), at most
+    // 20 kept.
+    m.page_language(vec!["x".repeat(36); 3]);
+    assert!(m.lock().page_languages.is_empty());
+    m.page_language(vec!["x".repeat(35)]);
+    assert_eq!(m.lock().page_languages.len(), 1);
+    let mut many = vec!["x".repeat(36); 30];
+    many.extend((0..30).map(|i| format!("de-{i}")));
+    m.page_language(many);
+    assert_eq!(m.lock().page_languages, (0..20).map(|i| format!("de-{i}")).collect::<Vec<_>>());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn downloads_move_in_the_queue_and_the_first_starts_first() {
     let d = dir("order");
     let (url, _srv) = server(64 * 1024, 0).await;

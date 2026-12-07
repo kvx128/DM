@@ -2,6 +2,8 @@
 
 use crate::manager::{CaughtView, Manager, NewDownload, View};
 use crate::schedule::WhenDone;
+#[cfg(desktop)]
+use crate::i18n::tr;
 use dm_core::mirrors::MirrorGroup;
 #[cfg(desktop)]
 use dm_host::{Reply, Request};
@@ -189,8 +191,8 @@ pub(crate) fn can_power() -> bool {
 #[cfg(desktop)]
 fn power(app: &AppHandle, w: WhenDone) {
     let (r, what) = match w {
-        WhenDone::Sleep => (sleep_now(), "put the computer to sleep"),
-        WhenDone::ShutDown => (shut_down_now(), "shut the computer down"),
+        WhenDone::Sleep => (sleep_now(), "Couldn't put the computer to sleep: {error}"),
+        WhenDone::ShutDown => (shut_down_now(), "Couldn't shut the computer down: {error}"),
         _ => return,
     };
     match r {
@@ -198,7 +200,8 @@ fn power(app: &AppHandle, w: WhenDone) {
         Ok(()) => {}
         Err(e) => {
             use tauri_plugin_notification::NotificationExt;
-            let _ = app.notification().builder().title("dm").body(format!("Couldn't {what}: {e}")).show();
+            let lang = app.state::<Queue>().lang();
+            let _ = app.notification().builder().title("dm").body(tr(lang, what, &[("error", &e)])).show();
         }
     }
 }
@@ -246,10 +249,15 @@ fn shut_down_now() -> Result<(), String> {
 #[cfg(desktop)]
 fn notify(app: &AppHandle, n: crate::manager::Notice) {
     use tauri_plugin_notification::NotificationExt;
+    let lang = app.state::<Queue>().lang();
     let (title, body) = match n {
-        crate::manager::Notice::Finished { name, .. } => ("Download finished".to_string(), name),
-        crate::manager::Notice::Failed { name, error, .. } => ("Download failed".to_string(), format!("{name}: {error}")),
-        crate::manager::Notice::Threat { name, by, .. } => ("Virus scan: threat found".to_string(), format!("{by} flagged {name}")),
+        crate::manager::Notice::Finished { name, .. } => (tr(lang, "Download finished", &[]), name),
+        crate::manager::Notice::Failed { name, error, .. } => {
+            (tr(lang, "Download failed", &[]), tr(lang, "{name}: {error}", &[("name", &name), ("error", &error)]))
+        }
+        crate::manager::Notice::Threat { name, by, .. } => {
+            (tr(lang, "Virus scan: threat found", &[]), tr(lang, "{scanner} flagged {name}", &[("scanner", &by), ("name", &name)]))
+        }
     };
     if let Err(e) = app.notification().builder().title(title).body(body).show() {
         eprintln!("couldn't show a notification: {e}");
@@ -484,15 +492,21 @@ fn quit_app(app: AppHandle) {
     quit(&app)
 }
 
+/// The tray menu's items and their English text (the key to their translation).
 #[cfg(desktop)]
-fn tray(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Show dm", true, None::<&str>)?;
-    let pause = MenuItem::with_id(app, "pause_all", "Pause all", true, None::<&str>)?;
-    let resume = MenuItem::with_id(app, "resume_all", "Resume all", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit dm", true, None::<&str>)?;
+const TRAY_ITEMS: [(&str, &str); 4] = [("show", "Show dm"), ("pause_all", "Pause all"), ("resume_all", "Resume all"), ("quit", "Quit dm")];
+
+/// The tray's icon and menu, in `lang`; its items, to change their language later.
+#[cfg(desktop)]
+fn tray(app: &tauri::App, lang: &str) -> tauri::Result<Vec<MenuItem<tauri::Wry>>> {
+    let items = TRAY_ITEMS
+        .iter()
+        .map(|(id, text)| MenuItem::with_id(app, *id, tr(lang, text, &[]), true, None::<&str>))
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let [show, pause, resume, quit_item] = &items[..] else { unreachable!() };
     let menu = Menu::with_items(
         app,
-        &[&show, &PredefinedMenuItem::separator(app)?, &pause, &resume, &PredefinedMenuItem::separator(app)?, &quit_item],
+        &[show, &PredefinedMenuItem::separator(app)?, pause, resume, &PredefinedMenuItem::separator(app)?, quit_item],
     )?;
     let mut b = TrayIconBuilder::with_id("main")
         .tooltip("dm")
@@ -514,17 +528,21 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
         b = b.icon(icon.clone());
     }
     b.build(app)?;
-    Ok(())
+    Ok(items)
 }
 
-/// "2 downloading · 41.5 Mbit/s" (or just "dm"), for the tray's tooltip.
+/// "2 downloading · 41.5 Mbit/s" (or just "dm"), in `lang`, for the tray's tooltip.
 #[cfg(desktop)]
-fn tooltip(running: usize, bps: f64) -> String {
+fn tooltip(lang: &str, running: usize, bps: f64) -> String {
     if running == 0 {
         return "dm".into();
     }
-    let speed = if bps >= 1e6 { format!("{:.1} Mbit/s", bps / 1e6) } else { format!("{:.0} kbit/s", bps / 1e3) };
-    format!("dm · {running} downloading · {speed}")
+    let speed = if bps >= 1e6 {
+        tr(lang, "{n} Mbit/s", &[("n", &crate::i18n::decimal(lang, bps / 1e6, 1))])
+    } else {
+        tr(lang, "{n} kbit/s", &[("n", &crate::i18n::decimal(lang, bps / 1e3, 0))])
+    };
+    crate::i18n::trn(lang, running as u64, "dm · {n} downloading · {speed}", "dm · {n} downloading · {speed}", &[("speed", &speed)])
 }
 
 #[tauri::command]
@@ -797,6 +815,18 @@ fn move_jobs(q: State<'_, Queue>, ids: Vec<u64>, to: crate::manager::Move) {
 #[tauri::command]
 fn set_notify(q: State<'_, Queue>, on: bool) {
     q.set_notify(on)
+}
+
+/// The page, starting: the language to show. `browser` is the languages the page's
+/// browser says the user reads (for a system that doesn't say).
+#[tauri::command]
+fn language(q: State<'_, Queue>, browser: Vec<String>) -> crate::i18n::LanguageView {
+    q.page_language(browser)
+}
+
+#[tauri::command]
+fn set_language(q: State<'_, Queue>, language: String) -> Result<crate::i18n::LanguageView, String> {
+    q.set_language(&language)
 }
 
 #[tauri::command]
@@ -1117,7 +1147,8 @@ pub fn run() {
             rt.spawn(crate::bridge::serve(pipe, server, Arc::new(move |req| on_message(&handle, req))));
             rt.spawn(crate::remote::run(q.clone()));
 
-            tray(app)?;
+            let mut lang = q.lang();
+            let items = tray(app, lang)?;
             let handle = app.handle().clone();
             q.on_notice(Arc::new(move |n| notify(&handle, n)));
             let (handle, watching) = (app.handle().clone(), q.clone());
@@ -1127,8 +1158,16 @@ pub fn run() {
                 let mut last = String::new();
                 loop {
                     tokio::time::sleep(Duration::from_secs(2)).await;
+                    // The language changed (chosen, or first known as the page starts).
+                    if q.lang() != lang {
+                        lang = q.lang();
+                        for (item, (_, text)) in items.iter().zip(TRAY_ITEMS) {
+                            let _ = item.set_text(tr(lang, text, &[]));
+                        }
+                        last.clear();
+                    }
                     let (n, bps) = q.activity();
-                    let tip = tooltip(n, bps);
+                    let tip = tooltip(lang, n, bps);
                     if tip != last
                         && let Some(t) = handle.tray_by_id("main")
                     {
@@ -1197,6 +1236,8 @@ pub fn run() {
             set_limit,
             set_folder,
             set_notify,
+            language,
+            set_language,
             move_jobs,
             duplicate,
             set_url,
