@@ -1,0 +1,292 @@
+{
+  "locale": {
+    "message": "id"
+  },
+  "extDescription": {
+    "message": "Menyerahkan unduhan, video, berkas .torrent, dan tautan magnet ke aplikasi dm yang mengunduh lewat semua jaringan."
+  },
+  "menuDownloadWithDm": {
+    "message": "Unduh dengan dm"
+  },
+  "statusChecking": {
+    "message": "memeriksa…"
+  },
+  "statusRunning": {
+    "message": "dm $VERSION$ sedang berjalan",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.1.0"
+      }
+    }
+  },
+  "statusStarts": {
+    "message": "dm mulai saat ada unduhan"
+  },
+  "statusMissing": {
+    "message": "dm belum terpasang"
+  },
+  "statusNoAnswer": {
+    "message": "dm tidak menjawab"
+  },
+  "foundTitle": {
+    "message": "Video di halaman ini"
+  },
+  "sendDownloads": {
+    "message": "Kirim unduhan ke dm"
+  },
+  "onlyFilesFrom": {
+    "message": "Hanya berkas mulai {size} MB"
+  },
+  "keepInBrowser": {
+    "message": "Biarkan di browser (jenis berkas atau situs)"
+  },
+  "alsoPrivate": {
+    "message": "Juga di jendela pribadi"
+  },
+  "bypassTitle": {
+    "message": "Selama semenit ke depan, unduhan tetap di browser"
+  },
+  "bypassButton": {
+    "message": "Biarkan browser menangani unduhan berikutnya"
+  },
+  "openDm": {
+    "message": "Buka dm"
+  },
+  "rightClickHint": {
+    "message": "Klik kanan tautan untuk \"Unduh dengan dm\". Tautan magnet dibuka di dm; tahan Alt saat mengeklik untuk melewatinya."
+  },
+  "bypassLeft": {
+    "message": "Unduhan tetap di browser $SECONDS$ dtk lagi.",
+    "placeholders": {
+      "seconds": {
+        "content": "$1",
+        "example": "42"
+      }
+    }
+  },
+  "lastError_torrent": {
+    "message": "Terakhir kali dm tidak bisa menerima berkas .torrent: $ERROR$. Browser menyimpannya.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_download": {
+    "message": "Terakhir kali dm tidak bisa menerima unduhan: $ERROR$. Browser menyimpannya.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_magnet": {
+    "message": "Terakhir kali dm tidak bisa menerima tautan magnet: $ERROR$. Browser menyimpannya.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_link": {
+    "message": "Terakhir kali dm tidak bisa menerima tautan: $ERROR$. Browser menyimpannya.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_video": {
+    "message": "Terakhir kali dm tidak bisa menerima video: $ERROR$. Browser menyimpannya.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_stream": {
+    "message": "Terakhir kali dm tidak bisa menerima stream video: $ERROR$. Browser menyimpannya.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastErrorOther": {
+    "message": "Terakhir kali dm tidak bisa menerima $WHAT$: $ERROR$. Browser menyimpannya.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "a link"
+      },
+      "error": {
+        "content": "$2"
+      }
+    }
+  },
+  "sizeB": {
+    "message": "$N$ B",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "512"
+      }
+    }
+  },
+  "sizeKB": {
+    "message": "$N$ KB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.5"
+      }
+    }
+  },
+  "sizeMB": {
+    "message": "$N$ MB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "12.5"
+      }
+    }
+  },
+  "sizeGB": {
+    "message": "$N$ GB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.2"
+      }
+    }
+  },
+  "lengthHours": {
+    "message": "$H$ j $M$ mnt",
+    "placeholders": {
+      "h": {
+        "content": "$1",
+        "example": "1"
+      },
+      "m": {
+        "content": "$2",
+        "example": "5"
+      }
+    }
+  },
+  "lengthMinutes": {
+    "message": "$M$ mnt $S$ dtk",
+    "placeholders": {
+      "m": {
+        "content": "$1",
+        "example": "3"
+      },
+      "s": {
+        "content": "$2",
+        "example": "20"
+      }
+    }
+  },
+  "lengthSeconds": {
+    "message": "$S$ dtk",
+    "placeholders": {
+      "s": {
+        "content": "$1",
+        "example": "40"
+      }
+    }
+  },
+  "whyLive": {
+    "message": "siaran langsung: dm hanya mengunduh video yang sudah selesai"
+  },
+  "whyDrm": {
+    "message": "terlindungi (DRM): dm tidak bisa mengunduhnya"
+  },
+  "whyStitched": {
+    "message": "tersusun dari beberapa bagian (misalnya iklan): dm tidak bisa mengunduhnya"
+  },
+  "stream": {
+    "message": "Stream"
+  },
+  "qualities_other": {
+    "message": "$N$ kualitas",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualitiesUpTo_other": {
+    "message": "$N$ kualitas, sampai $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "soundFile": {
+    "message": "Berkas suara"
+  },
+  "videoFile": {
+    "message": "Berkas video"
+  },
+  "download": {
+    "message": "Unduh"
+  },
+  "sending": {
+    "message": "Mengirim…"
+  },
+  "sentToDm": {
+    "message": "Terkirim ke dm"
+  },
+  "failed": {
+    "message": "Gagal"
+  },
+  "couldntTake": {
+    "message": "dm tidak bisa menerimanya: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "noAnswer": {
+    "message": "tidak ada jawaban"
+  },
+  "errNoAnswer": {
+    "message": "dm tidak menjawab"
+  },
+  "errHelperMissing": {
+    "message": "pembantu browser dm belum terpasang"
+  },
+  "errUnknown": {
+    "message": "galat tidak dikenal"
+  },
+  "errTorrentHttp": {
+    "message": "tautan .torrent menjawab HTTP $STATUS$",
+    "placeholders": {
+      "status": {
+        "content": "$1",
+        "example": "404"
+      }
+    }
+  },
+  "errTorrentTooLarge": {
+    "message": "berkas .torrent itu terlalu besar"
+  },
+  "errTorrentEmpty": {
+    "message": "berkas .torrent itu kosong atau terlalu besar"
+  },
+  "errOnlyHttp": {
+    "message": "dm mengunduh tautan http(s) dan magnet"
+  },
+  "errGone": {
+    "message": "sudah tidak ada di halaman ini"
+  }
+}

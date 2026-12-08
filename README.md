@@ -97,7 +97,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Quick to add:** paste a link with Ctrl+V, or drop a `.torrent` file on the window. Paste many links at once, or a numbered range such as `photo[001-120].jpg`. Copy a link to a file in any program and dm offers to download it. File names never clash with existing files.
 - **Remote control:** open dm's own page in a browser on this computer, or on a phone or laptop at home, with a password (off until you turn it on in Settings). Other devices connect from private addresses only, never over a phone or mobile connection. It is plain HTTP, so allow other devices only on a network you trust. Windows may ask whether to let dm through its firewall: allow it on private networks. Scripts can use the same API (`POST /api/<command>` with a token from `POST /api/login`).
 - **Light and dark themes**, following the system.
-- **Ready for other languages:** the app, its tray and notifications, the remote-control page and the browser extension are all translatable, and Settings → Language picks one (the system's at first). English is the only language so far; Spanish, Portuguese, French, German, Chinese, Russian and Indonesian come next.
+- **Eight languages:** English, Spanish, Brazilian Portuguese, French, German, simplified Chinese, Russian and Indonesian, in the app, its tray and notifications, the remote-control page and the browser extension. Settings → Language picks one (the system's at first); the extension follows the browser's. The translations were written by Claude and haven't been checked by native speakers, so corrections are welcome.
 
 ### BitTorrent
 

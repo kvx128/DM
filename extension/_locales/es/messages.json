@@ -1,0 +1,336 @@
+{
+  "locale": {
+    "message": "es"
+  },
+  "extDescription": {
+    "message": "Pasa descargas, vídeos, archivos .torrent y enlaces magnet a la app dm, que descarga por todas las redes a la vez."
+  },
+  "menuDownloadWithDm": {
+    "message": "Descargar con dm"
+  },
+  "statusChecking": {
+    "message": "comprobando…"
+  },
+  "statusRunning": {
+    "message": "dm $VERSION$ está en marcha",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.1.0"
+      }
+    }
+  },
+  "statusStarts": {
+    "message": "dm se abre cuando llega una descarga"
+  },
+  "statusMissing": {
+    "message": "dm no está instalado"
+  },
+  "statusNoAnswer": {
+    "message": "dm no responde"
+  },
+  "foundTitle": {
+    "message": "Vídeo en esta página"
+  },
+  "sendDownloads": {
+    "message": "Enviar las descargas a dm"
+  },
+  "onlyFilesFrom": {
+    "message": "Solo archivos de {size} MB o más"
+  },
+  "keepInBrowser": {
+    "message": "Dejar en el navegador (tipos de archivo o sitios)"
+  },
+  "alsoPrivate": {
+    "message": "También en ventanas privadas"
+  },
+  "bypassTitle": {
+    "message": "Durante el próximo minuto, las descargas se quedan en el navegador"
+  },
+  "bypassButton": {
+    "message": "Dejar la próxima descarga al navegador"
+  },
+  "openDm": {
+    "message": "Abrir dm"
+  },
+  "rightClickHint": {
+    "message": "Clic derecho en un enlace: «Descargar con dm». Los enlaces magnet se abren en dm; mantén Alt al hacer clic para evitarlo."
+  },
+  "bypassLeft": {
+    "message": "Las descargas se quedan en el navegador $SECONDS$ s más.",
+    "placeholders": {
+      "seconds": {
+        "content": "$1",
+        "example": "42"
+      }
+    }
+  },
+  "lastError_torrent": {
+    "message": "La última vez dm no pudo recibir un archivo .torrent: $ERROR$. Se quedó en el navegador.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_download": {
+    "message": "La última vez dm no pudo recibir una descarga: $ERROR$. Se quedó en el navegador.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_magnet": {
+    "message": "La última vez dm no pudo recibir un enlace magnet: $ERROR$. Se quedó en el navegador.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_link": {
+    "message": "La última vez dm no pudo recibir un enlace: $ERROR$. Se quedó en el navegador.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_video": {
+    "message": "La última vez dm no pudo recibir un vídeo: $ERROR$. Se quedó en el navegador.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_stream": {
+    "message": "La última vez dm no pudo recibir una transmisión de vídeo: $ERROR$. Se quedó en el navegador.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastErrorOther": {
+    "message": "La última vez dm no pudo recibir $WHAT$: $ERROR$. Se quedó en el navegador.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "a link"
+      },
+      "error": {
+        "content": "$2"
+      }
+    }
+  },
+  "sizeB": {
+    "message": "$N$ B",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "512"
+      }
+    }
+  },
+  "sizeKB": {
+    "message": "$N$ KB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.5"
+      }
+    }
+  },
+  "sizeMB": {
+    "message": "$N$ MB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "12.5"
+      }
+    }
+  },
+  "sizeGB": {
+    "message": "$N$ GB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.2"
+      }
+    }
+  },
+  "lengthHours": {
+    "message": "$H$ h $M$ min",
+    "placeholders": {
+      "h": {
+        "content": "$1",
+        "example": "1"
+      },
+      "m": {
+        "content": "$2",
+        "example": "5"
+      }
+    }
+  },
+  "lengthMinutes": {
+    "message": "$M$ min $S$ s",
+    "placeholders": {
+      "m": {
+        "content": "$1",
+        "example": "3"
+      },
+      "s": {
+        "content": "$2",
+        "example": "20"
+      }
+    }
+  },
+  "lengthSeconds": {
+    "message": "$S$ s",
+    "placeholders": {
+      "s": {
+        "content": "$1",
+        "example": "40"
+      }
+    }
+  },
+  "whyLive": {
+    "message": "en directo: dm solo descarga vídeos terminados"
+  },
+  "whyDrm": {
+    "message": "protegido (DRM): dm no puede descargarlo"
+  },
+  "whyStitched": {
+    "message": "formado por varias partes (como anuncios): dm no puede descargarlo"
+  },
+  "stream": {
+    "message": "Transmisión"
+  },
+  "qualities_one": {
+    "message": "$N$ calidad",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualities_many": {
+    "message": "$N$ de calidades",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualities_other": {
+    "message": "$N$ calidades",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualitiesUpTo_one": {
+    "message": "$N$ calidad, hasta $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "qualitiesUpTo_many": {
+    "message": "$N$ de calidades, hasta $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "qualitiesUpTo_other": {
+    "message": "$N$ calidades, hasta $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "soundFile": {
+    "message": "Archivo de sonido"
+  },
+  "videoFile": {
+    "message": "Archivo de vídeo"
+  },
+  "download": {
+    "message": "Descargar"
+  },
+  "sending": {
+    "message": "Enviando…"
+  },
+  "sentToDm": {
+    "message": "Enviado a dm"
+  },
+  "failed": {
+    "message": "Error"
+  },
+  "couldntTake": {
+    "message": "dm no pudo recibirlo: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "noAnswer": {
+    "message": "sin respuesta"
+  },
+  "errNoAnswer": {
+    "message": "dm no respondió"
+  },
+  "errHelperMissing": {
+    "message": "el asistente de navegador de dm no está instalado"
+  },
+  "errUnknown": {
+    "message": "error desconocido"
+  },
+  "errTorrentHttp": {
+    "message": "el enlace .torrent respondió HTTP $STATUS$",
+    "placeholders": {
+      "status": {
+        "content": "$1",
+        "example": "404"
+      }
+    }
+  },
+  "errTorrentTooLarge": {
+    "message": "ese archivo .torrent es demasiado grande"
+  },
+  "errTorrentEmpty": {
+    "message": "ese archivo .torrent está vacío o es demasiado grande"
+  },
+  "errOnlyHttp": {
+    "message": "dm descarga enlaces http(s) y magnet"
+  },
+  "errGone": {
+    "message": "ya no está en esta página"
+  }
+}

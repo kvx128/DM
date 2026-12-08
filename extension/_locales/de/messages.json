@@ -1,0 +1,314 @@
+{
+  "locale": {
+    "message": "de"
+  },
+  "extDescription": {
+    "message": "Gibt Downloads, Videos, .torrent-Dateien und Magnet-Links an die App dm, die über alle Netze gleichzeitig lädt."
+  },
+  "menuDownloadWithDm": {
+    "message": "Mit dm herunterladen"
+  },
+  "statusChecking": {
+    "message": "wird geprüft…"
+  },
+  "statusRunning": {
+    "message": "dm $VERSION$ läuft",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.1.0"
+      }
+    }
+  },
+  "statusStarts": {
+    "message": "dm startet, wenn ein Download kommt"
+  },
+  "statusMissing": {
+    "message": "dm ist nicht installiert"
+  },
+  "statusNoAnswer": {
+    "message": "dm antwortet nicht"
+  },
+  "foundTitle": {
+    "message": "Video auf dieser Seite"
+  },
+  "sendDownloads": {
+    "message": "Downloads an dm übergeben"
+  },
+  "onlyFilesFrom": {
+    "message": "Nur Dateien ab {size} MB"
+  },
+  "keepInBrowser": {
+    "message": "Im Browser behalten (Dateitypen oder Websites)"
+  },
+  "alsoPrivate": {
+    "message": "Auch in privaten Fenstern"
+  },
+  "bypassTitle": {
+    "message": "In der nächsten Minute bleiben Downloads im Browser"
+  },
+  "bypassButton": {
+    "message": "Nächsten Download dem Browser lassen"
+  },
+  "openDm": {
+    "message": "dm öffnen"
+  },
+  "rightClickHint": {
+    "message": "Rechtsklick auf einen Link: „Mit dm herunterladen“. Magnet-Links öffnen in dm; beim Klicken Alt halten, um das zu umgehen."
+  },
+  "bypassLeft": {
+    "message": "Downloads bleiben noch $SECONDS$ s im Browser.",
+    "placeholders": {
+      "seconds": {
+        "content": "$1",
+        "example": "42"
+      }
+    }
+  },
+  "lastError_torrent": {
+    "message": "Beim letzten Mal konnte dm eine .torrent-Datei nicht übernehmen: $ERROR$. Der Browser hat es behalten.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_download": {
+    "message": "Beim letzten Mal konnte dm einen Download nicht übernehmen: $ERROR$. Der Browser hat es behalten.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_magnet": {
+    "message": "Beim letzten Mal konnte dm einen Magnet-Link nicht übernehmen: $ERROR$. Der Browser hat es behalten.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_link": {
+    "message": "Beim letzten Mal konnte dm einen Link nicht übernehmen: $ERROR$. Der Browser hat es behalten.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_video": {
+    "message": "Beim letzten Mal konnte dm ein Video nicht übernehmen: $ERROR$. Der Browser hat es behalten.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_stream": {
+    "message": "Beim letzten Mal konnte dm einen Videostream nicht übernehmen: $ERROR$. Der Browser hat es behalten.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastErrorOther": {
+    "message": "Beim letzten Mal konnte dm $WHAT$ nicht übernehmen: $ERROR$. Der Browser hat es behalten.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "a link"
+      },
+      "error": {
+        "content": "$2"
+      }
+    }
+  },
+  "sizeB": {
+    "message": "$N$ B",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "512"
+      }
+    }
+  },
+  "sizeKB": {
+    "message": "$N$ KB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.5"
+      }
+    }
+  },
+  "sizeMB": {
+    "message": "$N$ MB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "12.5"
+      }
+    }
+  },
+  "sizeGB": {
+    "message": "$N$ GB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.2"
+      }
+    }
+  },
+  "lengthHours": {
+    "message": "$H$ Std. $M$ Min.",
+    "placeholders": {
+      "h": {
+        "content": "$1",
+        "example": "1"
+      },
+      "m": {
+        "content": "$2",
+        "example": "5"
+      }
+    }
+  },
+  "lengthMinutes": {
+    "message": "$M$ Min. $S$ s",
+    "placeholders": {
+      "m": {
+        "content": "$1",
+        "example": "3"
+      },
+      "s": {
+        "content": "$2",
+        "example": "20"
+      }
+    }
+  },
+  "lengthSeconds": {
+    "message": "$S$ s",
+    "placeholders": {
+      "s": {
+        "content": "$1",
+        "example": "40"
+      }
+    }
+  },
+  "whyLive": {
+    "message": "live: dm lädt nur fertige Videos"
+  },
+  "whyDrm": {
+    "message": "geschützt (DRM): dm kann es nicht laden"
+  },
+  "whyStitched": {
+    "message": "aus mehreren Teilen zusammengesetzt (etwa Werbung): dm kann es nicht laden"
+  },
+  "stream": {
+    "message": "Stream"
+  },
+  "qualities_one": {
+    "message": "$N$ Qualität",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualities_other": {
+    "message": "$N$ Qualitäten",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualitiesUpTo_one": {
+    "message": "$N$ Qualität, bis $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "qualitiesUpTo_other": {
+    "message": "$N$ Qualitäten, bis $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "soundFile": {
+    "message": "Tondatei"
+  },
+  "videoFile": {
+    "message": "Videodatei"
+  },
+  "download": {
+    "message": "Herunterladen"
+  },
+  "sending": {
+    "message": "Wird gesendet…"
+  },
+  "sentToDm": {
+    "message": "An dm gesendet"
+  },
+  "failed": {
+    "message": "Fehlgeschlagen"
+  },
+  "couldntTake": {
+    "message": "dm konnte es nicht übernehmen: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "noAnswer": {
+    "message": "keine Antwort"
+  },
+  "errNoAnswer": {
+    "message": "dm hat nicht geantwortet"
+  },
+  "errHelperMissing": {
+    "message": "der Browser-Helfer von dm ist nicht installiert"
+  },
+  "errUnknown": {
+    "message": "unbekannter Fehler"
+  },
+  "errTorrentHttp": {
+    "message": "der .torrent-Link antwortete mit HTTP $STATUS$",
+    "placeholders": {
+      "status": {
+        "content": "$1",
+        "example": "404"
+      }
+    }
+  },
+  "errTorrentTooLarge": {
+    "message": "diese .torrent-Datei ist zu groß"
+  },
+  "errTorrentEmpty": {
+    "message": "diese .torrent-Datei ist leer oder zu groß"
+  },
+  "errOnlyHttp": {
+    "message": "dm lädt http(s)- und Magnet-Links"
+  },
+  "errGone": {
+    "message": "es ist nicht mehr auf dieser Seite"
+  }
+}

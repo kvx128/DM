@@ -1059,6 +1059,32 @@ fn catalogues_have_only_dms_keys_with_their_names_and_forms() {
 }
 
 #[test]
+fn every_catalogue_is_listed_and_used() {
+    let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/i18n");
+    let mut files: Vec<String> = std::fs::read_dir(&ui).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    files.sort();
+    let mut listed: Vec<String> = LANGUAGES.iter().map(|l| format!("{}.js", l.code)).collect();
+    listed.sort();
+    assert_eq!(files, listed, "ui/i18n/ and LANGUAGES");
+    // The languages planned for, and each reaches its own catalogue from the Rust side.
+    assert_eq!(codes(), CODES);
+    for l in LANGUAGES {
+        assert_ne!(tr(l.code, "Resume all", &[]), "Resume all", "{}: the tray's menu is translated", l.code);
+        assert!(!l.name.is_empty() && l.name != "English");
+    }
+    assert_eq!(tr("de", "Pause all", &[]), "Alle anhalten");
+    assert_eq!(tr("fr", "{name}: {error}", &[("name", "a.zip"), ("error", "HTTP 404")]), "a.zip\u{a0}: HTTP 404");
+    // The tooltip's count, in the form each language's rule picks.
+    let tip = |code, n| trn(code, n, "dm · {n} downloading · {speed}", "dm · {n} downloading · {speed}", &[("speed", "x")]);
+    assert_eq!(tip("de", 1), "dm · 1 Download läuft · x");
+    assert_eq!(tip("de", 2), "dm · 2 Downloads laufen · x");
+    assert_eq!(tip("ru", 21), "dm · загружается 21 · x");
+    assert_eq!(tip("ru", 5), "dm · загружаются 5 · x");
+    assert_eq!((decimal("de", 2.5, 1), decimal("zh-CN", 2.5, 1)), ("2,5".to_string(), "2.5".to_string()));
+    assert_eq!(resolve("", &["pt-PT".to_string()]), "pt-BR");
+}
+
+#[test]
 fn a_catalogues_mistakes_are_found() {
     let (all, plurals) = all_keys();
     let plural = plurals.iter().find(|k| k.contains("{n}")).unwrap().clone();
@@ -1686,10 +1712,18 @@ fn the_extensions_messages_are_all_there_and_alike() {
         assert_eq!(dollars(&text(&en, name)), placeholders, "en: {name}'s $NAMES$ and its placeholders");
     }
 
+    // The extension speaks the languages dm does.
+    let mut folders: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    folders.sort();
+    let mut want: Vec<String> = LANGUAGES.iter().map(|l| l.code.replace('-', "_")).chain(["en".to_string()]).collect();
+    want.sort();
+    assert_eq!(folders, want, "_locales and dm's languages");
     // Every language: only English's names, its own code, and what English keeps kept.
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let folder = entry.unwrap().file_name().into_string().unwrap();
+    for folder in folders {
         let m = read(&folder);
+        // (The stores' limit for an extension's description.)
+        let description = text(&m, "extDescription").chars().count();
+        assert!(description <= 132, "{folder}: extDescription is {description} characters");
         let code = text(&m, "locale");
         assert_eq!(code, folder.replace('_', "-"), "{folder}: \"locale\" is its folder's code, with a hyphen");
         let base = |n: &str| n.rsplit_once('_').filter(|(_, f)| ["zero", "one", "two", "few", "many", "other"].contains(f)).map(|(b, _)| b.to_string());

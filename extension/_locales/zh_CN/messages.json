@@ -1,0 +1,292 @@
+{
+  "locale": {
+    "message": "zh-CN"
+  },
+  "extDescription": {
+    "message": "将下载、视频流、.torrent 文件和磁力链接交给 dm 应用，由它同时通过所有网络下载。"
+  },
+  "menuDownloadWithDm": {
+    "message": "使用 dm 下载"
+  },
+  "statusChecking": {
+    "message": "正在检查…"
+  },
+  "statusRunning": {
+    "message": "dm $VERSION$ 正在运行",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.1.0"
+      }
+    }
+  },
+  "statusStarts": {
+    "message": "有下载时 dm 会自动启动"
+  },
+  "statusMissing": {
+    "message": "未安装 dm"
+  },
+  "statusNoAnswer": {
+    "message": "dm 没有响应"
+  },
+  "foundTitle": {
+    "message": "此页面上的视频"
+  },
+  "sendDownloads": {
+    "message": "将下载交给 dm"
+  },
+  "onlyFilesFrom": {
+    "message": "仅限 {size} MB 及以上的文件"
+  },
+  "keepInBrowser": {
+    "message": "这些留在浏览器中下载（文件类型或网站）"
+  },
+  "alsoPrivate": {
+    "message": "也用于隐私窗口"
+  },
+  "bypassTitle": {
+    "message": "接下来一分钟内，下载留在浏览器中"
+  },
+  "bypassButton": {
+    "message": "让浏览器处理下一个下载"
+  },
+  "openDm": {
+    "message": "打开 dm"
+  },
+  "rightClickHint": {
+    "message": "右键点击链接选择“使用 dm 下载”。磁力链接会在 dm 中打开；点击时按住 Alt 可跳过。"
+  },
+  "bypassLeft": {
+    "message": "下载还将在浏览器中停留 $SECONDS$ 秒。",
+    "placeholders": {
+      "seconds": {
+        "content": "$1",
+        "example": "42"
+      }
+    }
+  },
+  "lastError_torrent": {
+    "message": "上次 dm 无法接收 .torrent 文件：$ERROR$。已由浏览器保留。",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_download": {
+    "message": "上次 dm 无法接收下载：$ERROR$。已由浏览器保留。",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_magnet": {
+    "message": "上次 dm 无法接收磁力链接：$ERROR$。已由浏览器保留。",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_link": {
+    "message": "上次 dm 无法接收链接：$ERROR$。已由浏览器保留。",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_video": {
+    "message": "上次 dm 无法接收视频：$ERROR$。已由浏览器保留。",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_stream": {
+    "message": "上次 dm 无法接收视频流：$ERROR$。已由浏览器保留。",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastErrorOther": {
+    "message": "上次 dm 无法接收 $WHAT$：$ERROR$。已由浏览器保留。",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "a link"
+      },
+      "error": {
+        "content": "$2"
+      }
+    }
+  },
+  "sizeB": {
+    "message": "$N$ B",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "512"
+      }
+    }
+  },
+  "sizeKB": {
+    "message": "$N$ KB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.5"
+      }
+    }
+  },
+  "sizeMB": {
+    "message": "$N$ MB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "12.5"
+      }
+    }
+  },
+  "sizeGB": {
+    "message": "$N$ GB",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.2"
+      }
+    }
+  },
+  "lengthHours": {
+    "message": "$H$ 小时 $M$ 分",
+    "placeholders": {
+      "h": {
+        "content": "$1",
+        "example": "1"
+      },
+      "m": {
+        "content": "$2",
+        "example": "5"
+      }
+    }
+  },
+  "lengthMinutes": {
+    "message": "$M$ 分 $S$ 秒",
+    "placeholders": {
+      "m": {
+        "content": "$1",
+        "example": "3"
+      },
+      "s": {
+        "content": "$2",
+        "example": "20"
+      }
+    }
+  },
+  "lengthSeconds": {
+    "message": "$S$ 秒",
+    "placeholders": {
+      "s": {
+        "content": "$1",
+        "example": "40"
+      }
+    }
+  },
+  "whyLive": {
+    "message": "直播：dm 只下载已结束的视频"
+  },
+  "whyDrm": {
+    "message": "受保护（DRM）：dm 无法下载"
+  },
+  "whyStitched": {
+    "message": "由多个部分拼接（如广告）：dm 无法下载"
+  },
+  "stream": {
+    "message": "流媒体"
+  },
+  "qualities_other": {
+    "message": "$N$ 种清晰度",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualitiesUpTo_other": {
+    "message": "$N$ 种清晰度，最高 $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "soundFile": {
+    "message": "声音文件"
+  },
+  "videoFile": {
+    "message": "视频文件"
+  },
+  "download": {
+    "message": "下载"
+  },
+  "sending": {
+    "message": "正在发送…"
+  },
+  "sentToDm": {
+    "message": "已发送给 dm"
+  },
+  "failed": {
+    "message": "失败"
+  },
+  "couldntTake": {
+    "message": "dm 无法接收：$ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "noAnswer": {
+    "message": "无响应"
+  },
+  "errNoAnswer": {
+    "message": "dm 没有响应"
+  },
+  "errHelperMissing": {
+    "message": "未安装 dm 的浏览器辅助程序"
+  },
+  "errUnknown": {
+    "message": "未知错误"
+  },
+  "errTorrentHttp": {
+    "message": ".torrent 链接返回了 HTTP $STATUS$",
+    "placeholders": {
+      "status": {
+        "content": "$1",
+        "example": "404"
+      }
+    }
+  },
+  "errTorrentTooLarge": {
+    "message": "该 .torrent 文件过大"
+  },
+  "errTorrentEmpty": {
+    "message": "该 .torrent 文件为空或过大"
+  },
+  "errOnlyHttp": {
+    "message": "dm 只下载 http(s) 和磁力链接"
+  },
+  "errGone": {
+    "message": "它已不在此页面上"
+  }
+}

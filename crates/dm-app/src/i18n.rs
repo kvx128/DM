@@ -21,7 +21,15 @@ pub struct Language {
 }
 
 /// The languages besides English (which needs no catalogue: it is the keys).
-pub const LANGUAGES: &[Language] = &[];
+pub const LANGUAGES: &[Language] = &[
+    Language { code: "es", name: "Español", catalogue: include_str!("../ui/i18n/es.js"), decimal: ',' },
+    Language { code: "pt-BR", name: "Português (Brasil)", catalogue: include_str!("../ui/i18n/pt-BR.js"), decimal: ',' },
+    Language { code: "fr", name: "Français", catalogue: include_str!("../ui/i18n/fr.js"), decimal: ',' },
+    Language { code: "de", name: "Deutsch", catalogue: include_str!("../ui/i18n/de.js"), decimal: ',' },
+    Language { code: "zh-CN", name: "简体中文", catalogue: include_str!("../ui/i18n/zh-CN.js"), decimal: '.' },
+    Language { code: "ru", name: "Русский", catalogue: include_str!("../ui/i18n/ru.js"), decimal: ',' },
+    Language { code: "id", name: "Bahasa Indonesia", catalogue: include_str!("../ui/i18n/id.js"), decimal: ',' },
+];
 
 /// The languages to choose from, English first, as (code, name).
 pub fn available() -> Vec<(&'static str, &'static str)> {

@@ -1,0 +1,358 @@
+{
+  "locale": {
+    "message": "ru"
+  },
+  "extDescription": {
+    "message": "Передаёт загрузки, видео, файлы .torrent и magnet-ссылки в dm, который качает через все сети сразу."
+  },
+  "menuDownloadWithDm": {
+    "message": "Скачать через dm"
+  },
+  "statusChecking": {
+    "message": "проверка…"
+  },
+  "statusRunning": {
+    "message": "dm $VERSION$ работает",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.1.0"
+      }
+    }
+  },
+  "statusStarts": {
+    "message": "dm запустится, когда появится загрузка"
+  },
+  "statusMissing": {
+    "message": "dm не установлен"
+  },
+  "statusNoAnswer": {
+    "message": "dm не отвечает"
+  },
+  "foundTitle": {
+    "message": "Видео на этой странице"
+  },
+  "sendDownloads": {
+    "message": "Отправлять загрузки в dm"
+  },
+  "onlyFilesFrom": {
+    "message": "Только файлы от {size} МБ"
+  },
+  "keepInBrowser": {
+    "message": "Оставлять в браузере (типы файлов или сайты)"
+  },
+  "alsoPrivate": {
+    "message": "Также в приватных окнах"
+  },
+  "bypassTitle": {
+    "message": "В течение минуты загрузки остаются в браузере"
+  },
+  "bypassButton": {
+    "message": "Оставить следующую загрузку браузеру"
+  },
+  "openDm": {
+    "message": "Открыть dm"
+  },
+  "rightClickHint": {
+    "message": "Щёлкните ссылку правой кнопкой: «Скачать через dm». Magnet-ссылки открываются в dm; удерживайте Alt при щелчке, чтобы этого избежать."
+  },
+  "bypassLeft": {
+    "message": "Загрузки остаются в браузере ещё $SECONDS$ с.",
+    "placeholders": {
+      "seconds": {
+        "content": "$1",
+        "example": "42"
+      }
+    }
+  },
+  "lastError_torrent": {
+    "message": "В прошлый раз dm не смог принять файл .torrent: $ERROR$. Это осталось в браузере.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_download": {
+    "message": "В прошлый раз dm не смог принять загрузку: $ERROR$. Это осталось в браузере.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_magnet": {
+    "message": "В прошлый раз dm не смог принять magnet-ссылку: $ERROR$. Это осталось в браузере.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_link": {
+    "message": "В прошлый раз dm не смог принять ссылку: $ERROR$. Это осталось в браузере.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_video": {
+    "message": "В прошлый раз dm не смог принять видео: $ERROR$. Это осталось в браузере.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastError_stream": {
+    "message": "В прошлый раз dm не смог принять видеопоток: $ERROR$. Это осталось в браузере.",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "lastErrorOther": {
+    "message": "В прошлый раз dm не смог принять $WHAT$: $ERROR$. Это осталось в браузере.",
+    "placeholders": {
+      "what": {
+        "content": "$1",
+        "example": "a link"
+      },
+      "error": {
+        "content": "$2"
+      }
+    }
+  },
+  "sizeB": {
+    "message": "$N$ Б",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "512"
+      }
+    }
+  },
+  "sizeKB": {
+    "message": "$N$ КБ",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.5"
+      }
+    }
+  },
+  "sizeMB": {
+    "message": "$N$ МБ",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "12.5"
+      }
+    }
+  },
+  "sizeGB": {
+    "message": "$N$ ГБ",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "1.2"
+      }
+    }
+  },
+  "lengthHours": {
+    "message": "$H$ ч $M$ мин",
+    "placeholders": {
+      "h": {
+        "content": "$1",
+        "example": "1"
+      },
+      "m": {
+        "content": "$2",
+        "example": "5"
+      }
+    }
+  },
+  "lengthMinutes": {
+    "message": "$M$ мин $S$ с",
+    "placeholders": {
+      "m": {
+        "content": "$1",
+        "example": "3"
+      },
+      "s": {
+        "content": "$2",
+        "example": "20"
+      }
+    }
+  },
+  "lengthSeconds": {
+    "message": "$S$ с",
+    "placeholders": {
+      "s": {
+        "content": "$1",
+        "example": "40"
+      }
+    }
+  },
+  "whyLive": {
+    "message": "прямой эфир: dm скачивает только завершённые видео"
+  },
+  "whyDrm": {
+    "message": "защищено (DRM): dm не может это скачать"
+  },
+  "whyStitched": {
+    "message": "состоит из нескольких частей (например, рекламы): dm не может это скачать"
+  },
+  "stream": {
+    "message": "Поток"
+  },
+  "qualities_one": {
+    "message": "$N$ вариант качества",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualities_few": {
+    "message": "$N$ варианта качества",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualities_many": {
+    "message": "$N$ вариантов качества",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualities_other": {
+    "message": "$N$ варианта качества",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      }
+    }
+  },
+  "qualitiesUpTo_one": {
+    "message": "$N$ вариант качества, до $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "qualitiesUpTo_few": {
+    "message": "$N$ варианта качества, до $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "qualitiesUpTo_many": {
+    "message": "$N$ вариантов качества, до $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "qualitiesUpTo_other": {
+    "message": "$N$ варианта качества, до $HEIGHT$p",
+    "placeholders": {
+      "n": {
+        "content": "$1",
+        "example": "3"
+      },
+      "height": {
+        "content": "$2",
+        "example": "1080"
+      }
+    }
+  },
+  "soundFile": {
+    "message": "Звуковой файл"
+  },
+  "videoFile": {
+    "message": "Видеофайл"
+  },
+  "download": {
+    "message": "Скачать"
+  },
+  "sending": {
+    "message": "Отправка…"
+  },
+  "sentToDm": {
+    "message": "Отправлено в dm"
+  },
+  "failed": {
+    "message": "Ошибка"
+  },
+  "couldntTake": {
+    "message": "dm не смог это принять: $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1"
+      }
+    }
+  },
+  "noAnswer": {
+    "message": "нет ответа"
+  },
+  "errNoAnswer": {
+    "message": "dm не ответил"
+  },
+  "errHelperMissing": {
+    "message": "помощник dm для браузера не установлен"
+  },
+  "errUnknown": {
+    "message": "неизвестная ошибка"
+  },
+  "errTorrentHttp": {
+    "message": "ссылка .torrent ответила HTTP $STATUS$",
+    "placeholders": {
+      "status": {
+        "content": "$1",
+        "example": "404"
+      }
+    }
+  },
+  "errTorrentTooLarge": {
+    "message": "этот файл .torrent слишком большой"
+  },
+  "errTorrentEmpty": {
+    "message": "этот файл .torrent пуст или слишком большой"
+  },
+  "errOnlyHttp": {
+    "message": "dm скачивает ссылки http(s) и magnet"
+  },
+  "errGone": {
+    "message": "этого больше нет на странице"
+  }
+}
