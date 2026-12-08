@@ -3844,7 +3844,8 @@ async fn scans_and_unpacking_say_what_went_wrong() {
 
     // Not an archive by name; not finished; gone.
     let other = add(&m, &format!("{base}/movie.mkv"));
-    wait_for("done", || job(&m, other).state == State::Done).await;
+    // (The scanner set above scans it as it finishes: wait for that, or it's busy.)
+    wait_for("its scan to end", || settled(&m, other)).await;
     assert!(m.unpack_now(other).unwrap_err().contains("isn't an archive"));
     std::fs::remove_file(d.join("movie.mkv")).unwrap();
     m.set_after(AfterSettings { scan: fake_scanner(0), ..Default::default() }).unwrap();
