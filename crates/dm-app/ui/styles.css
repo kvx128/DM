@@ -95,6 +95,9 @@ h3 { font-size: 13px; }
 .tool.primary { color: var(--accent); }
 .tool.primary svg { stroke-width: 2.4; }
 .tool.on { color: var(--accent); background: var(--accent-soft); }
+/* Icons alone (their tooltips say the rest) when the labels don't fit: see fitToolbar. */
+.toolbar.compact .tool span { display: none; }
+.toolbar.compact .tool { min-width: 36px; }
 .sep { width: 1px; height: 34px; background: var(--line); margin: 0 6px; }
 .speeds { margin-left: auto; display: flex; gap: 14px; font-variant-numeric: tabular-nums; }
 .speed { display: flex; align-items: baseline; gap: 4px; font-weight: 600; font-size: 14px; min-width: 104px; justify-content: flex-end; }
@@ -102,7 +105,7 @@ h3 { font-size: 13px; }
 .speed.down .arrow { color: var(--good); }
 .speed.up .arrow { color: var(--accent); }
 .search {
-  width: 210px; padding: 6px 10px; border-radius: 7px;
+  width: 210px; min-width: 60px; padding: 6px 10px; border-radius: 7px;
   border: 1px solid var(--line); background: var(--panel-2);
 }
 .search:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }

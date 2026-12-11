@@ -3096,10 +3096,21 @@ async function startLanguage() {
 // Nothing is shown until the language is known.
 const ready = startLanguage().then(useLanguage).then(() => translatePage(document.body));
 ready.then(() => {
+  fitToolbar();
   buildHead();
   refresh();
   setInterval(refresh, 500);
 });
+
+// The toolbar shows its buttons' labels while they fit (longer words in another language,
+// or a narrower window, need more room), and icons alone when they don't: the tooltips
+// have the words. Measured with the labels in, every time.
+function fitToolbar() {
+  const bar = document.querySelector("header.toolbar");
+  bar.classList.remove("compact");
+  if (bar.scrollWidth > bar.clientWidth) bar.classList.add("compact");
+}
+window.addEventListener("resize", fitToolbar);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) ready.then(refresh); });
 if (tauri?.event) {
   tauri.event.listen("dm://shown", (e) => {
