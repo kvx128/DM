@@ -457,7 +457,7 @@
           <input type="number" id="cap-day" min="1" max="28" value="1" required>
         </label>
         <p class="muted small" id="cap-note"></p>
-        <p class="muted small">dm counts the file data it receives. Your carrier also counts protocol overhead (about 5%), so dm stops at 94% of the cap. Other programs' data isn't counted.</p>
+        <p class="muted small">dm counts the data it receives and, from the network adapter's own count, the protocol overhead your carrier also counts (headers, acknowledgements), so it stops at 98% of the cap. Where the system has no count for the adapter, dm stops at 94%. While dm is using the network, other programs' data on it counts too.</p>
         <p class="error" id="cap-error" hidden></p>
       </div>
       <footer class="dlg-foot">

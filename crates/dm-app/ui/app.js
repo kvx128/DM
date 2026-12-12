@@ -316,8 +316,8 @@ function renderCap(card, n) {
     ? t("Cap reached") + resets
     : t(CAP_USED[cap.period.every] || N_("{used} of {limit}"), { used: fmtBytes(cap.used), limit: fmtBytes(cap.limit) }) + resets);
   box.title = cap.reached
-    ? t("dm stopped using {network} at {used} (94% of the {limit} cap)", { network: n.name, used: fmtBytes(cap.used), limit: fmtBytes(cap.limit) })
-    : t("dm stops at {stop} (94% of the cap)", { stop: fmtBytes(cap.stop_at) });
+    ? t("dm stopped using {network} at {used} ({percent}% of the {limit} cap)", { network: n.name, used: fmtBytes(cap.used), limit: fmtBytes(cap.limit), percent: cap.stop_percent })
+    : t("dm stops at {stop} ({percent}% of the cap)", { stop: fmtBytes(cap.stop_at), percent: cap.stop_percent });
 }
 
 let capFor = null;
@@ -3223,7 +3223,7 @@ function previewBackend() {
     when_done: "nothing",
     torrent_limits: { down: null, up: 256 * 1024 },
     slow: { on: false, limits: { web: 512 * 1024, down: 512 * 1024, up: 128 * 1024 }, schedule: { on: false, days: 0x7f, start: 8 * 60, stop: 18 * 60 }, next: null },
-    caps: { "Sample network B": { limit: 1536 * MiB, period: { every: "day" }, used: 900 * MiB, stop_at: Math.floor(1536 * MiB * 0.94), reached: false, resets: "2026-12-04" } },
+    caps: { "Sample network B": { limit: 1536 * MiB, period: { every: "day" }, used: 900 * MiB, stop_at: Math.floor(1536 * MiB * 0.94), stop_percent: 94, counted: false, overhead: 0, reached: false, resets: "2026-12-04" } },
     feed_every: 30,
     feeds: [{ url: "https://feeds.example.org/releases.rss", title: "Sample releases", checked: now - 420, error: null, items: [
       { id: "r-4", title: "Example OS 24.04 desktop amd64", torrent: "https://feeds.example.org/t/4.torrent", page: null, date: null, state: "added", error: null },
@@ -3505,7 +3505,7 @@ function previewBackend() {
       case "set_network": a.on ? s.off.delete(a.name) : s.off.add(a.name); return;
       case "set_cap":
         if (a.limit === null) { delete s.caps[a.name]; return; }
-        s.caps[a.name] = { limit: a.limit, period: a.period, used: s.caps[a.name]?.used ?? 0, stop_at: Math.floor(a.limit * 0.94), reached: false,
+        s.caps[a.name] = { limit: a.limit, period: a.period, used: s.caps[a.name]?.used ?? 0, stop_at: Math.floor(a.limit * 0.94), stop_percent: 94, counted: false, overhead: 0, reached: false,
           resets: a.period.every === "never" ? null : "2027-01-01" };
         return;
       case "reset_cap": if (s.caps[a.name]) s.caps[a.name].used = 0; return;

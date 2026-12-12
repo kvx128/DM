@@ -67,7 +67,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 ### Mobile data under control
 
 - **Phone connections are recognised:** USB tethering on Windows, Linux and macOS, and mobile data on Android. So are networks the system calls metered (a Wi-Fi network marked metered, a phone's hotspot): only the download itself goes over them, never torrents, mirror lookups or the extra copies dm sometimes makes to finish sooner. Every network has its own switch.
-- **Data caps per network:** a limit per day, per month from a chosen day, or until you reset it. dm stops at 94% of the cap, leaving room for protocol overhead your carrier also counts, and moves the rest of the download to other networks.
+- **Data caps per network:** a limit per day, per month from a chosen day, or until you reset it. dm counts the protocol overhead your carrier also counts (headers, acknowledgements) from the network adapter's own counter, so it stops at 98% of the cap (94% where the system has no counter), and moves the rest of the download to other networks.
 - **Mobile data is spared optional work:** torrents never use it, and dm prefers another network for its own lookups, such as finding mirrors.
 - Data used is counted per network and kept across restarts.
 

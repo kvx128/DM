@@ -586,7 +586,7 @@ dmCatalogue("id", {
 "details arrive from peers once it starts": "rincian datang dari peer setelah mulai",
 "dm answered {status}": "dm menjawab {status}",
 "dm comes with no sources. Add a site's RSS search address with <code>{query}</code> where the words go, or a Torznab address from Jackett or Prowlarr, with <code>{key}</code> where its API key goes. Searches go over the torrents' network (never a metered network or a phone or mobile connection), through the proxy if one is set, and wait while there is no such network. A Jackett or Prowlarr on this computer is asked directly, and reaches the sites over the system's own route, not dm's.": "dm tidak menyertakan sumber apa pun. Tambahkan alamat pencarian RSS sebuah situs dengan <code>{query}</code> di tempat kata-kata, atau alamat Torznab dari Jackett atau Prowlarr, dengan <code>{key}</code> di tempat kunci API-nya. Pencarian lewat jaringan torrent (tidak pernah lewat koneksi terukur, ponsel, atau koneksi seluler), melalui proxy bila ada, dan menunggu selama jaringan seperti itu tidak ada. Jackett atau Prowlarr di komputer ini ditanya langsung, dan menjangkau situs lewat rute sistem sendiri, bukan rute dm.",
-"dm counts the file data it receives. Your carrier also counts protocol overhead (about 5%), so dm stops at 94% of the cap. Other programs' data isn't counted.": "dm menghitung data berkas yang diterimanya. Operator Anda juga menghitung beban protokol (sekitar 5%), jadi dm berhenti di 94% batas. Data program lain tidak dihitung.",
+"dm counts the data it receives and, from the network adapter's own count, the protocol overhead your carrier also counts (headers, acknowledgements), so it stops at 98% of the cap. Where the system has no count for the adapter, dm stops at 94%. While dm is using the network, other programs' data on it counts too.": "dm menghitung data yang diterimanya dan, dari penghitung adaptor jaringan itu sendiri, beban protokol yang juga dihitung operator Anda (header, tanda terima), jadi dm berhenti di 98% batas. Jika sistem tidak punya penghitung untuk adaptor itu, dm berhenti di 94%. Selama dm memakai jaringan itu, data program lain di jaringan itu ikut dihitung.",
 "dm forgets every removed download listed here. No file is touched.": "dm melupakan semua unduhan terhapus yang tercantum di sini. Tidak ada berkas yang disentuh.",
 "dm quits when the queue is done": "dm keluar saat antrean selesai",
 "dm remembers the last 1000 downloads taken off the list (their addresses without logins or cookies). Removing them here doesn't touch any file.": "dm mengingat 1000 unduhan terakhir yang dikeluarkan dari daftar (alamatnya tanpa login atau cookie). Menghapusnya di sini tidak menyentuh berkas apa pun.",
@@ -595,8 +595,8 @@ dmCatalogue("id", {
 "dm sends its cookies and the page's address to {host} only, as the browser would.": "dm mengirim cookie-nya dan alamat halaman hanya ke {host}, seperti yang dilakukan browser.",
 "dm sends its cookies to {host} only, as the browser would.": "dm mengirim cookie-nya hanya ke {host}, seperti yang dilakukan browser.",
 "dm sends the page's address to {host} only, as the browser would.": "dm mengirim alamat halaman hanya ke {host}, seperti yang dilakukan browser.",
-"dm stopped using {network} at {used} (94% of the {limit} cap)": "dm berhenti memakai {network} pada {used} (94% dari batas {limit})",
-"dm stops at {stop} (94% of the cap)": "dm berhenti di {stop} (94% dari batas)",
+"dm stopped using {network} at {used} ({percent}% of the {limit} cap)": "dm berhenti memakai {network} pada {used} ({percent}% dari batas {limit})",
+"dm stops at {stop} ({percent}% of the cap)": "dm berhenti di {stop} ({percent}% dari batas)",
 "dm warns you a minute before, and you can cancel.": "dm memperingatkan Anda semenit sebelumnya, dan Anda bisa membatalkan.",
 "dm · {n} downloading · {speed}": {
 "other": "dm · {n} sedang diunduh · {speed}"

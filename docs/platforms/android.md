@@ -14,7 +14,7 @@ Android turns mobile data off while Wi-Fi is connected, and doesn't let an app c
 
 Mobile data is marked as a phone network, as a phone tether is on the desktop, so the per-network caps, "Mobile data" switch and the rule that torrents never use it all apply. Only networks Android calls cellular count; Wi-Fi never does.
 
-Caps count the bytes of the file. The phone's own counter shows 4–5% more (TCP/IP and TLS overhead). dm stops at 94% of a cap, which covers that.
+Caps count the bytes of the file. The phone's own counter shows 4–5% more (TCP/IP and TLS overhead). dm stops at 94% of a cap, which covers that. (On the desktop dm reads the adapter's own counter and stops at 98%; whether Android lets it read the counter hasn't been tried.)
 
 HTTPS certificates are checked against Mozilla's root certificates, built into dm (`webpki-root-certs`). reqwest's usual checker asks Android's own, which needs a Java component dm doesn't ship. So certificates the user installed on the phone aren't trusted by dm.
 

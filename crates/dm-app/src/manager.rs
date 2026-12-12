@@ -22,6 +22,13 @@ use tokio::task::JoinHandle;
 /// Lists the machine's network interfaces (`dm_core::discover`, or a stand-in in tests).
 pub type Discover = Arc<dyn Fn() -> Vec<LinkInfo> + Send + Sync>;
 
+/// Reads the network adapters' byte counters, by device (`dm_core::adapter_counters`,
+/// or a stand-in in tests).
+pub type Counters = Arc<dyn Fn() -> HashMap<String, u64> + Send + Sync>;
+
+/// How often capped networks' adapter counters are read (see `Cap::meter`).
+const METER_EVERY: Duration = Duration::from_secs(1);
+
 const MAX_ACTIVE: usize = 4;
 /// How long a network list is reused before asking the OS again.
 const NETWORKS_FRESH: Duration = Duration::from_secs(2);
@@ -1280,6 +1287,10 @@ pub struct Manager {
     feed_lock: tokio::sync::Mutex<()>,
     /// The torrent being made, if one is.
     making: Mutex<Option<create::Making>>,
+    /// The adapters' counters, for caps.
+    counters: Mutex<Counters>,
+    /// Caps are metered every second (tests meter by hand).
+    metering: std::sync::atomic::AtomicBool,
 }
 
 impl Manager {
@@ -1382,6 +1393,7 @@ impl Manager {
             .filter_map(|(name, s)| {
                 let period = s.period.check().ok()?;
                 let mut c = Cap::new(s.limit, period, s.key, s.used, base.chunk_size);
+                c.budget.set_overhead(s.overhead.min(crate::caps::OVERHEAD_MAX));
                 // A new day or month may have begun while dm was closed.
                 c.roll(today);
                 Some((name, c))
@@ -1463,6 +1475,8 @@ impl Manager {
             web_limiter: Arc::new(RateLimit::new(web_limit.unwrap_or(0).into())),
             feed_lock: tokio::sync::Mutex::new(()),
             making: Mutex::new(None),
+            counters: Mutex::new(Arc::new(dm_core::adapter_counters)),
+            metering: std::sync::atomic::AtomicBool::new(true),
         });
         m.web_limiter.set_rate(Self::web_rate(&m.lock()));
         // Caps that start again each day or month, and the schedule opening or closing,
@@ -1479,6 +1493,18 @@ impl Manager {
                         m.check_schedule();
                         m.check_slow();
                     }
+                    None => break,
+                }
+            }
+        });
+        let weak = Arc::downgrade(&m);
+        m.rt.spawn(async move {
+            let mut every = tokio::time::interval(METER_EVERY);
+            loop {
+                every.tick().await;
+                match weak.upgrade() {
+                    Some(m) if m.metering.load(std::sync::atomic::Ordering::Relaxed) => m.meter_caps(),
+                    Some(_) => {}
                     None => break,
                 }
             }
@@ -2706,8 +2732,7 @@ impl Manager {
                 let period = period.check()?;
                 match g.caps.get_mut(name) {
                     Some(c) => {
-                        c.limit = limit;
-                        c.budget.set_limit(crate::caps::stop_at(limit));
+                        c.set_limit(limit);
                         if c.period != period {
                             c.period = period;
                             c.key = period.key(today);
@@ -2749,6 +2774,50 @@ impl Manager {
         for n in &freed {
             self.caps_changed(&mut g, Some(n));
         }
+    }
+
+    /// Read the adapter counters of networks with caps, and put their counts right (see
+    /// `Cap::meter`).
+    fn meter_caps(&self) {
+        let devices: Vec<(String, String)> = {
+            let mut g = self.lock();
+            if g.caps.is_empty() {
+                return;
+            }
+            let nets = self.networks(&mut g);
+            let caps: Vec<String> = g.caps.keys().cloned().collect();
+            caps.into_iter()
+                .filter_map(|c| Some((c.clone(), nets.iter().find(|n| n.name == c)?.device.clone())))
+                .collect()
+        };
+        let read = self.counters.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let counts = if devices.is_empty() { HashMap::new() } else { read() };
+        let mut g = self.lock();
+        let mut freed = Vec::new();
+        let mut reached = false;
+        for (name, c) in g.caps.iter_mut() {
+            let was = c.reached();
+            let device = devices.iter().find(|(n, _)| n == name).map(|(_, d)| d);
+            c.meter(device.and_then(|d| counts.get(d).copied()));
+            match (was, c.reached()) {
+                (true, false) => freed.push(name.clone()),
+                (false, true) => reached = true,
+                _ => {}
+            }
+        }
+        for n in &freed {
+            self.caps_changed(&mut g, Some(n));
+        }
+        if reached && freed.is_empty() {
+            self.caps_changed(&mut g, None);
+        }
+    }
+
+    /// Read adapter counters with `read` instead, every second or only when
+    /// `meter_caps` is called (tests).
+    pub fn set_counters(&self, read: Counters, every_second: bool) {
+        *self.counters.lock().unwrap_or_else(|e| e.into_inner()) = read;
+        self.metering.store(every_second, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// After a cap change: if network `freed` was out of data and isn't any more,

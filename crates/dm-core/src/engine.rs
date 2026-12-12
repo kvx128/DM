@@ -194,15 +194,56 @@ pub const DATA_CAP_REACHED: &str = "data cap reached";
 /// The engine charges it as data arrives, before writing it, and stops the network's
 /// connections the moment it runs out, so a cap is overshot by at most one network
 /// read per connection (plus whatever the network already had in flight).
+///
+/// `spent` is what the carrier counts as far as dm knows: data received plus the
+/// protocol overhead the carrier also counts ([`Budget::set_overhead`]), which the app
+/// learns from the network adapter's own counter and puts right each second.
 #[derive(Debug, Default)]
 pub struct Budget {
     limit: AtomicU64,
     spent: AtomicU64,
+    /// The data itself, without overhead.
+    data: AtomicU64,
+    /// Overhead charged on top of each byte, in thousandths (58: 5.8%).
+    overhead: AtomicU32,
 }
 
 impl Budget {
     pub fn new(limit: u64, spent: u64) -> Self {
-        Self { limit: AtomicU64::new(limit), spent: AtomicU64::new(spent) }
+        Self { limit: AtomicU64::new(limit), spent: AtomicU64::new(spent), ..Self::default() }
+    }
+
+    /// Charge this much overhead on top of every byte from now on, in thousandths.
+    pub fn set_overhead(&self, per_mille: u32) {
+        self.overhead.store(per_mille, Release);
+    }
+
+    pub fn overhead(&self) -> u32 {
+        self.overhead.load(Acquire)
+    }
+
+    /// The data counted so far (every byte [`Budget::spend`] was given), overhead not
+    /// included; it only grows.
+    pub fn data(&self) -> u64 {
+        self.data.load(Acquire)
+    }
+
+    /// Add `n` to what is spent, or take `-n` away (not below 0): the app's correction
+    /// to the adapter's count.
+    pub fn adjust(&self, n: i64) {
+        if n >= 0 {
+            self.spent.fetch_add(n as u64, AcqRel);
+        } else {
+            let mut s = self.spent.load(Acquire);
+            while let Err(now) = self.spent.compare_exchange_weak(s, s.saturating_sub(n.unsigned_abs()), AcqRel, Acquire) {
+                s = now;
+            }
+        }
+    }
+
+    /// How much more data fits under the limit, its overhead included.
+    pub fn room(&self) -> u64 {
+        (u128::from(self.left()) * 1000 / (1000 + u128::from(self.overhead()))) as u64
     }
 
     pub fn limit(&self) -> u64 {
@@ -229,8 +270,11 @@ impl Budget {
         self.left() == 0
     }
 
-    /// Count `n` bytes received. False once the cap is reached (these bytes included).
+    /// Count `n` bytes received, and their overhead. False once the cap is reached
+    /// (these bytes included).
     pub fn spend(&self, n: u64) -> bool {
+        self.data.fetch_add(n, AcqRel);
+        let n = n.saturating_add(n.saturating_mul(u64::from(self.overhead())) / 1000);
         let spent = self.spent.fetch_add(n, AcqRel).saturating_add(n);
         spent < self.limit()
     }
@@ -1168,7 +1212,7 @@ impl Shared {
                 _ => 0,
             })
             .sum();
-        Some((b.left().saturating_sub(out), out))
+        Some((b.room().saturating_sub(out), out))
     }
 
     /// Bytes from the start of `job` to the end of its last chunk.

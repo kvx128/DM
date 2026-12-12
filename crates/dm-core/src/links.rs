@@ -279,6 +279,16 @@ fn is_global_v6(a: &Ipv6Addr) -> bool {
     a.segments()[0] & 0xe000 == 0x2000
 }
 
+/// Every interface's byte counter now (received plus sent, as the system counts them:
+/// headers and acknowledgements included), by [`LinkInfo::device`]. Interfaces the
+/// system gives no counter for are left out.
+pub fn adapter_counters() -> HashMap<String, u64> {
+    netdev::get_interfaces()
+        .into_iter()
+        .filter_map(|i| Some((i.name.clone(), i.stats.map(|s| s.rx_bytes.saturating_add(s.tx_bytes))?)))
+        .collect()
+}
+
 /// An interface's global IPv6 addresses (2000::/3), now: the system adds and drops
 /// temporary ones as time goes by. Empty if it has none (or isn't there).
 pub fn global_ipv6(index: u32) -> Vec<Ipv6Addr> {

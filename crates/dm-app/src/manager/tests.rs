@@ -1700,6 +1700,69 @@ async fn with_every_network_out_of_data_downloads_wait_until_a_cap_is_raised() {
     assert_eq!(net(&m, "net-b").cap.unwrap().used, cap_used(&m, "net-b"), "net-b had nothing left");
 }
 
+#[tokio::test]
+async fn a_capped_network_counts_what_its_adapter_counts() {
+    const MIB: u64 = 1024 * 1024;
+    let d = dir("cap-counter");
+    // net-a's adapter has a counter (device "usb0"); net-b's has none.
+    let discover: Discover = Arc::new(|| {
+        let mut nets = (two_networks())();
+        nets[0].device = "usb0".into();
+        nets
+    });
+    let m = Manager::new(Handle::current(), discover, Some(d.join("state.json")), d.clone(), base());
+    let counter = Arc::new(AtomicU64::new(7 * MIB));
+    let c = counter.clone();
+    m.set_counters(Arc::new(move || HashMap::from([("usb0".to_string(), c.load(SeqCst)), ("other".to_string(), 1)])), false);
+    for n in ["net-a", "net-b"] {
+        m.set_cap(n, Some((100 * MIB, Period::Never))).unwrap();
+    }
+    m.meter_caps();
+    let a = net(&m, "net-a").cap.unwrap();
+    assert!(a.counted && a.stop_percent == 98 && a.stop_at == 98 * MIB, "{a:?}");
+    let b = net(&m, "net-b").cap.unwrap();
+    assert!(!b.counted && b.stop_percent == 94, "{b:?}");
+
+    // A second of dm bringing in 2 MiB, which the adapter counted 5% more of.
+    for n in ["net-a", "net-b"] {
+        m.lock().caps[n].budget.spend(2 * MIB);
+    }
+    counter.fetch_add(2 * MIB * 105 / 100, SeqCst);
+    m.meter_caps();
+    assert_eq!(cap_used(&m, "net-a"), 2 * MIB * 105 / 100);
+    assert_eq!(net(&m, "net-a").cap.unwrap().overhead, 50);
+    assert_eq!(cap_used(&m, "net-b"), 2 * MIB, "no counter: the data alone");
+
+    // The overhead learnt is kept across a restart.
+    m.shutdown();
+    drop(m);
+    let m = manager(&d);
+    assert_eq!(net(&m, "net-a").cap.unwrap().overhead, 50);
+}
+
+#[tokio::test]
+async fn a_network_out_of_data_at_94_percent_comes_back_when_its_counter_is_read() {
+    const MIB: u64 = 1024 * 1024;
+    let d = dir("cap-counter-freed");
+    let discover: Discover = Arc::new(|| {
+        let mut nets = (two_networks())();
+        nets[0].device = "usb0".into();
+        nets
+    });
+    let m = Manager::new(Handle::current(), discover, Some(d.join("state.json")), d.clone(), base());
+    let on = Arc::new(AtomicU64::new(0));
+    let o = on.clone();
+    m.set_counters(Arc::new(move || if o.load(SeqCst) == 1 { HashMap::from([("usb0".to_string(), 0)]) } else { HashMap::new() }), false);
+    m.set_cap("net-a", Some((100 * MIB, Period::Never))).unwrap();
+    m.lock().caps["net-a"].budget.spend(95 * MIB);
+    m.meter_caps();
+    assert!(net(&m, "net-a").cap.unwrap().reached, "past 94% with no counter");
+    on.store(1, SeqCst);
+    m.meter_caps();
+    let a = net(&m, "net-a").cap.unwrap();
+    assert!(a.counted && !a.reached, "{a:?}");
+}
+
 fn cap_used(m: &Manager, name: &str) -> u64 {
     net(m, name).cap.map_or(0, |c| c.used)
 }

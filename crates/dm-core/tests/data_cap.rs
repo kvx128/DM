@@ -158,3 +158,26 @@ async fn downloads_running_together_share_one_cap() {
     assert_eq!(cap.spent(), both);
     assert!(both <= 2 * MIB + 2 * slack(), "went {} bytes over the shared cap", both.saturating_sub(2 * MIB));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_overhead_charged_with_the_data_is_left_room_for() {
+    // The carrier counts more than the file data (headers, acknowledgements): with the
+    // overhead set, requests are sized so data and overhead together end at the cap,
+    // instead of running into it and being cut off.
+    let body = data(16 * MIB as usize);
+    let url = start(body.clone()).await;
+    let out = out_path("cap-overhead");
+    // After 2 MiB (8 chunks) of data, 300 KiB is left: room for another 256 KiB chunk
+    // by the limit alone, but not with its overhead.
+    let cap = Arc::new(Budget::new(4 * MIB + 300 * 1024, 0));
+    cap.set_overhead(1000); // twice the data: easy to tell apart
+
+    let e = dm_core::download(&url, &out, &[Link::new("phone", LO)], opts(vec![("phone".into(), cap.clone())]))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains(DATA_CAP_REACHED), "{e}");
+    println!("phone brought {} bytes, budget spent {} of {}", cap.data(), cap.spent(), cap.limit());
+    assert_eq!(cap.spent(), 2 * cap.data(), "each byte is charged with its overhead");
+    assert!(cap.spent() <= cap.limit(), "went {} bytes over the cap", cap.spent() - cap.limit());
+    assert!(cap.data() >= 2 * MIB, "the phone should have been used up to its cap");
+}

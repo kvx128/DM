@@ -586,7 +586,7 @@ dmCatalogue("zh-CN", {
 "details arrive from peers once it starts": "开始后将从节点获取详细信息",
 "dm answered {status}": "dm 返回了 {status}",
 "dm comes with no sources. Add a site's RSS search address with <code>{query}</code> where the words go, or a Torznab address from Jackett or Prowlarr, with <code>{key}</code> where its API key goes. Searches go over the torrents' network (never a metered network or a phone or mobile connection), through the proxy if one is set, and wait while there is no such network. A Jackett or Prowlarr on this computer is asked directly, and reaches the sites over the system's own route, not dm's.": "dm 不自带任何来源。请添加网站的 RSS 搜索地址，在填词处写 <code>{query}</code>；或添加 Jackett 或 Prowlarr 的 Torznab 地址，在 API 密钥处写 <code>{key}</code>。搜索经由种子所用网络（绝不经过按流量计费的网络、手机或移动连接），设置了代理时走代理，没有此类网络时会等待。本机上的 Jackett 或 Prowlarr 直接访问，它经系统自身的路由访问网站，而不是 dm 的路由。",
-"dm counts the file data it receives. Your carrier also counts protocol overhead (about 5%), so dm stops at 94% of the cap. Other programs' data isn't counted.": "dm 统计接收到的文件数据。运营商还会计入协议开销（约 5%），因此 dm 在达到上限的 94% 时停止。其他程序的流量不计在内。",
+"dm counts the data it receives and, from the network adapter's own count, the protocol overhead your carrier also counts (headers, acknowledgements), so it stops at 98% of the cap. Where the system has no count for the adapter, dm stops at 94%. While dm is using the network, other programs' data on it counts too.": "dm 统计接收到的数据，并根据网络适配器自身的计数，计入运营商同样会计算的协议开销（报头、确认包），因此在达到上限的 98% 时停止。如果系统没有该适配器的计数，dm 在 94% 时停止。dm 使用该网络期间，其他程序在该网络上的流量也会计入。",
 "dm forgets every removed download listed here. No file is touched.": "dm 会忘记此处列出的所有已移除下载。不会改动任何文件。",
 "dm quits when the queue is done": "队列完成后 dm 将退出",
 "dm remembers the last 1000 downloads taken off the list (their addresses without logins or cookies). Removing them here doesn't touch any file.": "dm 记录最近从列表移除的 1000 个下载（地址不含登录信息和 Cookie）。在此删除不会改动任何文件。",
@@ -595,8 +595,8 @@ dmCatalogue("zh-CN", {
 "dm sends its cookies and the page's address to {host} only, as the browser would.": "dm 像浏览器一样，只把它的 Cookie 和页面地址发送给 {host}。",
 "dm sends its cookies to {host} only, as the browser would.": "dm 像浏览器一样，只把它的 Cookie 发送给 {host}。",
 "dm sends the page's address to {host} only, as the browser would.": "dm 像浏览器一样，只把页面地址发送给 {host}。",
-"dm stopped using {network} at {used} (94% of the {limit} cap)": "dm 在 {used} 时停止使用 {network}（上限 {limit} 的 94%）",
-"dm stops at {stop} (94% of the cap)": "dm 在 {stop} 时停止（上限的 94%）",
+"dm stopped using {network} at {used} ({percent}% of the {limit} cap)": "dm 在 {used} 时停止使用 {network}（上限 {limit} 的 {percent}%）",
+"dm stops at {stop} ({percent}% of the cap)": "dm 在 {stop} 时停止（上限的 {percent}%）",
 "dm warns you a minute before, and you can cancel.": "dm 会提前一分钟提醒，你可以取消。",
 "dm · {n} downloading · {speed}": {
 "other": "dm · {n} 个下载中 · {speed}"
