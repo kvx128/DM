@@ -121,6 +121,7 @@ fn two_networks() -> Discover {
                 speed_bps: None,
                 usable: true,
                 reason: None,
+                metered: None,
             })
             .collect()
     })
@@ -1420,6 +1421,7 @@ async fn torrents_never_use_a_mobile_network() {
             speed_bps: None,
             usable: true,
             reason: None,
+            metered: None,
         }]
     });
     let m = Manager::new(Handle::current(), phone_only, Some(d.join("state.json")), d.clone(), base());
@@ -1878,6 +1880,56 @@ async fn torrent_speed_limits_hold_and_lift() {
     assert_eq!(m.view().torrent_limits, SpeedLimits { down: None, up: Some(LIMIT as u32) }, "kept");
 }
 
+/// A network the system says is metered (a Wi-Fi network marked so, a phone's hotspot)
+/// is treated as a phone's: no torrents, no lookups while another network is there, and
+/// its downloads' links are metered (no endgame copies).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_network_the_system_calls_metered_gets_no_extra_work() {
+    let d = dir("metered");
+    let net = |name: &str, index: u32, metered: Option<bool>| LinkInfo {
+        name: name.into(),
+        device: String::new(),
+        description: Some("Intel(R) Wi-Fi 6 AX201 160MHz".into()),
+        index,
+        kind: "Wireless80211".into(),
+        ipv4: Some(Ipv4Addr::LOCALHOST),
+        gateway: Some(Ipv4Addr::LOCALHOST),
+        speed_bps: None,
+        usable: true,
+        reason: None,
+        metered,
+    };
+    let hotspot: Discover = Arc::new(move || vec![net("Hotspot", 1, Some(true))]);
+    let m = Manager::new(Handle::current(), hotspot, Some(d.join("state.json")), d.clone(), base());
+    let v = m.view();
+    assert!(v.networks[0].metered && !v.networks[0].mobile, "{:?}", v.networks);
+    assert_eq!(v.torrent_network, None, "torrents don't use it");
+    // Lookups do when it's the only one (asked for), but servers aren't tested unasked.
+    assert_eq!(v.lookup_network.as_deref(), Some("Hotspot"));
+    assert!(v.lookup_metered);
+    {
+        let mut g = m.lock();
+        let n = m.networks(&mut g);
+        assert!(g.link(&n[0]).unwrap().metered, "its links are metered");
+    }
+
+    // Beside an unmetered one, which takes the extra work.
+    let d = dir("metered-2");
+    let both: Discover = Arc::new(move || vec![net("Hotspot", 1, Some(true)), net("Home", 2, Some(false))]);
+    let m = Manager::new(Handle::current(), both, Some(d.join("state.json")), d.clone(), base());
+    let v = m.view();
+    assert_eq!(v.torrent_network.as_deref(), Some("Home"));
+    assert_eq!(v.lookup_network.as_deref(), Some("Home"));
+    assert!(!v.lookup_metered);
+    let mut g = m.lock();
+    let n = m.networks(&mut g);
+    assert!(!g.link(&n[1]).unwrap().metered);
+    // Unmarked, a network that looks like a phone's is still metered.
+    let phone = LinkInfo { description: Some("Remote NDIS based Internet Sharing Device".into()), ..net("Phone", 3, None) };
+    assert!(g.link(&phone).unwrap().metered && metered(&phone));
+    assert!(!metered(&net("Home", 2, None)));
+}
+
 #[test]
 fn phone_tethers_are_recognised_on_every_system() {
     let info = |name: &str, device: &str, description: Option<&str>| LinkInfo {
@@ -1891,6 +1943,7 @@ fn phone_tethers_are_recognised_on_every_system() {
         speed_bps: None,
         usable: true,
         reason: None,
+        metered: None,
     };
     // Windows, Linux (by driver, or by name), macOS.
     assert!(looks_mobile(&info("Ethernet 2", "{GUID}", Some("Remote NDIS based Internet Sharing Device"))));

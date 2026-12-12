@@ -28,6 +28,7 @@ fn link(name: &str, description: &str, ip: [u8; 4]) -> LinkInfo {
         speed_bps: None,
         usable: true,
         reason: None,
+        metered: None,
     }
 }
 
@@ -147,6 +148,25 @@ async fn who_may_connect() {
     let v = q.remote_view();
     assert_eq!(v.addresses, [format!("http://127.0.0.1:{p}/")], "no address on a capped or phone network");
     q.set_cap("Wi-Fi", None).unwrap();
+    assert_eq!(q.remote_view().addresses, [format!("http://127.0.0.1:{p}/"), format!("http://192.168.1.5:{p}/")]);
+}
+
+/// A Wi-Fi network the system says is metered (a phone's hotspot) is no way in for
+/// other devices, as a tethered phone isn't.
+#[tokio::test]
+async fn nobody_connects_over_a_metered_network() {
+    let d = dir("who-metered");
+    let nets: Discover = Arc::new(|| {
+        vec![
+            link("Wi-Fi", "Intel(R) Wi-Fi 6 AX201 160MHz", [192, 168, 1, 5]),
+            LinkInfo { metered: Some(true), ..link("Wi-Fi 2", "Intel(R) Wi-Fi 6 AX201 160MHz", [192, 168, 43, 7]) },
+        ]
+    });
+    let q = manager(&d, nets);
+    q.set_remote(true, REMOTE_PORT, true, Some("a long password".into())).unwrap();
+    let p = REMOTE_PORT;
+    assert!(q.remote_allowed(sa([192, 168, 1, 5], p), sa([192, 168, 1, 9], 50000)));
+    assert!(!q.remote_allowed(sa([192, 168, 43, 7], p), sa([192, 168, 43, 1], 50000)), "not over the metered one");
     assert_eq!(q.remote_view().addresses, [format!("http://127.0.0.1:{p}/"), format!("http://192.168.1.5:{p}/")]);
 }
 

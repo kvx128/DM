@@ -446,6 +446,8 @@ pub struct NetView {
     pub on: bool,
     /// Looks like a phone or mobile connection (often metered).
     pub mobile: bool,
+    /// The system says it's metered.
+    pub metered: bool,
     pub bps: f64,
     pub connections: usize,
     /// Bytes downloaded over it by the app (kept across restarts until reset).
@@ -487,9 +489,9 @@ pub struct View {
     pub torrent_network: Option<String>,
     /// The network mirror lookups and tests use.
     pub lookup_network: Option<String>,
-    /// ...and whether it looks like a mobile one (the app then doesn't test servers
-    /// without being asked).
-    pub lookup_mobile: bool,
+    /// ...and whether it's metered or looks like a mobile one (the app then doesn't test
+    /// servers without being asked).
+    pub lookup_metered: bool,
     /// The user's choice of lookup network (None = automatic).
     pub lookup_choice: Option<String>,
     pub browser_ask: bool,
@@ -1202,10 +1204,11 @@ impl Inner {
         headers
     }
 
-    /// The link for downloading over network `n`: through the proxy unless `n` skips it.
-    /// Every link dm makes comes from here, so lookups use the proxy too.
+    /// The link for downloading over network `n`: through the proxy unless `n` skips it,
+    /// and metered if it is ([`metered`]). Every link dm makes comes from here, so
+    /// lookups use the proxy too.
     fn link(&self, n: &LinkInfo) -> Option<Link> {
-        let l = n.link()?;
+        let l = n.link()?.metered(metered(n));
         Some(match &self.proxy {
             Some(p) if !self.proxy_skip.contains(&n.name) => l.via_proxy(p.url(self.proxy_pass.as_deref())),
             _ => l,
@@ -1735,7 +1738,7 @@ impl Manager {
     }
 
     /// The network for lookups: the one chosen, else the first turned-on network that
-    /// doesn't look like a phone or mobile connection, else any turned-on one. Lookups
+    /// isn't metered (see [`metered`]), else any turned-on one. Lookups
     /// are bound to it, so they never fall onto the default route (which may be the
     /// phone).
     fn lookup_link(&self, g: &mut Inner) -> Option<Link> {
@@ -1745,7 +1748,7 @@ impl Manager {
         if let Some(want) = &g.lookup_network {
             return ok.iter().find(|n| &n.name == want).and_then(|n| g.link(n));
         }
-        ok.iter().find(|n| !looks_mobile(n)).or(ok.first()).and_then(|n| g.link(n))
+        ok.iter().find(|n| !metered(n)).or(ok.first()).and_then(|n| g.link(n))
     }
 
     /// Look for mirrors and a published checksum of `url`.
@@ -2857,6 +2860,7 @@ impl Manager {
                     reason: n.reason.clone(),
                     on: !g.off.contains(&n.name),
                     mobile: looks_mobile(n),
+                    metered: n.metered == Some(true),
                     bps,
                     connections,
                     used: g.used.get(&n.name).copied().unwrap_or(0),
@@ -2876,6 +2880,7 @@ impl Manager {
                     reason: Some("not connected".into()),
                     on: !g.off.contains(name),
                     mobile: false,
+                    metered: false,
                     bps: 0.0,
                     connections: 0,
                     used: g.used.get(name).copied().unwrap_or(0),
@@ -2945,7 +2950,7 @@ impl Manager {
         let lookup_network = self.lookup_link(&mut g).map(|l| l.name);
         let now = self.now();
         let schedule_next = g.schedule.next_open(now).map(|t| Schedule::when(now, t));
-        let lookup_mobile = networks.iter().any(|n| Some(&n.name) == lookup_network.as_ref() && looks_mobile(n));
+        let lookup_metered = networks.iter().any(|n| Some(&n.name) == lookup_network.as_ref() && metered(n));
         View {
             bps: jobs.iter().map(|j| j.bps).sum(),
             up_bps: jobs.iter().filter_map(|j| j.torrent.as_ref()).map(|t| t.up_bps).sum(),
@@ -2971,7 +2976,7 @@ impl Manager {
             logins: g.logins.iter().map(|(site, l)| LoginView { site: site.clone(), user: l.user.clone() }).collect(),
             secrets_kept: cfg!(windows),
             lookup_network,
-            lookup_mobile,
+            lookup_metered,
             lookup_choice: g.lookup_network.clone(),
             browser_ask: g.browser_ask,
             close_to_tray: g.close_to_tray,
@@ -3363,13 +3368,13 @@ impl Manager {
         Ok(id)
     }
 
-    /// The network torrents use: the first turned-on, connected network that doesn't
-    /// look like a phone or mobile connection. None if there isn't one; torrents then
-    /// wait (they never use mobile data in this version).
+    /// The network torrents use: the first turned-on, connected network that isn't
+    /// metered (see [`metered`]). None if there isn't one; torrents then wait (they
+    /// never use metered or mobile data in this version).
     fn torrent_net(&self, g: &mut Inner) -> Option<Net> {
         let nets = self.networks(g);
         nets.iter()
-            .filter(|n| n.usable && !g.off.contains(&n.name) && !looks_mobile(n) && !g.capped(&n.name))
+            .filter(|n| n.usable && !g.off.contains(&n.name) && !metered(n) && !g.capped(&n.name))
             .find_map(|n| Some(Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone(), gateway: n.gateway }))
     }
 
@@ -3392,7 +3397,7 @@ impl Manager {
                 Some(net) => self.start_torrent(j, net.clone()),
                 None => {
                     j.error = Some(
-                        "Waiting for a network that isn't a phone or mobile connection and has data left (torrents don't use mobile data)"
+                        "Waiting for a network that isn't metered or a phone or mobile connection, and has data left (torrents don't use metered or mobile data)"
                             .into(),
                     )
                 }
@@ -3875,6 +3880,14 @@ fn retryable(e: &dm_core::Error) -> bool {
         | E::Unsupported(_)
         | E::Remote(_) => false,
     }
+}
+
+/// Data on `n` costs, as far as dm can tell: the system says it's metered, or it looks
+/// like a phone or mobile connection (whose plan usually is, whatever the system says).
+/// Only needed work goes over it: no endgame copies, lookups, server tests, torrents,
+/// feeds, searches or remote control.
+fn metered(n: &LinkInfo) -> bool {
+    n.metered == Some(true) || looks_mobile(n)
 }
 
 fn looks_mobile(n: &LinkInfo) -> bool {

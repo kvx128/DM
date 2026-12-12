@@ -200,7 +200,12 @@ fn ifaces() -> Result<()> {
         let ip = l.ipv4.map_or("-".into(), |a| a.to_string());
         let gw = l.gateway.map_or("-".into(), |a| a.to_string());
         let speed = l.speed_bps.map_or("-".into(), |s| fmt_bps(s as f64));
-        let status = if l.usable { "usable".to_string() } else { l.reason.unwrap_or_default() };
+        let mut status = if l.usable { "usable".to_string() } else { l.reason.unwrap_or_default() };
+        match l.metered {
+            Some(true) => status.push_str(", metered"),
+            Some(false) => status.push_str(", not metered"),
+            None => {}
+        }
         println!("{:<30} {:<16} {:<16} {:>13}  {status}", truncate(&l.name, 30), ip, gw, speed);
     }
     Ok(())

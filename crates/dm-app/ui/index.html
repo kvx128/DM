@@ -252,7 +252,7 @@
           <label class="check" data-i18n="slots"><input type="radio" name="seed" value="wifi" checked data-slot="radio"> Share back on non-mobile networks until ratio <input id="t-ratio" data-slot="ratio" type="number" min="0" step="0.1" value="1.0" class="tiny"></label>
           <label class="check indent" data-i18n="slots">and for at most <input id="t-minutes" data-slot="minutes" type="number" min="1" step="1" class="tiny" placeholder="any"> minutes</label>
           <label class="check"><input type="radio" name="seed" value="none"> Stop sharing as soon as it's finished</label>
-          <p class="muted small">Torrents upload while they download. dm never uses a network that looks like a phone or mobile connection for torrents.</p>
+          <p class="muted small">Torrents upload while they download. dm never uses a metered network, or one that looks like a phone or mobile connection, for torrents.</p>
           <p class="muted small" id="t-net"></p>
         </div>
         <p class="error" id="t-error" hidden></p>
@@ -415,7 +415,7 @@
         <label class="field">
           <span>Mirror lookups and tests go over</span>
           <select id="s-lookup"></select>
-          <span class="muted small">They fetch small files (and 256 KiB per server tested). "Automatic" picks a network that doesn't look like a phone or mobile connection.</span>
+          <span class="muted small">They fetch small files (and 256 KiB per server tested). "Automatic" picks a network that isn't metered and doesn't look like a phone or mobile connection.</span>
         </label>
         <div class="field">
           <span>Mirror lists</span>
@@ -851,7 +851,7 @@
           <button type="button" class="btn small" id="sr-add-source">Add source…</button>
         </div>
         <div class="logins" id="sr-sources"></div>
-        <p class="muted small" data-i18n="html">dm comes with no sources. Add a site's RSS search address with <code>{query}</code> where the words go, or a Torznab address from Jackett or Prowlarr, with <code>{key}</code> where its API key goes. Searches go over the torrents' network (never a phone or mobile connection), through the proxy if one is set, and wait while there is no such network. A Jackett or Prowlarr on this computer is asked directly, and reaches the sites over the system's own route, not dm's.</p>
+        <p class="muted small" data-i18n="html">dm comes with no sources. Add a site's RSS search address with <code>{query}</code> where the words go, or a Torznab address from Jackett or Prowlarr, with <code>{key}</code> where its API key goes. Searches go over the torrents' network (never a metered network or a phone or mobile connection), through the proxy if one is set, and wait while there is no such network. A Jackett or Prowlarr on this computer is asked directly, and reaches the sites over the system's own route, not dm's.</p>
         <p class="error" id="sr-error" hidden></p>
       </div>
       <footer class="dlg-foot">
@@ -967,7 +967,7 @@
           <button type="button" class="btn small" id="fd-add-rule">Add rule…</button>
         </div>
         <div class="logins" id="fd-rules"></div>
-        <p class="muted small">An entry a rule picks is added once, as from the Torrent dialog with its defaults; one you remove isn't added again. Feeds and their torrents come over the torrents' network (never a phone or mobile connection), through the proxy if one is set.</p>
+        <p class="muted small">An entry a rule picks is added once, as from the Torrent dialog with its defaults; one you remove isn't added again. Feeds and their torrents come over the torrents' network (never a metered network or a phone or mobile connection), through the proxy if one is set.</p>
         <p class="error" id="fd-error" hidden></p>
       </div>
       <footer class="dlg-foot">

@@ -20,7 +20,7 @@ const FETCH_TIME: Duration = Duration::from_secs(60);
 pub const FEED_TRIES: u32 = 3;
 
 const NO_NETWORK: &str =
-    "Waiting for a network that isn't a phone or mobile connection and has data left (feeds and searches use the torrents' network)";
+    "Waiting for a network that isn't metered or a phone or mobile connection, and has data left (feeds and searches use the torrents' network)";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct SavedFeed {

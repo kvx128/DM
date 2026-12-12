@@ -333,7 +333,7 @@ function openCap(name) {
   const unit = limit % GiB === 0 || limit >= GiB ? GiB : MiB;
   $("cap-unit").value = String(unit);
   $("cap-amount").value = String(+(limit / unit).toFixed(2));
-  $("cap-period").value = cap?.period.every ?? (n?.mobile ? "day" : "month");
+  $("cap-period").value = cap?.period.every ?? (n?.mobile || n?.metered ? "day" : "month");
   $("cap-day").value = String(cap?.period.from_day ?? 1);
   $("cap-remove").hidden = !cap;
   $("cap-reset").hidden = !cap;
@@ -414,9 +414,9 @@ function renderNetworks() {
     setText(c.querySelector(".net-name"), n.name);
     c.querySelector(".net-name").title = n.name;
     const badge = c.querySelector(".net-badge");
-    badge.hidden = !n.mobile;
-    setText(badge, t("mobile"));
-    badge.title = t("Looks like a phone or mobile connection: torrents don't use it");
+    badge.hidden = !n.mobile && !n.metered;
+    setText(badge, n.mobile ? t("mobile") : t("metered"));
+    badge.title = n.mobile ? t("Looks like a phone or mobile connection: torrents don't use it") : t("The system says it's metered: torrents and extra work don't use it");
     c.querySelector("input").checked = n.on;
     c.querySelector("input").disabled = !n.usable && !n.on;
     setText(c.querySelector(".net-speed"), n.usable ? (n.on ? (n.bps > 500 ? fmtBps(n.bps) : t("idle")) : t("off")) : (netReason(n.reason) || t("not connected")));
@@ -2456,8 +2456,8 @@ async function lookupMirrors(force) {
       : t("no other servers found (over {network})", { network: r.network }));
     updateAddFile();
     renderAddServers();
-    // Testing fetches 256 KiB per server: done automatically except over a mobile network.
-    if (n && !view.lookup_mobile) testServers();
+    // Testing fetches 256 KiB per server: done automatically except over a metered network.
+    if (n && !view.lookup_metered) testServers();
   } catch (e) {
     if (token !== add.token) return;
     setText($("a-lookup-status"), t("lookup failed: {error}", { error: e }));
@@ -2673,7 +2673,7 @@ function openTorrent(magnet) {
   $("t-file").value = "";
   setText($("t-net"), view.torrent_network
     ? t("Torrents run over {network} only, downloading and sharing.", { network: view.torrent_network })
-    : t("No network that isn't a phone or mobile connection is on: torrents wait until one is (they don't use mobile data)."));
+    : t("No network that isn't metered or a phone or mobile connection is on: torrents wait until one is (they don't use metered or mobile data)."));
   $("t-net").classList.toggle("warn", !view.torrent_network);
   $("dlg-torrent").showModal();
   if (magnet) inspect({ magnet });
@@ -2950,7 +2950,7 @@ function fillRemote() {
   setText($("s-remote-note"), remote
     ? t("You are using dm remotely. Remote control's settings are changed on the computer dm runs on.")
     : (r.error ? `${r.error}. ` : r.on && r.addresses.length ? t("Open one of these in a browser.") + " " : "") +
-      t("Other devices connect from home networks only (private addresses), never over a phone or mobile connection, and not over IPv6; Windows may ask whether to let dm through its firewall (allow it on private networks).") + " " +
+      t("Other devices connect from home networks only (private addresses), never over a metered network or a phone or mobile connection, and not over IPv6; Windows may ask whether to let dm through its firewall (allow it on private networks).") + " " +
       t("It is plain HTTP: the password and everything you do cross the network unencrypted, so allow other devices only on a network you trust.") + " " +
       t("Whoever has the password can add downloads to any folder dm can write to, and share any file on this computer as a torrent."));
 }
@@ -3217,7 +3217,7 @@ function previewBackend() {
     system_folder: "C:\\Users\\you\\Downloads",
     lookup_network: "Sample network A",
     lookup_choice: "",
-    lookup_mobile: false,
+    lookup_metered: false,
     off: new Set(),
     schedule: { on: true, days: 0x7f, start: 23 * 60, stop: 6 * 60 },
     when_done: "nothing",
@@ -3270,10 +3270,10 @@ function previewBackend() {
     ],
   };
   const nets = () => [
-    { name: "Sample network A", ip: "192.0.2.10", usable: true, reason: null, mobile: false, on: !s.off.has("Sample network A"), bps: 61e6, connections: 19, used: 2.1 * 1024 * MiB },
-    { name: "Sample network B", ip: "198.51.100.7", usable: true, reason: null, mobile: true, on: !s.off.has("Sample network B"), bps: 41e6, connections: 11, used: 610 * MiB,
+    { name: "Sample network A", ip: "192.0.2.10", usable: true, reason: null, mobile: false, metered: false, on: !s.off.has("Sample network A"), bps: 61e6, connections: 19, used: 2.1 * 1024 * MiB },
+    { name: "Sample network B", ip: "198.51.100.7", usable: true, reason: null, mobile: true, metered: true, on: !s.off.has("Sample network B"), bps: 41e6, connections: 11, used: 610 * MiB,
       cap: s.caps["Sample network B"] || null },
-    { name: "Sample adapter C", ip: null, usable: false, reason: "down", mobile: false, on: true, bps: 0, connections: 0, used: 0 },
+    { name: "Sample adapter C", ip: null, usable: false, reason: "down", mobile: false, metered: false, on: true, bps: 0, connections: 0, used: 0 },
   ];
   const job = (id) => s.jobs.find((j) => j.id === id);
   const language = () => ({ setting: s.language || "", lang: I18N.lang, languages: [["en", "English"]] });

@@ -1,7 +1,10 @@
 //! Network link discovery.
 
 use serde::Serialize;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// A network link the engine can pin connections to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,11 +21,14 @@ pub struct Link {
     /// `socks5h://` (the proxy resolves names), with `user:password@` if it needs a
     /// login. The connection to the proxy still goes out on this link. Not on Android.
     pub proxy: Option<String>,
+    /// Data on it costs (a phone's plan, say): the engine sends no endgame duplicates
+    /// over it, only work that is needed (see [`crate::download`]).
+    pub metered: bool,
 }
 
 impl Link {
     pub fn new(name: impl Into<String>, local_ip: IpAddr) -> Self {
-        Self { name: name.into(), local_ip, device: None, proxy: None }
+        Self { name: name.into(), local_ip, device: None, proxy: None, metered: false }
     }
 
     /// Send this link's connections through a proxy (see [`Link::proxy`]).
@@ -34,6 +40,12 @@ impl Link {
     /// Also pin connections to the interface named `device` (see [`Link::device`]).
     pub fn on_device(mut self, device: impl Into<String>) -> Self {
         self.device = Some(device.into());
+        self
+    }
+
+    /// Mark the link metered, or not (see [`Link::metered`]).
+    pub fn metered(mut self, metered: bool) -> Self {
+        self.metered = metered;
         self
     }
 }
@@ -53,12 +65,18 @@ pub struct LinkInfo {
     pub usable: bool,
     /// Why the interface can't be used, when `usable` is false.
     pub reason: Option<String>,
+    /// What the system says of its cost: metered (data that is paid for or limited),
+    /// not metered, or None when it doesn't say. Windows says it per connection (the
+    /// user can mark a Wi-Fi network metered; a phone's hotspot often is), Android per
+    /// network, Linux through NetworkManager; macOS isn't asked.
+    pub metered: Option<bool>,
 }
 
 impl LinkInfo {
-    /// The link to download over, if this interface has an IPv4 address.
+    /// The link to download over, if this interface has an IPv4 address; metered if
+    /// the system says so.
     pub fn link(&self) -> Option<Link> {
-        let link = Link::new(self.name.clone(), IpAddr::V4(self.ipv4?));
+        let link = Link::new(self.name.clone(), IpAddr::V4(self.ipv4?)).metered(self.metered == Some(true));
         Some(if cfg!(windows) || self.device.is_empty() { link } else { link.on_device(self.device.clone()) })
     }
 }
@@ -70,6 +88,7 @@ impl LinkInfo {
 /// connections pinned to an interface without a gateway, so those are reported as
 /// "no internet route" instead of being tried.
 pub fn discover() -> Vec<LinkInfo> {
+    let metered = system_metered();
     let mut out: Vec<LinkInfo> = netdev::get_interfaces()
         .into_iter()
         .filter(|i| !i.is_loopback())
@@ -99,10 +118,122 @@ pub fn discover() -> Vec<LinkInfo> {
                 speed_bps: i.receive_speed,
                 usable: reason.is_none(),
                 reason,
+                metered: metered.get(&device_key(&i.name)).copied(),
             }
         })
         .collect();
     out.sort_by_key(|l| (!l.usable, l.name.clone()));
+    out
+}
+
+/// How long what the system said of networks' costs is kept: asking takes a process
+/// (Linux) or a thread (Windows), and networks are listed every few seconds.
+const METERED_FRESH: Duration = Duration::from_secs(10);
+
+/// Metered or not, by interface ([`device_key`]), as the system says, for the networks
+/// it says it of.
+fn system_metered() -> HashMap<String, bool> {
+    static LAST: Mutex<Option<(Instant, HashMap<String, bool>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, m)) = last.as_ref()
+        && at.elapsed() < METERED_FRESH
+    {
+        return m.clone();
+    }
+    let m = ask_metered();
+    *last = Some((Instant::now(), m.clone()));
+    m
+}
+
+/// An interface's name as [`system_metered`] keys it: Windows' adapter GUIDs come with
+/// braces and in capitals from one API, without from another.
+fn device_key(device: &str) -> String {
+    device.trim_matches(['{', '}']).to_ascii_lowercase()
+}
+
+/// Windows: the connection profile each adapter is connected with now (Windows keeps
+/// one per Wi-Fi network ever joined, all on the same adapter), and its cost. Fixed or
+/// variable is metered; so is one roaming or over its data limit.
+#[cfg(windows)]
+fn ask_metered() -> HashMap<String, bool> {
+    // On a thread of its own, in the multithreaded apartment: the caller's may be the
+    // window's, set up otherwise.
+    std::thread::spawn(|| {
+        use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkCostType, NetworkInformation};
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+        // SAFETY: initialises COM for this thread, undone below before it ends.
+        let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+        let mut out = HashMap::new();
+        if let Ok(profiles) = NetworkInformation::GetConnectionProfiles() {
+            for p in profiles {
+                if p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::None) {
+                    continue;
+                }
+                let (Ok(adapter), Ok(cost)) = (p.NetworkAdapter(), p.GetConnectionCost()) else { continue };
+                let (Ok(id), Ok(kind)) = (adapter.NetworkAdapterId(), cost.NetworkCostType()) else { continue };
+                let busy = cost.Roaming().unwrap_or(false) || cost.OverDataLimit().unwrap_or(false);
+                let metered = match kind {
+                    NetworkCostType::Fixed | NetworkCostType::Variable => true,
+                    NetworkCostType::Unrestricted => busy,
+                    _ => continue,
+                };
+                out.insert(guid_key(id.data1, id.data2, id.data3, id.data4), metered);
+            }
+        }
+        if init {
+            // SAFETY: pairs with the successful CoInitializeEx above, on this thread.
+            unsafe { CoUninitialize() };
+        }
+        out
+    })
+    .join()
+    .unwrap_or_default()
+}
+
+/// Linux: NetworkManager's view, if it runs (`nmcli`).
+#[cfg(all(target_os = "linux", not(target_os = "android")))]
+fn ask_metered() -> HashMap<String, bool> {
+    std::process::Command::new("nmcli")
+        .args(["-t", "-f", "GENERAL.DEVICE,GENERAL.METERED", "device", "show"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_nmcli(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
+/// Android says it in the network list itself (`android.rs`); macOS isn't asked.
+#[cfg(not(any(windows, all(target_os = "linux", not(target_os = "android")))))]
+fn ask_metered() -> HashMap<String, bool> {
+    HashMap::new()
+}
+
+/// A GUID's parts as [`device_key`] writes them: `0e726ef9-3dbd-413e-8207-85c3bd1e032e`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn guid_key(a: u32, b: u16, c: u16, d: [u8; 8]) -> String {
+    format!("{a:08x}-{b:04x}-{c:04x}-{:02x}{:02x}-{}", d[0], d[1], d[2..].iter().map(|x| format!("{x:02x}")).collect::<String>())
+}
+
+/// `nmcli -t -f GENERAL.DEVICE,GENERAL.METERED device show`: for each device, "yes" or
+/// "yes (guessed)" is metered (NetworkManager guesses so from a phone's hotspot, a
+/// modem), "no" isn't, and "no (guessed)" (its guess for anything else) or "unknown"
+/// says nothing.
+#[cfg_attr(not(all(target_os = "linux", not(target_os = "android"))), allow(dead_code))]
+fn parse_nmcli(text: &str) -> HashMap<String, bool> {
+    let mut out = HashMap::new();
+    let mut device = None;
+    for line in text.lines() {
+        if let Some(d) = line.strip_prefix("GENERAL.DEVICE:") {
+            device = Some(d.trim().to_string());
+        } else if let (Some(v), Some(d)) = (line.strip_prefix("GENERAL.METERED:"), device.take()) {
+            let metered = match v.trim() {
+                "yes" | "yes (guessed)" => true,
+                "no" => false,
+                _ => continue,
+            };
+            out.insert(device_key(&d), metered);
+        }
+    }
     out
 }
 
@@ -128,4 +259,52 @@ fn driver(dev: &str) -> Option<String> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn driver(_: &str) -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_networkmanager_says_is_read() {
+        let text = "GENERAL.DEVICE:wlan0\nGENERAL.METERED:no (guessed)\n\nGENERAL.DEVICE:usb0\nGENERAL.METERED:yes (guessed)\n\n\
+                    GENERAL.DEVICE:wwan0\nGENERAL.METERED:yes\n\nGENERAL.DEVICE:eth0\nGENERAL.METERED:no\n\nGENERAL.DEVICE:lo\nGENERAL.METERED:unknown\n\n\
+                    GENERAL.DEVICE:p2p-dev-wlan0\n\nGENERAL.METERED:yes\n";
+        let m = parse_nmcli(text);
+        assert_eq!(m.get("usb0"), Some(&true));
+        assert_eq!(m.get("wwan0"), Some(&true));
+        assert_eq!(m.get("eth0"), Some(&false));
+        // A guess of "no" (NetworkManager's for anything it knows nothing of), and
+        // "unknown", say nothing; a value without its device isn't anyone's.
+        assert_eq!(m.len(), 3, "{m:?}");
+    }
+
+    #[test]
+    fn windows_adapters_are_matched_however_written() {
+        let id = guid_key(0x0e72_6ef9, 0x3dbd, 0x413e, [0x82, 0x07, 0x85, 0xc3, 0xbd, 0x1e, 0x03, 0x2e]);
+        assert_eq!(id, "0e726ef9-3dbd-413e-8207-85c3bd1e032e");
+        assert_eq!(device_key("{0E726EF9-3DBD-413E-8207-85C3BD1E032E}"), id);
+        assert_eq!(device_key("wlan0"), "wlan0");
+    }
+
+    #[test]
+    fn a_metered_network_makes_metered_links() {
+        let info = LinkInfo {
+            name: "Phone".into(),
+            device: "usb0".into(),
+            description: None,
+            index: 3,
+            kind: "Ethernet".into(),
+            ipv4: Some(Ipv4Addr::new(192, 168, 42, 7)),
+            gateway: Some(Ipv4Addr::new(192, 168, 42, 129)),
+            speed_bps: None,
+            usable: true,
+            reason: None,
+            metered: Some(true),
+        };
+        assert!(info.link().unwrap().metered);
+        for said in [Some(false), None] {
+            assert!(!LinkInfo { metered: said, ..info.clone() }.link().unwrap().metered);
+        }
+    }
 }

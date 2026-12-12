@@ -6,7 +6,7 @@
 //! kept in memory only (a restart or a new password ends every login); failed logins
 //! slow down all logins. Connections are taken only from this computer, or, if the user
 //! allows other devices, from private addresses (a home network) that reach dm over a
-//! network that isn't a phone or mobile connection and has data left.
+//! network that isn't metered (or a phone or mobile connection) and has data left.
 
 use super::*;
 use base64::Engine as _;
@@ -149,7 +149,7 @@ impl Manager {
             addresses.push(format!("http://127.0.0.1:{port}/"));
             if others {
                 let nets = self.networks(g);
-                for n in nets.iter().filter(|n| n.usable && !looks_mobile(n) && !g.capped(&n.name)) {
+                for n in nets.iter().filter(|n| n.usable && !metered(n) && !g.capped(&n.name)) {
                     if let Some(ip) = n.ipv4.filter(|ip| ip.is_private()) {
                         addresses.push(format!("http://{ip}:{port}/"));
                     }
@@ -259,7 +259,7 @@ impl Manager {
 
     /// Whether a connection from `peer`, arriving at this computer's address `local`, may
     /// be served: from this computer; or, when others may connect, from a private
-    /// address over a network dm knows that isn't a phone or mobile connection and has
+    /// address over a network dm knows that isn't metered (see [`metered`]) and has
     /// data left (a phone tethered to this computer is on a private network too).
     pub fn remote_allowed(&self, local: SocketAddr, peer: SocketAddr) -> bool {
         let (local, peer) = (unmap(local.ip()), unmap(peer.ip()));
@@ -273,7 +273,7 @@ impl Manager {
         let nets = self.networks(&mut g);
         nets.iter()
             .find(|n| n.ipv4.map(IpAddr::V4) == Some(local))
-            .is_some_and(|n| !looks_mobile(n) && !g.capped(&n.name))
+            .is_some_and(|n| !metered(n) && !g.capped(&n.name))
     }
 }
 

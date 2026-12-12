@@ -14,7 +14,8 @@
 //!    than the faster links can clear all remaining work leaves it to them.
 //! 4. **Endgame:** an idle worker duplicates a chunk another link is fetching only if
 //!    it would clearly finish first (e.g. that link stalled), and asks only for the
-//!    part not yet received.
+//!    part not yet received. A metered link ([`Link::metered`]) makes no duplicates,
+//!    only rescues a chunk that has received nothing for a while.
 //! 5. **Safe stitching:** every later range request carries `If-Range`; a `200` reply
 //!    means the file changed on the server, so the download restarts instead of mixing
 //!    versions.
@@ -1293,6 +1294,12 @@ impl Shared {
                 self.chunk_len(i).saturating_sub(recv) as f64 / (recv as f64 / age)
             };
             if eta < ENDGAME_MIN_ETA.as_secs_f64() {
+                continue;
+            }
+            // A metered network sends no copies: only a chunk that has had nothing at all
+            // for a while is taken (a rescue; the connection may be dead, which would
+            // otherwise hold the download up until it times out).
+            if self.links[li].link.metered && !(recv == 0 && age >= STALL.as_secs_f64()) {
                 continue;
             }
             let written = self.chunk_progress[i].load(Relaxed);

@@ -36,6 +36,10 @@ sevenz-rust2 = { version = "0.27", default-features = false, features = ["bzip2"
 tar = { version = "0.4", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate64", "bzip2", "lzma", "xz"] }
 
+[target.'cfg(windows)'.dependencies]
+# Which connections Windows says are metered (Windows.Networking.Connectivity).
+windows = { version = "0.62", features = ["Networking_Connectivity", "Foundation_Collections", "Win32_System_Com"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 # Android: Mozilla's root certificates, built in. reqwest's usual checker asks
 # Android's, which needs a Java component dm doesn't ship.

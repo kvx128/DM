@@ -26,6 +26,10 @@ struct Network {
     /// Android has checked it reaches the internet.
     validated: bool,
     down_kbps: Option<u64>,
+    /// Android says data on it costs (no NET_CAPABILITY_NOT_METERED); missing from an
+    /// app built before it was asked.
+    #[serde(default)]
+    metered: Option<bool>,
 }
 
 /// The networks to download over, in dm's terms.
@@ -72,6 +76,7 @@ fn link_info(n: Network) -> LinkInfo {
         speed_bps: n.down_kbps.map(|k| k * 1000),
         usable: reason.is_none(),
         reason,
+        metered: n.metered,
     }
 }
 

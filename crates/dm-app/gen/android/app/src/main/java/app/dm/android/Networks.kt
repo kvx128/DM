@@ -44,6 +44,7 @@ object Networks {
                 put("ipv4", ipv4 ?: JSONObject.NULL)
                 put("validated", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
                 put("down_kbps", caps.linkDownstreamBandwidthKbps)
+                put("metered", !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
             })
         }
         return out.toString()

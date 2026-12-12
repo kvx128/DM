@@ -668,6 +668,60 @@ async fn stalled_network_is_rescued_without_waiting() {
     assert!(took < Duration::from_secs(5), "took {took:?}; links {:?}", s.links);
 }
 
+/// The same stall with the healthy network metered: a chunk that has had nothing at all
+/// is still rescued (the connection may be dead), so the download doesn't wait for it
+/// to time out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_metered_network_still_rescues_a_stalled_chunk() {
+    let body = data(2 * 1024 * 1024, 16);
+    let stalled = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let mut srv = Srv::new(body.clone(), true);
+    srv.slow = Some((stalled, Duration::from_secs(20)));
+    let srv = Arc::new(srv);
+    let url = start(srv.clone()).await;
+    let links = vec![Link::new("phone", IpAddr::V4(Ipv4Addr::LOCALHOST)).metered(true), Link::new("stalled", stalled)];
+    let out = out_path("stalled-metered");
+
+    let t = Instant::now();
+    let s = dm_core::download(&url, &out, &links, opts()).await.unwrap();
+    let took = t.elapsed();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    assert!(took < Duration::from_secs(5), "took {took:?}; links {:?}", s.links);
+}
+
+/// At the end, a fast network that is idle copies the slow network's last chunk
+/// (endgame): unless it is metered, when it waits instead. Both runs alike but for
+/// that, so the first shows the copy happens here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_metered_network_sends_no_endgame_copies() {
+    let body = data(2 * 1024 * 1024, 23);
+    let fast = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let slow = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let mut received = Vec::new();
+    for metered in [false, true] {
+        let mut srv = Srv::new(body.clone(), true);
+        // ~160 KB/s: a 256 KiB chunk takes the slow network ~1.6 s.
+        srv.slow = Some((slow, Duration::from_millis(100)));
+        srv.paced = true;
+        let srv = Arc::new(srv);
+        let url = start(srv.clone()).await;
+        let links = vec![Link::new("fast", fast).metered(metered), Link::new("slow", slow)];
+        let out = out_path(&format!("endgame-metered-{metered}"));
+        let o = Options { connections_per_link: 1, ..opts() };
+
+        let s = dm_core::download(&url, &out, &links, o).await.unwrap();
+
+        assert!(std::fs::read(&out).unwrap() == body);
+        let extra = s.links.iter().map(|l| l.bytes).sum::<u64>() - body.len() as u64;
+        received.push((metered, extra, s.links.clone()));
+    }
+    let (_, copied, links) = &received[0];
+    assert!(*copied >= 16 * 1024, "the unmetered run should copy the slow chunk's rest: {copied} extra bytes; {links:?}");
+    let (_, copied, links) = &received[1];
+    assert_eq!(*copied, 0, "a metered network copied {copied} bytes; {links:?}");
+}
+
 /// A network that accepts requests but never answers them (e.g. a phone that lost
 /// signal): the chunks it asked for are taken over once it has been silent for a
 /// while, instead of waiting for the connection to time out.
