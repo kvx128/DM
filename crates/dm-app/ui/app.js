@@ -416,7 +416,9 @@ function renderNetworks() {
     const badge = c.querySelector(".net-badge");
     badge.hidden = !n.mobile && !n.metered;
     setText(badge, n.mobile ? t("mobile") : t("metered"));
-    badge.title = n.mobile ? t("Looks like a phone or mobile connection: torrents don't use it") : t("The system says it's metered: torrents and extra work don't use it");
+    badge.title = view.torrent_metered
+      ? (n.mobile ? t("Looks like a phone or mobile connection: torrents only download over it") : t("The system says it's metered: torrents only download over it, and extra work doesn't use it"))
+      : (n.mobile ? t("Looks like a phone or mobile connection: torrents don't use it") : t("The system says it's metered: torrents and extra work don't use it"));
     c.querySelector("input").checked = n.on;
     c.querySelector("input").disabled = !n.usable && !n.on;
     setText(c.querySelector(".net-speed"), n.usable ? (n.on ? (n.bps > 500 ? fmtBps(n.bps) : t("idle")) : t("off")) : (netReason(n.reason) || t("not connected")));
@@ -2671,9 +2673,12 @@ function openTorrent(magnet) {
   $("t-minutes").value = rule.time ? String(Math.round(rule.time / 60)) : "";
   document.querySelector(`input[name=seed][value=${rule.ratio > 0 ? "wifi" : "none"}]`).checked = true;
   $("t-file").value = "";
-  setText($("t-net"), view.torrent_network
-    ? t("Torrents run over {network} only, downloading and sharing.", { network: view.torrent_network })
-    : t("No network that isn't metered or a phone or mobile connection is on: torrents wait until one is (they don't use metered or mobile data)."));
+  const also = (view.torrent_also || []).map((n) => n.upload ? n.name : t("{network} (download only)", { network: n.name }));
+  setText($("t-net"), !view.torrent_network
+    ? t("No network that isn't metered or a phone or mobile connection is on: torrents wait until one is (they don't run on metered or mobile data alone).")
+    : also.length
+      ? t("Torrents run over {network}, and reach peers over {others} too.", { network: view.torrent_network, others: also.join(", ") })
+      : t("Torrents run over {network} only, downloading and sharing.", { network: view.torrent_network }));
   $("t-net").classList.toggle("warn", !view.torrent_network);
   $("dlg-torrent").showModal();
   if (magnet) inspect({ magnet });
@@ -2831,6 +2836,7 @@ async function openSettings() {
   fillRemote();
   fillBlock();
   $("s-enc").value = view.encryption || "allow";
+  $("s-tmetered").checked = !!view.torrent_metered;
   $("s-folder").value = view.folder || "";
   $("s-bycat").checked = !!view.by_category;
   $("s-wdown").value = view.web_limit ? String(Math.round(view.web_limit / 1024)) : "";
@@ -3008,6 +3014,7 @@ $("settings-form").addEventListener("submit", async (e) => {
     if (!remote && $("s-autostart").checked !== settingsAutostart) await call("set_autostart", { on: $("s-autostart").checked });
     await saveRemote();
     if ($("s-enc").value !== (view.encryption || "allow")) await call("set_encryption", { encryption: $("s-enc").value });
+    if ($("s-tmetered").checked !== !!view.torrent_metered) await call("set_torrent_metered", { on: $("s-tmetered").checked });
     const block = $("s-block").value.trim() || null;
     if (block !== (view.blocklist?.source ?? null)) await call("set_blocklist", { source: block });
     const kib = (id) => { const v = $(id).value.trim(); return v === "" ? null : Math.round(Number(v) * 1024); };
@@ -3282,7 +3289,8 @@ function previewBackend() {
       case "set_language": s.language = a.language; return language();
       case "state": return { jobs: (() => { let q = 0; return s.jobs.map((j) => ({ ...j, queue: j.state === "done" ? null : ++q })); })(), networks: nets(), max_active: s.max_active, folder: s.folder, bps: 102e6, up_bps: 3.1e6, lookup_network: s.lookup_network, lookup_choice: s.lookup_choice, lookup_mobile: s.lookup_mobile, torrent_network: "Sample network A",
         schedule: s.schedule, schedule_open: !s.schedule.on, schedule_next: s.schedule.on ? "23:00" : null, when_done: s.when_done, language: language(),
-        torrent_limits: s.torrent_limits, encryption: s.encryption ?? "allow", slow: s.slow, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
+        torrent_limits: s.torrent_limits, encryption: s.encryption ?? "allow", torrent_metered: !!s.torrent_metered,
+        torrent_also: s.torrent_metered ? [{ name: "Sample network B", upload: false }] : [], slow: s.slow, web_limit: s.web_limit ?? null, system_folder: s.system_folder, by_category: !!s.by_category, notify: s.notify ?? true, clipboard: s.clipboard ?? true,
         after: { unpack: false, delete_archive: false, scan: { kind: "off" }, system_scanner: "Windows Defender", rar_tool: "7z", ...(s.after || {}) },
         proxy: s.proxy || null, proxy_skip: s.proxy_skip || [], secrets_kept: true, logins: s.logins || [],
         listen: s.listen || { port: null, upnp: true }, seed_default: s.seed_default || { ratio: 1, time: null }, listening: (s.listen && s.listen.port) || 51413,
@@ -3462,6 +3470,7 @@ function previewBackend() {
         if (a.folder && !/^([a-z]:[\\/]|[\\/])/i.test(a.folder)) throw "Give the watch folder's full path";
         s.watch = a.folder; s.watch_error = null; return;
       case "set_encryption": s.encryption = a.encryption; return;
+      case "set_torrent_metered": s.torrent_metered = a.on; return;
       case "set_slow": s.slow.on = a.on; return;
       case "set_tags": {
         const clean = (t) => t.split(/\s+/).filter(Boolean).join(" ");

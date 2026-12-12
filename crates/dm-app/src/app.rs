@@ -661,6 +661,12 @@ fn set_encryption(q: State<'_, Queue>, encryption: crate::manager::DmEncryption)
     q.set_encryption(encryption)
 }
 
+/// Whether torrents may also download over metered networks (never uploading over them).
+#[tauri::command]
+fn set_torrent_metered(q: State<'_, Queue>, on: bool) {
+    q.set_torrent_metered(on)
+}
+
 #[tauri::command]
 fn set_torrent_limits(q: State<'_, Queue>, limits: crate::torrents::SpeedLimits) -> Result<(), String> {
     q.set_torrent_limits(limits)
@@ -1228,6 +1234,7 @@ pub fn run() {
             can_power,
             set_torrent_limits,
             set_encryption,
+            set_torrent_metered,
             set_slow,
             set_tags,
             rename_tag,

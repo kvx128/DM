@@ -395,6 +395,20 @@ pub struct Snapshot {
     /// Which pieces it has, as [`piece_map`] gives them, and how many there are.
     pub pieces: Vec<u8>,
     pub piece_count: u32,
+    /// What each network carried in this run, the session's own first.
+    pub nets: Vec<NetShare>,
+}
+
+/// A torrent's traffic over one network in this run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NetShare {
+    pub name: String,
+    /// Bytes received (every block, wanted or not) and sent since the run started.
+    pub down: u64,
+    pub up: u64,
+    pub down_bps: f64,
+    /// Peers connected over it.
+    pub connections: usize,
 }
 
 /// Most cells in a piece map.
@@ -424,6 +438,9 @@ pub struct Meter {
     /// was still live had got to ([`Meter::from_now`]).
     base: (u64, u64),
     peers: HashMap<String, (u64, u64)>,
+    /// The same by network: where each started, and the last reading and speed.
+    net_base: HashMap<String, (u64, u64)>,
+    nets: HashMap<String, (u64, f64)>,
 }
 
 impl Meter {
@@ -433,7 +450,11 @@ impl Meter {
             let s = l.stats_snapshot();
             (s.fetched_bytes, s.uploaded_bytes)
         });
-        Self { base: base.unwrap_or_default(), ..Default::default() }
+        let net_base = h
+            .live()
+            .map(|l| l.dm_net_bytes().into_iter().map(|(n, d, u)| (n, (d, u))).collect())
+            .unwrap_or_default();
+        Self { base: base.unwrap_or_default(), net_base, ..Default::default() }
     }
 }
 
@@ -472,16 +493,46 @@ pub fn snapshot(h: &ManagedTorrent, m: &mut Meter, net: &str) -> Snapshot {
         s.down_bps = m.down;
         s.up_bps = m.up;
         let per = live.per_peer_stats_snapshot(Default::default());
+        // Each network's share ("" is the session's own, `net`, which always shows).
+        let mut by_net: Vec<(String, u64, u64)> = live.dm_net_bytes();
+        if !by_net.iter().any(|(n, ..)| n.is_empty()) {
+            by_net.push((String::new(), 0, 0));
+        }
+        let k = if dt > 0.05 { 8.0 / dt } else { 0.0 };
+        s.nets = by_net
+            .into_iter()
+            .map(|(key, d, u)| {
+                let (d0, u0) = m.net_base.get(&key).copied().unwrap_or_default();
+                let (down, up) = (d.saturating_sub(d0), u.saturating_sub(u0));
+                let bps = match m.nets.get(&key) {
+                    Some(&(last, old)) if k > 0.0 => {
+                        let now = down.saturating_sub(last) as f64 * k;
+                        if old == 0.0 { now } else { old * 0.6 + now * 0.4 }
+                    }
+                    Some(&(_, old)) => old,
+                    None => 0.0,
+                };
+                m.nets.insert(key.clone(), (down, bps));
+                let name = if key.is_empty() { net.to_string() } else { key };
+                NetShare { name, down, up, down_bps: bps, connections: 0 }
+            })
+            .collect();
+        s.nets.sort_by_key(|n| n.name != net);
+        for p in per.peers.values() {
+            let name = p.dm_net.as_deref().unwrap_or(net);
+            if let Some(n) = s.nets.iter_mut().find(|n| n.name == name) {
+                n.connections += 1;
+            }
+        }
         let mut peers: Vec<PeerView> = per
             .peers
             .into_iter()
             .map(|(addr, p)| {
                 let (f, u) = (p.counters.fetched_bytes, p.counters.uploaded_bytes);
                 let (f0, u0) = m.peers.insert(addr.clone(), (f, u)).unwrap_or((f, u));
-                let k = if dt > 0.05 { 8.0 / dt } else { 0.0 };
                 PeerView {
                     addr,
-                    network: net.to_string(),
+                    network: p.dm_net.unwrap_or_else(|| net.to_string()),
                     client: p.client_name,
                     down_bps: f.saturating_sub(f0) as f64 * k,
                     up_bps: u.saturating_sub(u0) as f64 * k,
@@ -495,6 +546,7 @@ pub fn snapshot(h: &ManagedTorrent, m: &mut Meter, net: &str) -> Snapshot {
         m.last = None;
         m.down = 0.0;
         m.up = 0.0;
+        m.nets.clear();
     }
     s
 }

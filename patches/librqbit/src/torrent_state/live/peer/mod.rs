@@ -280,6 +280,9 @@ pub(crate) struct LivePeerState {
     pub tx: PeerTx,
 
     pub connection_kind: ConnectionKind,
+
+    /// dm patch: the network the connection is on (None: the session's own).
+    pub dm_net: Option<String>,
 }
 
 impl LivePeerState {
@@ -300,6 +303,7 @@ impl LivePeerState {
             request_slots_changed: Default::default(),
             tx,
             connection_kind,
+            dm_net: None,
         }
     }
 

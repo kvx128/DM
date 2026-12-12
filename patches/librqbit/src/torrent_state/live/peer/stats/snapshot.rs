@@ -29,6 +29,8 @@ pub struct PeerStats {
     pub state: &'static str,
     pub conn_kind: Option<ConnectionKind>,
     pub client_name: Option<String>,
+    /// dm patch: the network the connection is on (None: the session's own).
+    pub dm_net: Option<String>,
 }
 
 impl From<&super::atomic::PeerCountersAtomic> for PeerCounters {
@@ -66,6 +68,10 @@ impl From<&Peer> for PeerStats {
             },
             client_name: match state {
                 PeerState::Live(l) => l.client_name.clone(),
+                _ => None,
+            },
+            dm_net: match state {
+                PeerState::Live(l) => l.dm_net.clone(),
                 _ => None,
             },
         }

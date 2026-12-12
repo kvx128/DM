@@ -185,6 +185,14 @@ struct DmOffers {
     by_peer: std::collections::HashMap<SocketAddr, usize>,
 }
 
+/// dm patch: what came from and went to a torrent's peers over one network: every
+/// block received (wanted or not) and every block sent.
+#[derive(Debug, Default)]
+pub(crate) struct DmNetBytes {
+    down: AtomicU64,
+    up: AtomicU64,
+}
+
 pub struct TorrentStateLive {
     peers: PeerStates,
     pub(crate) shared: Arc<ManagedTorrentShared>,
@@ -218,6 +226,9 @@ pub struct TorrentStateLive {
 
     /// dm patch: super-seeding's offers (see `ManagedTorrent::dm_set_super_seed`).
     dm_offers: Mutex<DmOffers>,
+
+    /// dm patch: bytes each way over each network ("" for the session's own).
+    dm_net_bytes: Mutex<std::collections::HashMap<String, Arc<DmNetBytes>>>,
 
     ratelimit_upload_tx: tokio::sync::mpsc::UnboundedSender<(
         tokio::sync::mpsc::UnboundedSender<WriterRequest>,
@@ -301,6 +312,7 @@ impl TorrentStateLive {
             per_piece_locks: (0..lengths.total_pieces())
                 .map(|_| RwLock::new(()))
                 .collect(),
+            dm_net_bytes: Default::default(),
             dm_offers: Mutex::new(DmOffers {
                 count: vec![0; lengths.total_pieces() as usize],
                 by_peer: Default::default(),
@@ -494,6 +506,10 @@ impl TorrentStateLive {
             first_message_received: AtomicBool::new(false),
             cancel_token: self.cancellation_token.child_token(),
             client_name_and_version: self.shared.client_name_and_version().to_owned(),
+            dm_net: Default::default(),
+            dm_upload: AtomicBool::new(true),
+            dm_bytes: Default::default(),
+            dm_route: Default::default(),
         };
         let _token_guard = handler.cancel_token.clone().drop_guard();
         let options = PeerConnectionOptions {
@@ -558,6 +574,10 @@ impl TorrentStateLive {
             first_message_received: AtomicBool::new(false),
             cancel_token: state.cancellation_token.child_token(),
             client_name_and_version: state.shared.client_name_and_version().to_owned(),
+            dm_net: Default::default(),
+            dm_upload: AtomicBool::new(true),
+            dm_bytes: Default::default(),
+            dm_route: Default::default(),
         };
         let _token_guard = handler.cancel_token.clone().drop_guard();
 
@@ -757,6 +777,35 @@ impl TorrentStateLive {
             total_piece_download_ms: self.stats.total_piece_download_ms.load(Relaxed),
             peer_stats: self.peers.stats(),
         }
+    }
+
+    /// dm patch: bytes received and sent over each network since the torrent went live:
+    /// (network, down, up), "" being the session's own.
+    pub fn dm_net_bytes(&self) -> Vec<(String, u64, u64)> {
+        self.dm_net_bytes
+            .lock()
+            .iter()
+            .map(|(k, b)| (k.clone(), b.down.load(Ordering::Relaxed), b.up.load(Ordering::Relaxed)))
+            .collect()
+    }
+
+    /// dm patch: bytes asked of peers over a network (None: the session's own) and not
+    /// received yet.
+    pub(crate) fn dm_net_inflight(&self, net: Option<&str>) -> u64 {
+        self.peers
+            .states
+            .iter()
+            .filter_map(|p| match p.value().get_state() {
+                PeerState::Live(l) if l.dm_net.as_deref() == net => {
+                    Some(l.inflight_requests().map(|c| c.size as u64).sum::<u64>())
+                }
+                _ => None,
+            })
+            .sum()
+    }
+
+    fn dm_bytes_for(&self, net: &str) -> Arc<DmNetBytes> {
+        self.dm_net_bytes.lock().entry(net.to_owned()).or_default().clone()
     }
 
     pub fn per_peer_stats_snapshot(&self, filter: PeerStatsFilter) -> PeerStatsSnapshot {
@@ -1076,9 +1125,47 @@ struct PeerHandler {
     cancel_token: CancellationToken,
 
     client_name_and_version: String,
+
+    /// dm patch: the network the connection is on (None: the session's own), whether
+    /// the peer may be uploaded to, and that network's byte counts for this torrent.
+    dm_net: std::sync::OnceLock<String>,
+    dm_upload: AtomicBool,
+    dm_bytes: std::sync::OnceLock<Arc<DmNetBytes>>,
+    dm_route: std::sync::OnceLock<Arc<crate::stream_connect::DmRoute>>,
+}
+
+impl PeerHandler {
+    /// dm patch: wait until the network this peer is reached over has room for `n`
+    /// more bytes (its cap's), and take it.
+    async fn dm_wait_for_room(&self, n: u64) {
+        let route = self
+            .dm_route
+            .get_or_init(|| self.state.shared.connector.dm_route(None).expect("own network"));
+        while !route.dm_take(n) {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// dm patch: the byte counts of the network this peer is reached over.
+    fn dm_bytes(&self) -> &DmNetBytes {
+        self.dm_bytes.get_or_init(|| {
+            self.state
+                .dm_bytes_for(self.dm_net.get().map(String::as_str).unwrap_or(""))
+        })
+    }
 }
 
 impl PeerConnectionHandler for &'_ PeerHandler {
+    fn dm_on_route(&self, route: &Arc<crate::stream_connect::DmRoute>) {
+        if let Some(n) = route.name() {
+            let _ = self.dm_net.set(n.to_owned());
+        }
+        let _ = self.dm_route.set(route.clone());
+        self.dm_upload.store(route.upload(), Ordering::Relaxed);
+        // Listed from the first connection, before any data.
+        self.dm_bytes();
+    }
+
     fn on_connected(&self, connection_time: Duration) {
         self.counters
             .outgoing_connections
@@ -1183,10 +1270,18 @@ impl PeerConnectionHandler for &'_ PeerHandler {
 
     fn on_handshake(&self, handshake: Handshake, ckind: ConnectionKind) -> anyhow::Result<()> {
         self.state.set_peer_live(self.addr, handshake, ckind);
+        // dm patch: which network it's on, for the peer list.
+        if let Some(n) = self.dm_net.get() {
+            self.state.peers.with_live_mut(self.addr, "dm_net", |l| {
+                l.dm_net = Some(n.clone());
+            });
+        }
         Ok(())
     }
 
     fn on_uploaded_bytes(&self, bytes: u32) {
+        // dm patch: counted for its network too.
+        self.dm_bytes().up.fetch_add(bytes as u64, Ordering::Relaxed);
         self.counters
             .uploaded_bytes
             .fetch_add(bytes as u64, Ordering::Relaxed);
@@ -1527,6 +1622,13 @@ impl PeerHandler {
     }
 
     fn on_download_request(&self, request: Request) -> anyhow::Result<()> {
+        // dm patch: a peer on a network that only downloads is never sent data. (It is
+        // kept choked, so it shouldn't ask; if it does, the request is dropped rather
+        // than the connection, which may still bring data.)
+        if !self.dm_upload.load(Ordering::Relaxed) {
+            trace!(?request, "ignoring a request on a network that only downloads");
+            return Ok(());
+        }
         if self.state.torrent().options.disable_upload() {
             anyhow::bail!("upload disabled, but peer requested a piece")
         }
@@ -1634,7 +1736,7 @@ impl PeerHandler {
     /// dm patch: super-seeding: tell this peer of one piece it lacks, the one offered
     /// least so far, unless the last one offered to it is still missing there.
     fn dm_offer_piece(&self) {
-        if !self.state.dm_super_seeding() {
+        if !self.state.dm_super_seeding() || !self.dm_upload.load(Ordering::Relaxed) {
             return;
         }
         let has = self
@@ -1792,6 +1894,9 @@ impl PeerHandler {
                         .await?;
                 }
 
+                // dm patch: only what fits in its network's cap is asked for.
+                aframe!(self.dm_wait_for_room(request.length as u64)).await;
+
                 aframe!(self.wait_for_request_slot()).await;
 
                 match self
@@ -1869,6 +1974,8 @@ impl PeerHandler {
         self.counters
             .fetched_bytes
             .fetch_add(piece.len() as u64, Ordering::Relaxed);
+        // dm patch: and its network's.
+        self.dm_bytes().down.fetch_add(piece.len() as u64, Ordering::Relaxed);
         self.counters.fetched_chunks.fetch_add(1, Ordering::Relaxed);
 
         let should_process = self

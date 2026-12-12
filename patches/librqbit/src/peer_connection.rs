@@ -55,6 +55,9 @@ pub trait PeerConnectionHandler {
     fn client_name_and_version(&self) -> &str {
         crate::client_name_and_version()
     }
+    /// dm patch: the network an outgoing connection went out of (incoming ones come in
+    /// on the session's own).
+    fn dm_on_route(&self, _route: &Arc<crate::stream_connect::DmRoute>) {}
 }
 
 #[derive(Debug)]
@@ -128,6 +131,8 @@ struct ManagePeerArgs {
     write: BoxAsyncWrite,
     outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
     have_broadcast: tokio::sync::broadcast::Receiver<ValidPieceIndex>,
+    /// dm patch: whether the peer may be uploaded to (unchoked).
+    dm_upload: bool,
 }
 
 impl<H: PeerConnectionHandler> PeerConnection<H> {
@@ -207,6 +212,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             write: incoming.writer,
             outgoing_chan,
             have_broadcast,
+            dm_upload: true,
         })
         .await
     }
@@ -228,12 +234,16 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .unwrap_or_else(|| Duration::from_secs(10));
 
         let now = Instant::now();
+        // dm patch: the network it goes out of, held while the connection lasts.
+        let lease = self.connector.dm_pick(self.addr);
+        let route = lease.0.clone();
         let (ckind, read, write) = with_timeout(
             "connecting",
             connect_timeout,
-            self.connector.connect(self.addr),
+            self.connector.dm_connect_on(self.addr, &route),
         )
         .await?;
+        self.handler.dm_on_route(&route);
 
         // dm patch: encrypted first, when asked; when only preferred, plain if that fails.
         use crate::dm_mse::DmEncryption;
@@ -249,7 +259,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 Ok((r, w)) => (ckind, r, w),
                 Err(e) if enc == DmEncryption::Prefer => {
                     debug!("encrypted handshake failed ({e:#}); connecting without");
-                    with_timeout("connecting", connect_timeout, self.connector.connect(self.addr)).await?
+                    with_timeout("connecting", connect_timeout, self.connector.dm_connect_on(self.addr, &route)).await?
                 }
                 Err(e) => return Err(e),
             }
@@ -257,7 +267,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             (ckind, read, write)
         };
 
-        async move {
+        let dm_upload = route.upload();
+        let work = async move {
             self.handler.on_connected(now.elapsed());
 
             let mut write_buf = Box::new([0u8; MAX_MSG_LEN]);
@@ -298,11 +309,18 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 write,
                 outgoing_chan,
                 have_broadcast,
+                dm_upload,
             })
             .await
         }
-        .instrument(trace_span!("", kind=%ckind))
-        .await
+        .instrument(trace_span!("", kind=%ckind));
+        // dm patch: the network taken away (turned off, out of data) closes it.
+        let r = tokio::select! {
+            r = work => r,
+            _ = route.cancel.cancelled() => Err(Error::Anyhow(anyhow::anyhow!("its network was taken away"))),
+        };
+        drop(lease);
+        r
     }
 
     async fn manage_peer(&self, args: ManagePeerArgs) -> Result<()> {
@@ -314,6 +332,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             mut write,
             mut outgoing_chan,
             mut have_broadcast,
+            dm_upload,
         } = args;
 
         use tokio::io::AsyncWriteExt;
@@ -365,14 +384,17 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 trace!("sent bitfield");
             }
 
-            let len = Message::Unchoke.serialize(&mut *write_buf, &Default::default)?;
-            with_timeout(
-                "writing",
-                rwtimeout,
-                write.write_all(&write_buf[..len]).map_err(Error::Write),
-            )
-            .await?;
-            trace!("sent unchoke");
+            // dm patch: a peer on a network that only downloads stays choked.
+            if dm_upload {
+                let len = Message::Unchoke.serialize(&mut *write_buf, &Default::default)?;
+                with_timeout(
+                    "writing",
+                    rwtimeout,
+                    write.write_all(&write_buf[..len]).map_err(Error::Write),
+                )
+                .await?;
+                trace!("sent unchoke");
+            }
 
             let mut broadcast_closed = false;
 

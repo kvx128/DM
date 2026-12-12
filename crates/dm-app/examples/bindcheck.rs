@@ -16,7 +16,7 @@ const WAIT: Duration = Duration::from_secs(4);
 
 async fn tcp(dev: Option<&BindDevice>) -> String {
     let addr: SocketAddr = "1.1.1.1:443".parse().unwrap();
-    match timeout(WAIT, tcp_connect(addr, ConnectOpts { source_port: None, bind_device: dev })).await {
+    match timeout(WAIT, tcp_connect(addr, ConnectOpts { source_port: None, bind_device: dev, dm_source_ip: None })).await {
         Ok(Ok(s)) => format!("connected from {}", s.local_addr().unwrap()),
         Ok(Err(e)) => format!("failed: {e:#}"),
         Err(_) => "timed out".into(),

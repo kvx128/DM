@@ -8,6 +8,8 @@ use crate::{Error, bind_device::BindDevice};
 pub struct ConnectOpts<'a> {
     pub source_port: Option<u16>,
     pub bind_device: Option<&'a BindDevice>,
+    /// dm patch: the local address to connect from (the port is `source_port`, or any).
+    pub dm_source_ip: Option<std::net::IpAddr>,
 }
 
 pub async fn tcp_connect<'a>(
@@ -31,7 +33,10 @@ pub async fn tcp_connect<'a>(
         bd.bind_sref(&sref, addr.is_ipv6())?;
     }
 
-    if bind_addr.port() > 0 {
+    // dm patch: from a given local address (another network, or a test's 127.0.0.x).
+    if let Some(ip) = opts.dm_source_ip {
+        sref.bind(&SocketAddr::new(ip, opts.source_port.unwrap_or(0)).into()).map_err(Error::Bind)?;
+    } else if bind_addr.port() > 0 {
         #[cfg(not(windows))]
         sref.set_reuse_port(true).map_err(Error::ReusePort)?;
         sref.set_reuse_address(true).map_err(Error::ReuseAddress)?;

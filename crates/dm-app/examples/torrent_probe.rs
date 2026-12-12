@@ -5,6 +5,10 @@
 //!
 //! Bound to an interface with no way out (e.g. a host-only adapter), it must reach
 //! nothing: no DHT nodes, no peers, no data. That shows nothing gets around the binding.
+//!
+//! With `DM_ALSO=<ifIndex>:<ipv4>[:up]`, peers are also reached over that interface (a
+//! network that only downloads, unless `:up`), and each network's share is printed. One
+//! with no way out must carry no peer and no data.
 
 use dm_app_lib::torrents::{self, Net, TorrentOptions};
 use librqbit::{AddTorrent, AddTorrentOptions};
@@ -28,6 +32,18 @@ async fn main() {
         }
     };
     println!("session listening on {:?}", session.listen_addr());
+    if let Ok(also) = std::env::var("DM_ALSO") {
+        let p: Vec<&str> = also.split(':').collect();
+        let path = librqbit::DmPath {
+            name: format!("ifIndex {}", p[0]),
+            bind_device_name: Some(p[0].to_string()),
+            local_ip: Some(p[1].parse().unwrap()),
+            upload: p.get(2) == Some(&"up"),
+            ipv6: false,
+        };
+        println!("peers also over {path:?}");
+        session.dm_set_paths(vec![path]).unwrap();
+    }
     if !a[2].starts_with("magnet:") {
         let info = torrents::parse_meta(&std::fs::read(&a[2]).unwrap()).unwrap();
         println!("{:?}, {:?} bytes", info.name, info.total);
@@ -76,6 +92,9 @@ async fn main() {
             s.seen,
             s.error.clone().unwrap_or_default()
         );
+        for n in &s.nets {
+            println!("      {}: {} peers, {} bytes in, {} out", n.name, n.connections, n.down, n.up);
+        }
         dht_line(&session);
         if s.finished || t0.elapsed() > Duration::from_secs(secs) {
             break;

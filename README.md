@@ -66,9 +66,9 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 
 ### Mobile data under control
 
-- **Phone connections are recognised:** USB tethering on Windows, Linux and macOS, and mobile data on Android. So are networks the system calls metered (a Wi-Fi network marked metered, a phone's hotspot): only the download itself goes over them, never torrents, mirror lookups or the extra copies dm sometimes makes to finish sooner. Every network has its own switch.
+- **Phone connections are recognised:** USB tethering on Windows, Linux and macOS, and mobile data on Android. So are networks the system calls metered (a Wi-Fi network marked metered, a phone's hotspot): only the download itself goes over them, never mirror lookups or the extra copies dm sometimes makes to finish sooner, and torrents only if you allow it. Every network has its own switch.
 - **Data caps per network:** a limit per day, per month from a chosen day, or until you reset it. dm counts the protocol overhead your carrier also counts (headers, acknowledgements) from the network adapter's own counter, so it stops at 98% of the cap (94% where the system has no counter), and moves the rest of the download to other networks.
-- **Mobile data is spared optional work:** torrents never use it, and dm prefers another network for its own lookups, such as finding mirrors.
+- **Mobile data is spared optional work:** torrents don't use it unless you allow it, and dm prefers another network for its own lookups, such as finding mirrors.
 - Data used is counted per network and kept across restarts.
 
 ### A full download manager
@@ -119,7 +119,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Fast resume:** after a restart a torrent checks a sample of its pieces, not every file, and the DHT's nodes are remembered.
 - **Download and upload speed limits**, for all torrents and for each one.
 - **A fixed port**, if you want one, which dm asks the router to forward (UPnP, PCP or NAT-PMP), on the torrents' network only.
-- Torrents are bound to one network that isn't mobile data, so they can't use your phone's data by accident.
+- **Torrents over every network:** one network that isn't metered keeps the torrents' listener, DHT and trackers, and peers are spread over the others too, each connection going out of its own network. Metered networks and phone connections carry no torrent traffic unless you allow it in Settings; then torrents only download over them (peers there are never uploaded to), and only ask for what fits in the network's cap, so the cap isn't overshot.
 - On Windows, the installer makes `.torrent` files and magnet links open in dm. What opened them before is restored on uninstall.
 
 ### Browser integration

@@ -8,7 +8,8 @@ use crate::schedule::{Schedule, WhenDone};
 use chrono::{NaiveDate, NaiveDateTime};
 use dm_core::mirrors::{Found, MirrorGroup, Tested};
 use dm_core::{DATA_CAP_REACHED, Link, LinkInfo, LinkProgress, Options, Progress, RateLimit, Summary};
-use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session};
+use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, DmPath, Session};
+use std::net::IpAddr;
 pub use librqbit::dm_mse::DmEncryption;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -326,6 +327,14 @@ pub struct NetLive {
     pub note: Option<String>,
 }
 
+/// A network torrents reach peers over besides their own, and whether they upload
+/// over it.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct TorrentAlso {
+    pub name: String,
+    pub upload: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct JobView {
     pub id: u64,
@@ -494,6 +503,8 @@ pub struct View {
     pub up_bps: f64,
     /// The network torrents use (never one that looks mobile), if any.
     pub torrent_network: Option<String>,
+    /// The other networks torrents' peers are reached over (see `torrent_paths`).
+    pub torrent_also: Vec<TorrentAlso>,
     /// The network mirror lookups and tests use.
     pub lookup_network: Option<String>,
     /// ...and whether it's metered or looks like a mobile one (the app then doesn't test
@@ -511,6 +522,8 @@ pub struct View {
     pub when_done: WhenDone,
     pub torrent_limits: SpeedLimits,
     pub encryption: DmEncryption,
+    /// Torrents may also download over metered networks (never uploading over them).
+    pub torrent_metered: bool,
     pub slow: SlowView,
     /// What new torrents share by default.
     pub seed_default: SeedRule,
@@ -557,6 +570,8 @@ struct Saved {
     /// None: never set (encrypted peers are taken; dm connects plainly).
     #[serde(default)]
     encryption: Option<DmEncryption>,
+    #[serde(default)]
+    torrent_metered: bool,
     #[serde(default)]
     slow: slow::SavedSlow,
     #[serde(default)]
@@ -776,8 +791,9 @@ struct Tor {
     seed_mark: Option<Instant>,
     /// Over runs that have ended.
     uploaded: u64,
-    /// In the current run.
+    /// In the current run; and by network.
     run_up: u64,
+    run_up_nets: BTreeMap<String, u64>,
     seeding: bool,
     up_bps: f64,
     connected: usize,
@@ -822,6 +838,7 @@ impl Tor {
             seed_mark: None,
             uploaded: 0,
             run_up: 0,
+            run_up_nets: BTreeMap::new(),
             seeding: false,
             up_bps: 0.0,
             connected: 0,
@@ -967,6 +984,7 @@ impl Job {
         if let Some(t) = &mut self.t {
             t.count_seeding(false);
             t.uploaded += std::mem::take(&mut t.run_up);
+            t.run_up_nets.clear();
             t.up_bps = 0.0;
             t.connected = 0;
             t.peers.clear();
@@ -1150,6 +1168,9 @@ struct Inner {
     when_done: WhenDone,
     torrent_limits: SpeedLimits,
     encryption: DmEncryption,
+    torrent_metered: bool,
+    /// The other networks torrents' peers are reached over now (see `torrent_paths`).
+    tpaths: Vec<DmPath>,
     slow: slow::SavedSlow,
     /// Whether slow mode's set times held when last checked.
     slow_in: bool,
@@ -1421,6 +1442,8 @@ impl Manager {
                 when_done: WhenDone::Nothing,
                 torrent_limits: saved.torrent_limits.check().unwrap_or_default(),
                 encryption: saved.encryption.unwrap_or(DmEncryption::Allow),
+                torrent_metered: saved.torrent_metered,
+                tpaths: Vec::new(),
                 slow,
                 slow_in,
                 listen: saved.listen,
@@ -2310,6 +2333,15 @@ impl Manager {
         });
     }
 
+    /// Whether torrents may also download over metered networks (peers reached over
+    /// them are never uploaded to). Running torrents take it up at once.
+    pub fn set_torrent_metered(&self, on: bool) {
+        let mut g = self.lock();
+        g.torrent_metered = on;
+        self.save(&mut g);
+        self.pump(&mut g);
+    }
+
     /// Speed limits for all torrents together; running ones slow down at once.
     pub fn set_torrent_limits(&self, l: SpeedLimits) -> Result<(), String> {
         let l = l.check()?;
@@ -3023,6 +3055,13 @@ impl Manager {
         View {
             bps: jobs.iter().map(|j| j.bps).sum(),
             up_bps: jobs.iter().filter_map(|j| j.torrent.as_ref()).map(|t| t.up_bps).sum(),
+            torrent_also: self
+                .torrent_net(&mut g)
+                .map(|n| self.torrent_paths(&mut g, &n))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| TorrentAlso { name: p.name, upload: p.upload })
+                .collect(),
             torrent_network: self.torrent_net(&mut g).map(|n| n.name),
             jobs,
             networks: nets,
@@ -3055,6 +3094,7 @@ impl Manager {
             when_done: g.when_done,
             torrent_limits: g.torrent_limits,
             encryption: g.encryption,
+            torrent_metered: g.torrent_metered,
             slow: self.slow_view(&g, now),
             seed_default: g.seed_default,
             listen: g.listen,
@@ -3447,6 +3487,40 @@ impl Manager {
             .find_map(|n| Some(Net { name: n.name.clone(), index: n.index, ip: n.ipv4?, device: n.device.clone(), gateway: n.gateway }))
     }
 
+    /// The other networks torrents' peers are reached over, besides `own` (which keeps
+    /// the listener, the DHT and trackers): every other turned-on, connected network
+    /// with data left that isn't metered, and the metered ones too if the user allows
+    /// it. Peers reached over a metered one are never uploaded to.
+    fn torrent_paths(&self, g: &mut Inner, own: &Net) -> Vec<DmPath> {
+        let bind = self.torrent_opts.lock().unwrap_or_else(|e| e.into_inner()).bind;
+        let nets = self.networks(g);
+        nets.iter()
+            .filter(|n| n.usable && n.name != own.name && !g.off.contains(&n.name) && !g.capped(&n.name))
+            .filter(|n| g.torrent_metered || !metered(n))
+            .filter_map(|n| {
+                Some(DmPath {
+                    name: n.name.clone(),
+                    // As the session binds its own (see `torrents::new_session`).
+                    bind_device_name: bind
+                        .then(|| if cfg!(windows) { n.index.to_string() } else { n.device.clone() })
+                        .filter(|d| !d.is_empty()),
+                    local_ip: Some(IpAddr::V4(n.ipv4?)),
+                    upload: !metered(n),
+                    ipv6: bind && n.ipv6.is_some(),
+                })
+            })
+            .collect()
+    }
+
+    /// The room each capped network torrents use has left (None: the session's own
+    /// network; a room of None: no cap).
+    fn torrent_rooms(&self) -> Vec<(Option<String>, Option<u64>)> {
+        let g = self.lock();
+        let room = |n: &str| g.caps.get(n).map(|c| c.budget.room());
+        let own = g.tnet.as_ref().map(|n| (None, room(&n.name)));
+        own.into_iter().chain(g.tpaths.iter().map(|p| (Some(p.name.clone()), room(&p.name)))).collect()
+    }
+
     fn pump_torrents(&self, g: &mut Inner, wait: Option<&str>) {
         let tnet = self.torrent_net(g);
         if tnet != g.tnet {
@@ -3457,6 +3531,28 @@ impl Manager {
             }
             g.tnet = tnet.clone();
         }
+        // The others change without a restart: one taken away (turned off, out of data)
+        // has its peers dropped; the session's own network stays.
+        let paths = match &tnet {
+            Some(n) => self.torrent_paths(g, n),
+            None => Vec::new(),
+        };
+        if paths != g.tpaths {
+            g.tpaths = paths;
+            let me = self.me.clone();
+            self.rt.spawn(async move {
+                let Some(m) = me.upgrade() else { return };
+                let sw = m.swarm.lock().await;
+                if let Some((_, s)) = &*sw {
+                    // The latest list, whatever order these tasks run in.
+                    let p = m.lock().tpaths.clone();
+                    let _ = s.dm_set_paths(p);
+                    for (net, room) in m.torrent_rooms() {
+                        s.dm_set_room(net.as_deref(), room);
+                    }
+                }
+            });
+        }
         for j in g.jobs.iter_mut().filter(|j| j.t.is_some() && j.state == State::Queued && !j.stopping) {
             if let Some(why) = wait {
                 j.error = Some(why.to_string());
@@ -3466,7 +3562,7 @@ impl Manager {
                 Some(net) => self.start_torrent(j, net.clone()),
                 None => {
                     j.error = Some(
-                        "Waiting for a network that isn't metered or a phone or mobile connection, and has data left (torrents don't use metered or mobile data)"
+                        "Waiting for a network that isn't metered or a phone or mobile connection, and has data left (torrents don't run on metered or mobile data alone)"
                             .into(),
                     )
                 }
@@ -3555,7 +3651,12 @@ impl Manager {
             let snap = torrents::snapshot(&handle, &mut meter, &net.name);
             let Some(m) = me.upgrade() else { return Ok(()) };
             match m.on_torrent(id, run, snap, || torrents::meta_bytes(&handle)) {
-                Next::Go => {}
+                Next::Go => {
+                    // What each network's cap has room for: requests over it fit.
+                    for (net, room) in m.torrent_rooms() {
+                        session.dm_set_room(net.as_deref(), room);
+                    }
+                }
                 Next::Stop => {
                     // Out of the session, so its files aren't held open.
                     let _ = session.delete(handle.id().into(), false).await;
@@ -3594,6 +3695,11 @@ impl Manager {
         };
         let s = torrents::new_session(net, &opts, limits, listen, block, self.folder.clone(), self.keep().as_deref()).await?;
         s.dm_set_encryption(self.lock().encryption);
+        let paths = self.lock().tpaths.clone();
+        s.dm_set_paths(paths).map_err(|e| format!("{e:#}"))?;
+        for (n, room) in self.torrent_rooms() {
+            s.dm_set_room(n.as_deref(), room);
+        }
         let port = s.listen_addr().map(|a| a.port());
         self.lock().listening = port;
         if let Some(port) = port {
@@ -3698,18 +3804,30 @@ impl Manager {
             j.total = Some(s.total);
         }
         j.done = s.done;
-        let before = used.get(&net).copied().unwrap_or(0);
-        j.nets = vec![NetLive { name: net.clone(), bps: s.down_bps, connections: s.connected, bytes: s.fetched, note: None }];
+        // Each network it went over, the session's own first.
+        let before: Vec<u64> = s.nets.iter().map(|n| used.get(&n.name).copied().unwrap_or(0)).collect();
+        j.nets = s
+            .nets
+            .iter()
+            .map(|n| NetLive { name: n.name.clone(), bps: n.down_bps, connections: n.connections, bytes: n.down, note: None })
+            .collect();
+        if j.nets.is_empty() {
+            j.nets = vec![NetLive { name: net.clone(), bps: s.down_bps, connections: s.connected, bytes: s.fetched, note: None }];
+        }
         j.count_nets(used);
-        let down = used.get(&net).copied().unwrap_or(0).saturating_sub(before);
         let total = j.total;
         let t = j.t.as_mut().expect("torrent");
         // A cap counts both ways: a carrier charges for uploads too.
-        let up = s.uploaded.saturating_sub(t.run_up);
-        let out_of_data = caps.get(&net).is_some_and(|c| {
-            c.budget.spend(down + up);
-            c.reached()
-        });
+        let mut out_of_data = false;
+        for (n, b) in s.nets.iter().zip(before) {
+            let down = used.get(&n.name).copied().unwrap_or(0).saturating_sub(b);
+            let last = t.run_up_nets.insert(n.name.clone(), n.up).unwrap_or(0);
+            let up = n.up.saturating_sub(last);
+            if let Some(c) = caps.get(&n.name) {
+                c.budget.spend(down + up);
+                out_of_data |= c.reached();
+            }
+        }
         t.run_up = s.uploaded;
         t.up_bps = s.up_bps;
         t.connected = s.connected;
@@ -3885,6 +4003,7 @@ impl Manager {
             schedule: g.schedule,
             torrent_limits: g.torrent_limits,
             encryption: Some(g.encryption),
+            torrent_metered: g.torrent_metered,
             slow: g.slow,
             listen: g.listen,
             seed_default: g.seed_default,

@@ -252,7 +252,7 @@
           <label class="check" data-i18n="slots"><input type="radio" name="seed" value="wifi" checked data-slot="radio"> Share back on non-mobile networks until ratio <input id="t-ratio" data-slot="ratio" type="number" min="0" step="0.1" value="1.0" class="tiny"></label>
           <label class="check indent" data-i18n="slots">and for at most <input id="t-minutes" data-slot="minutes" type="number" min="1" step="1" class="tiny" placeholder="any"> minutes</label>
           <label class="check"><input type="radio" name="seed" value="none"> Stop sharing as soon as it's finished</label>
-          <p class="muted small">Torrents upload while they download. dm never uses a metered network, or one that looks like a phone or mobile connection, for torrents.</p>
+          <p class="muted small">Torrents upload while they download, over every network that is on except metered ones and ones that look like a phone or mobile connection. Settings can let torrents download over those too; they never upload over them.</p>
           <p class="muted small" id="t-net"></p>
         </div>
         <p class="error" id="t-error" hidden></p>
@@ -367,6 +367,11 @@
           </select>
           <span class="muted small">It hides what is shared from your network provider, not whom you share with.</span>
         </label>
+        <div class="field">
+          <span>Torrents on metered networks</span>
+          <label class="check"><input type="checkbox" id="s-tmetered"> Download over metered networks and phone or mobile connections too (never uploading over them)</label>
+          <span class="muted small">Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.</span>
+        </div>
         <div class="field">
           <span>IP block list for torrents</span>
           <div class="row tight">

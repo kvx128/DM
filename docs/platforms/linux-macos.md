@@ -22,7 +22,7 @@ On Windows a connection's source address picks the network. Linux and macOS rout
 - Linux: `SO_BINDTODEVICE`. Since Linux 5.7 this needs no special permission. Older kernels need `CAP_NET_RAW`: `sudo setcap cap_net_raw+ep target/release/dm-app`.
 - macOS: `IP_BOUND_IF`, which needs no permission.
 
-Torrents are pinned the same way, to one network that isn't a phone.
+Torrents are pinned the same way: their own network (one that isn't a phone) keeps the listener, DHT and trackers, and each connection to a peer is pinned to the network it goes out of.
 
 Phone tethering is recognised so torrents and extra work stay off it:
 

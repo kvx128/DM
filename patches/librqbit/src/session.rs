@@ -595,6 +595,42 @@ impl Session {
         self.dm_encryption.store(e.to_u8(), Ordering::Relaxed);
     }
 
+    /// dm patch: the other networks connections to peers may go out of (see
+    /// [`crate::DmPath`]). Replaces the last list; a network dropped from it has its
+    /// connections closed.
+    pub fn dm_set_paths(&self, paths: Vec<crate::DmPath>) -> anyhow::Result<()> {
+        self.connector.dm_set_paths(paths)
+    }
+
+    /// dm patch, for tests: connect to `addr` as a connection to a peer would, over the
+    /// network picked for it. Returns that network (None: the session's own) and whether
+    /// it connected; the connection is kept open while the returned guard lives.
+    #[doc(hidden)]
+    pub async fn dm_test_connect(
+        &self,
+        addr: SocketAddr,
+    ) -> (Option<String>, bool, Box<dyn std::any::Any + Send>) {
+        let lease = self.connector.dm_pick(addr);
+        let r = self.connector.dm_connect_on(addr, &lease.0).await;
+        let name = lease.0.name().map(str::to_owned);
+        (name, r.is_ok(), Box::new((lease, r.ok())))
+    }
+
+    /// dm patch: how many more bytes torrents may receive over a network (None: the
+    /// session's own), its cap's room; None for no limit. What is already asked for and
+    /// not yet received counts against it, and a block is only asked for when it fits,
+    /// so a cap isn't overshot by requests in flight. Call it again as the room changes.
+    pub fn dm_set_room(&self, network: Option<&str>, room: Option<u64>) {
+        let Some(r) = self.connector.dm_route(network) else {
+            return;
+        };
+        let pending: u64 = self.with_torrents(|ts| {
+            ts.filter_map(|(_, t)| t.live().map(|l| l.dm_net_inflight(network)))
+                .sum()
+        });
+        r.dm_set_room(room.map(|room| room.saturating_sub(pending)));
+    }
+
     pub fn dm_encryption(&self) -> crate::dm_mse::DmEncryption {
         crate::dm_mse::DmEncryption::from_u8(self.dm_encryption.load(Ordering::Relaxed))
     }

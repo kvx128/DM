@@ -320,6 +320,7 @@ commands! { q;
     set_schedule(schedule: crate::schedule::Schedule) => q.set_schedule(schedule);
     set_torrent_limits(limits: t::SpeedLimits) => q.set_torrent_limits(limits);
     set_encryption(encryption: crate::manager::DmEncryption) => ok(q.set_encryption(encryption));
+    set_torrent_metered(on: bool) => ok(q.set_torrent_metered(on));
     set_slow(on: bool) => ok(q.set_slow(on));
     set_tags(ids: Vec<u64>, add: Vec<String>, remove: Vec<String>) => q.set_tags(&ids, add, remove);
     rename_tag(from: String, to: Option<String>) => q.rename_tag(&from, to);

@@ -594,7 +594,7 @@ async fn torrent_downloads_shares_to_its_ratio_and_is_kept() {
     assert!(j.finished.is_some());
     let t = j.torrent.clone().unwrap();
     assert!(t.seeding, "below ratio 1.0, it keeps sharing");
-    assert_eq!(t.network.as_deref(), Some("net-a"), "torrents use one network");
+    assert_eq!(t.network.as_deref(), Some("net-a"), "the torrents' own network");
     assert!(t.files.iter().all(|f| f.done == f.size), "{:?}", t.files);
     let v = m.view();
     assert!(v.networks.iter().find(|n| n.name == "net-a").unwrap().used >= 4 * 1024 * 1024);
@@ -4091,4 +4091,302 @@ fn defenders_output_tells_a_threat_from_a_failure() {
     let t = Instant::now();
     assert_eq!(run(slow, 0).unwrap_err(), "Stopped");
     assert!(t.elapsed() < Duration::from_secs(10));
+}
+
+// Torrents over several networks. On loopback, two networks are told apart by the
+// address connections come from: 127.0.0.1 and 127.0.0.2.
+
+fn nets_by_address(second: &'static str, metered: Option<bool>) -> Discover {
+    Arc::new(move || {
+        [("net-a", Ipv4Addr::new(127, 0, 0, 1), None), (second, Ipv4Addr::new(127, 0, 0, 2), metered)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (n, ip, metered))| LinkInfo {
+                name: n.into(),
+                device: String::new(),
+                description: None,
+                index: i as u32,
+                kind: "Test".into(),
+                ipv4: Some(ip),
+                gateway: Some(ip),
+                speed_bps: None,
+                usable: true,
+                reason: None,
+                metered,
+                ipv6: None,
+            })
+            .collect()
+    })
+}
+
+/// A second seeder of the seeder's files (at its own port).
+async fn second_seeder(d: &Path, bytes: &[u8]) -> (Arc<Session>, SocketAddr) {
+    let s = Session::new_with_opts(d.join("seed2"), local_session_opts()).await.unwrap();
+    let h = s
+        .add_torrent(
+            AddTorrent::from_bytes(bytes.to_vec()),
+            Some(AddTorrentOptions {
+                output_folder: Some(d.join("seed").join("movie").display().to_string()),
+                overwrite: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    let t = Instant::now();
+    while !h.stats().finished {
+        assert!(t.elapsed() < Duration::from_secs(15), "second seeder checked its files");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let addr = s.listen_addr().unwrap();
+    (s, addr)
+}
+
+/// What a peer that only asks saw of one connection dm made to it: where it came from,
+/// the ids of the messages dm sent (1 unchoke, 5 bitfield, 7 a piece …), and whether
+/// dm closed it, and when.
+#[derive(Debug)]
+struct Asked {
+    from: std::net::IpAddr,
+    ids: Vec<u8>,
+    closed_after: Option<Duration>,
+}
+
+/// A peer with nothing that, once dm connects, says it's interested and asks for the
+/// first 16 KiB of piece 0, then notes what dm sends for `watch`.
+async fn asking_peer(info_hash: [u8; 20], watch: Duration) -> (SocketAddr, tokio::sync::mpsc::UnboundedReceiver<Asked>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut s, from)) = l.accept().await {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let start = tokio::time::Instant::now();
+                let mut hs = [0u8; 68];
+                if s.read_exact(&mut hs).await.is_err() {
+                    return;
+                }
+                let mut out = vec![19u8];
+                out.extend_from_slice(b"BitTorrent protocol");
+                out.extend_from_slice(&[0; 8]);
+                out.extend_from_slice(&info_hash);
+                out.extend_from_slice(b"-XX0001-asking-peer!");
+                out.extend_from_slice(&[0, 0, 0, 1, 2]);
+                out.extend_from_slice(&[0, 0, 0, 13, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40, 0]);
+                if s.write_all(&out).await.is_err() {
+                    return;
+                }
+                let mut seen = Asked { from: from.ip(), ids: Vec::new(), closed_after: None };
+                let end = start + watch;
+                loop {
+                    let mut len = [0u8; 4];
+                    match tokio::time::timeout_at(end, s.read_exact(&mut len)).await {
+                        Err(_) => break,
+                        Ok(Err(_)) => {
+                            seen.closed_after = Some(start.elapsed());
+                            break;
+                        }
+                        Ok(Ok(_)) => {}
+                    }
+                    let n = u32::from_be_bytes(len) as usize;
+                    if n == 0 {
+                        continue;
+                    }
+                    let mut body = vec![0u8; n];
+                    match tokio::time::timeout_at(end, s.read_exact(&mut body)).await {
+                        Err(_) => break,
+                        Ok(Err(_)) => {
+                            seen.closed_after = Some(start.elapsed());
+                            break;
+                        }
+                        Ok(Ok(_)) => seen.ids.push(body[0]),
+                    }
+                }
+                let _ = tx.send(seen);
+            });
+        }
+    });
+    (addr, rx)
+}
+
+fn hash_bytes(hex: &str) -> [u8; 20] {
+    let mut h = [0u8; 20];
+    for (i, b) in h.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    h
+}
+
+/// dm with the seeder's files already in its download folder, sharing them to `peers`
+/// (asking peers), on `nets`; the torrent's id.
+async fn sharing_dm(name: &str, nets: Discover, metered_too: bool, watch: Duration) -> (Arc<Manager>, u64, [tokio::sync::mpsc::UnboundedReceiver<Asked>; 2], PathBuf) {
+    let d = dir(name);
+    let (bytes, seed, _, a, b) = seeder(&d).await;
+    seed.stop().await;
+    let info = torrents::inspect(&Source { bytes: Some(bytes.clone()), ..Default::default() }).unwrap();
+    let (p1, r1) = asking_peer(hash_bytes(&info.info_hash), watch).await;
+    let (p2, r2) = asking_peer(hash_bytes(&info.info_hash), watch).await;
+    let dl = d.join("dl");
+    std::fs::create_dir_all(dl.join("movie")).unwrap();
+    std::fs::write(dl.join("movie").join("a.bin"), &a).unwrap();
+    std::fs::write(dl.join("movie").join("b.bin"), &b).unwrap();
+    let m = Manager::new(Handle::current(), nets, Some(d.join("state.json")), d.clone(), base());
+    m.set_torrent_metered(metered_too);
+    m.set_torrent_options(local_torrents(vec![p1, p2]));
+    let id = add_t(&m, &bytes, &dl, None, 1.0);
+    (m, id, [r1, r2], d)
+}
+
+async fn both(rx: &mut [tokio::sync::mpsc::UnboundedReceiver<Asked>; 2]) -> Vec<Asked> {
+    let mut v = Vec::new();
+    for r in rx.iter_mut() {
+        v.push(tokio::time::timeout(Duration::from_secs(30), r.recv()).await.expect("dm connected to the peer").unwrap());
+    }
+    v.sort_by_key(|a| a.from);
+    v
+}
+
+/// With two networks that aren't metered, a torrent's peers are spread over both, and
+/// what each brings counts toward that network.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_reaches_peers_over_every_network_that_isnt_metered() {
+    let d = dir("t-spread");
+    let (bytes, seed, seed_addr, a, b) = seeder(&d).await;
+    let (seed2, seed2_addr) = second_seeder(&d, &bytes).await;
+    let m = Manager::new(Handle::current(), nets_by_address("net-b", None), Some(d.join("state.json")), d.clone(), base());
+    m.set_torrent_options(local_torrents(vec![seed_addr, seed2_addr]));
+    let v = m.view();
+    assert_eq!(v.torrent_network.as_deref(), Some("net-a"));
+    assert_eq!(v.torrent_also, vec![TorrentAlso { name: "net-b".into(), upload: true }]);
+    let dl = d.join("dl");
+    let id = add_t(&m, &bytes, &dl, None, 0.0);
+    wait_for("torrent downloaded", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(dl.join("movie").join("a.bin")).unwrap(), a);
+    assert_eq!(std::fs::read(dl.join("movie").join("b.bin")).unwrap(), b);
+    let v = m.view();
+    let used = |n: &str| v.networks.iter().find(|x| x.name == n).unwrap().used;
+    assert!(used("net-a") > 0 && used("net-b") > 0, "both networks brought data: {} and {}", used("net-a"), used("net-b"));
+    assert!(used("net-a") + used("net-b") >= 4 * 1024 * 1024);
+    seed.stop().await;
+    seed2.stop().await;
+}
+
+/// A metered network (here, allowed for torrents) only downloads: a peer reached over
+/// it is never unchoked, and what it asks for isn't sent; a peer reached over the
+/// network that isn't metered is unchoked and sent what it asks for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn peers_over_a_metered_network_are_never_uploaded_to() {
+    let (m, id, mut rx, _d) = sharing_dm("t-metered", nets_by_address("Phone", Some(true)), true, Duration::from_secs(4)).await;
+    assert_eq!(m.view().torrent_also, vec![TorrentAlso { name: "Phone".into(), upload: false }]);
+    let seen = both(&mut rx).await;
+    let home: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let phone: std::net::IpAddr = "127.0.0.2".parse().unwrap();
+    assert_eq!(seen.iter().map(|a| a.from).collect::<Vec<_>>(), vec![home, phone], "one peer over each network");
+    assert!(seen[0].ids.contains(&1) && seen[0].ids.contains(&7), "over net-a: unchoked and sent the block: {:?}", seen[0]);
+    assert!(!seen[1].ids.contains(&1) && !seen[1].ids.contains(&7), "over the phone: neither: {:?}", seen[1]);
+    assert_eq!(seen[1].closed_after, None, "the connection stays (it may still bring data)");
+    let up = job(&m, id).torrent.unwrap().uploaded;
+    assert!(up >= 16 * 1024, "the block sent over net-a counts: {up}");
+}
+
+/// Off (the default), a metered network carries no torrent connection at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_the_setting_no_peer_is_reached_over_a_metered_network() {
+    let (m, _id, mut rx, _d) = sharing_dm("t-metered-off", nets_by_address("Phone", Some(true)), false, Duration::from_secs(2)).await;
+    assert!(m.view().torrent_also.is_empty());
+    assert!(!m.view().torrent_metered);
+    let seen = both(&mut rx).await;
+    assert!(seen.iter().all(|a| a.from == "127.0.0.1".parse::<std::net::IpAddr>().unwrap()), "{seen:?}");
+}
+
+/// A network turned off has its peers dropped at once; the others keep theirs. The
+/// peer list says which network each peer is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_network_turned_off_drops_its_torrent_peers() {
+    let (m, id, mut rx, _d) = sharing_dm("t-net-off", nets_by_address("Phone", Some(true)), true, Duration::from_secs(8)).await;
+    wait_for("a peer on each network", || {
+        let j = job(&m, id);
+        let mut n: Vec<String> = j.torrent.map(|t| t.peer_list.into_iter().map(|p| p.network).collect()).unwrap_or_default();
+        n.sort();
+        let nets: Vec<(String, usize)> = j.nets.iter().map(|n| (n.name.clone(), n.connections)).collect();
+        n == ["Phone", "net-a"] && nets == [("Phone".to_string(), 1), ("net-a".to_string(), 1)]
+    })
+    .await;
+    let off_at = Instant::now();
+    m.set_network("Phone", false);
+    let seen = both(&mut rx).await;
+    assert_eq!(seen[0].closed_after, None, "net-a's peer stays: {:?}", seen[0]);
+    assert!(seen[1].closed_after.is_some(), "the phone's peer is dropped: {:?}", seen[1]);
+    assert!(off_at.elapsed() < Duration::from_secs(8));
+    assert!(m.view().torrent_also.is_empty());
+}
+
+/// Over a capped network torrents ask for no more than its cap has room for: requests
+/// in flight included, so the cap isn't overshot; the rest comes over the other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_capped_network_brings_a_torrent_no_more_than_its_room() {
+    let d = dir("t-cap");
+    let (bytes, seed, seed_addr, a, _) = seeder(&d).await;
+    let (seed2, seed2_addr) = second_seeder(&d, &bytes).await;
+    let m = Manager::new(Handle::current(), nets_by_address("Phone", Some(true)), Some(d.join("state.json")), d.clone(), base());
+    m.set_torrent_metered(true);
+    const CAP: u64 = 1024 * 1024;
+    m.set_cap("Phone", Some((CAP, Period::Never))).unwrap();
+    m.set_torrent_options(local_torrents(vec![seed_addr, seed2_addr]));
+    let dl = d.join("dl");
+    let id = add_t(&m, &bytes, &dl, None, 0.0);
+    wait_for("torrent downloaded", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(dl.join("movie").join("a.bin")).unwrap(), a);
+    let v = m.view();
+    let n = v.networks.iter().find(|x| x.name == "Phone").unwrap();
+    let (phone, stop) = (n.used, n.cap.as_ref().unwrap().stop_at);
+    assert!(phone > 0, "the phone brought some");
+    assert!(n.cap.as_ref().unwrap().used >= phone, "its cap was charged for it: {:?}", n.cap);
+    assert!(phone <= stop, "no more than the cap's room: {phone} > {stop}");
+    seed.stop().await;
+    seed2.stop().await;
+}
+
+/// A network whose connections fail at once (here, from an address that isn't this
+/// computer's) gets five tries, then rests, and the torrents' own network takes the
+/// rest: otherwise, having the fewest connections open, it would be picked for nearly
+/// every new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_network_whose_connections_fail_rests() {
+    dm_core::install_tls();
+    let d = dir("t-dead-net");
+    let s = Session::new_with_opts(d.clone(), local_session_opts()).await.unwrap();
+    s.dm_set_paths(vec![librqbit::DmPath {
+        name: "dead".into(),
+        bind_device_name: None,
+        local_ip: Some("192.0.2.1".parse().unwrap()),
+        upload: true,
+        ipv6: false,
+    }])
+    .unwrap();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { while l.accept().await.is_ok() {} });
+    let (mut dead, mut own, mut open) = (0, 0, Vec::new());
+    for _ in 0..20 {
+        let (net, ok, held) = s.dm_test_connect(addr).await;
+        match net.as_deref() {
+            Some("dead") => {
+                assert!(!ok);
+                dead += 1;
+            }
+            None => {
+                assert!(ok);
+                own += 1;
+                open.push(held);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!((dead, own), (5, 15));
+    s.stop().await;
 }
