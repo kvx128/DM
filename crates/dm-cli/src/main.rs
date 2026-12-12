@@ -206,6 +206,9 @@ fn ifaces() -> Result<()> {
             Some(false) => status.push_str(", not metered"),
             None => {}
         }
+        if let Some(v6) = l.ipv6 {
+            status.push_str(&format!(", IPv6 {v6}"));
+        }
         println!("{:<30} {:<16} {:<16} {:>13}  {status}", truncate(&l.name, 30), ip, gw, speed);
     }
     Ok(())

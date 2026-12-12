@@ -439,24 +439,31 @@ pub(crate) fn install_crypto() {
 // Per-link HTTP client
 // ---------------------------------------------------------------------------
 
-/// Resolves only addresses of the link's own IP family. Without this, an IPv4-bound
-/// client could connect to an IPv6 address unbound, i.e. over the default route.
+/// Resolves only addresses of the families the link's client is bound for. Without
+/// this, an IPv4-bound client could connect to an IPv6 address unbound, i.e. over the
+/// default route. With both families (a link with IPv6 too), IPv6 addresses come
+/// first: they are tried first, and IPv4 300 ms later if none has connected.
 /// Also the hook for per-link DNS servers later.
 struct FamilyResolver {
     v4: bool,
+    v6: bool,
+}
+
+impl FamilyResolver {
+    /// The link's own family, and IPv6 too when its client binds both (`dual`).
+    fn for_link(link: &Link, dual: Option<std::net::Ipv6Addr>) -> Self {
+        Self { v4: link.local_ip.is_ipv4(), v6: link.local_ip.is_ipv6() || dual.is_some() }
+    }
 }
 
 impl reqwest::dns::Resolve for FamilyResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let v4 = self.v4;
+        let (v4, v6) = (self.v4, self.v6);
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await?
-                .filter(|a| a.is_ipv4() == v4)
-                .collect();
+            let addrs = family_order(tokio::net::lookup_host((host.as_str(), 0)).await?, v4, v6);
             if addrs.is_empty() {
-                let fam = if v4 { "IPv4" } else { "IPv6" };
+                let fam = if v6 && v4 { "IP" } else if v4 { "IPv4" } else { "IPv6" };
                 return Err(format!("{host} has no {fam} address").into());
             }
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
@@ -589,6 +596,11 @@ fn client_builder(link: &Link, conns: usize, headers: &[(String, String)]) -> Re
     // Only the proxy the user chose, never one from the environment (it would apply
     // to every network alike).
     let builder = builder.no_proxy().local_address(pin.then_some(link.local_ip));
+    let dual = dual_stack(link, pin);
+    let builder = match (dual, link.local_ip) {
+        (Some(v6), IpAddr::V4(v4)) => builder.local_addresses(v4, v6),
+        _ => builder,
+    };
     #[cfg(not(target_os = "android"))]
     let builder = match &link.proxy {
         // Not the address in the message: it may hold a password.
@@ -621,7 +633,7 @@ fn client_builder(link: &Link, conns: usize, headers: &[(String, String)]) -> Re
     };
     Ok(builder
         .default_headers(extra)
-        .dns_resolver(Arc::new(FamilyResolver { v4: link.local_ip.is_ipv4() }))
+        .dns_resolver(Arc::new(FamilyResolver::for_link(link, dual)))
         // Separate TCP connections (not HTTP/2 streams on one connection), because
         // servers and middleboxes commonly limit throughput per connection.
         .http1_only()
@@ -633,6 +645,27 @@ fn client_builder(link: &Link, conns: usize, headers: &[(String, String)]) -> Re
         .read_timeout(Duration::from_secs(30))
         .user_agent(ua))
 }
+
+/// The IPv6 address a link's client binds IPv6 connections to, next to its IPv4 one:
+/// only when it is pinned to its network and has no proxy (a proxy is reached as it
+/// always was), and never on Android (connections go through dm's own proxy there).
+fn dual_stack(link: &Link, pin: bool) -> Option<std::net::Ipv6Addr> {
+    if cfg!(target_os = "android") || !pin || link.proxy.is_some() || !link.local_ip.is_ipv4() {
+        return None;
+    }
+    link.ipv6
+}
+
+/// The addresses of the families wanted, IPv6 first (the system's order otherwise kept).
+fn family_order(addrs: impl Iterator<Item = SocketAddr>, v4: bool, v6: bool) -> Vec<SocketAddr> {
+    let mut addrs: Vec<SocketAddr> = addrs.filter(|a| if a.is_ipv4() { v4 } else { v6 }).collect();
+    addrs.sort_by_key(SocketAddr::is_ipv4);
+    addrs
+}
+
+#[cfg(test)]
+#[path = "ipv6_tests.rs"]
+mod ipv6_tests;
 
 #[cfg(target_os = "android")]
 fn android_roots() -> &'static [reqwest::Certificate] {

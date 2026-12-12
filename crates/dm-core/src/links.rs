@@ -3,6 +3,7 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use netdev::interface::ipv6_addr_flags::Ipv6AddrFlags;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -24,11 +25,22 @@ pub struct Link {
     /// Data on it costs (a phone's plan, say): the engine sends no endgame duplicates
     /// over it, only work that is needed (see [`crate::download`]).
     pub metered: bool,
+    /// The network's own IPv6 address, next to the IPv4 `local_ip`: HTTP(S) connections
+    /// then go over IPv6 where the server has it, each bound to this address, and over
+    /// IPv4 if IPv6 hasn't connected within 300 ms (Happy Eyeballs). Not through a
+    /// proxy, nor for FTP, SFTP or on Android: those stay IPv4.
+    pub ipv6: Option<Ipv6Addr>,
 }
 
 impl Link {
     pub fn new(name: impl Into<String>, local_ip: IpAddr) -> Self {
-        Self { name: name.into(), local_ip, device: None, proxy: None, metered: false }
+        Self { name: name.into(), local_ip, device: None, proxy: None, metered: false, ipv6: None }
+    }
+
+    /// Also use IPv6, from this address (see [`Link::ipv6`]).
+    pub fn with_ipv6(mut self, ipv6: Option<Ipv6Addr>) -> Self {
+        self.ipv6 = ipv6;
+        self
     }
 
     /// Send this link's connections through a proxy (see [`Link::proxy`]).
@@ -70,18 +82,21 @@ pub struct LinkInfo {
     /// user can mark a Wi-Fi network metered; a phone's hotspot often is), Android per
     /// network, Linux through NetworkManager; macOS isn't asked.
     pub metered: Option<bool>,
+    /// The address IPv6 connections go out from, when the interface has a global
+    /// IPv6 address and an IPv6 gateway (see [`ipv6_source`]).
+    pub ipv6: Option<Ipv6Addr>,
 }
 
 impl LinkInfo {
     /// The link to download over, if this interface has an IPv4 address; metered if
-    /// the system says so.
+    /// the system says so; using IPv6 too if the interface has it.
     pub fn link(&self) -> Option<Link> {
-        let link = Link::new(self.name.clone(), IpAddr::V4(self.ipv4?)).metered(self.metered == Some(true));
+        let link = Link::new(self.name.clone(), IpAddr::V4(self.ipv4?)).metered(self.metered == Some(true)).with_ipv6(self.ipv6);
         Some(if cfg!(windows) || self.device.is_empty() { link } else { link.on_device(self.device.clone()) })
     }
 }
 
-/// List the machine's network interfaces (IPv4 only for now), usable ones first.
+/// List the machine's network interfaces, usable ones first.
 ///
 /// An interface is usable when it is up, has a routable IPv4 address and has its own
 /// default gateway. Milestone 0 showed that Windows refuses (rather than reroutes)
@@ -119,6 +134,7 @@ pub fn discover() -> Vec<LinkInfo> {
                 usable: reason.is_none(),
                 reason,
                 metered: metered.get(&device_key(&i.name)).copied(),
+                ipv6: ipv6_source(&i),
             }
         })
         .collect();
@@ -237,6 +253,32 @@ fn parse_nmcli(text: &str) -> HashMap<String, bool> {
     out
 }
 
+/// The address an interface's IPv6 connections should come from: a global one (see
+/// [`global_ipv6`]) that is ready and not deprecated, a temporary (privacy) one first
+/// as the system itself would pick, and only if the interface has an IPv6 gateway;
+/// otherwise IPv6 connections would fail.
+fn ipv6_source(i: &netdev::Interface) -> Option<Ipv6Addr> {
+    let flags = |n: usize| i.ipv6_addr_flags.get(n).copied().unwrap_or_default();
+    let addrs: Vec<(Ipv6Addr, Ipv6AddrFlags)> = i.ipv6_addrs().into_iter().enumerate().map(|(n, a)| (a, flags(n))).collect();
+    pick_ipv6(&addrs, i.gateway.as_ref().is_some_and(|g| !g.ipv6.is_empty()))
+}
+
+/// See [`ipv6_source`].
+fn pick_ipv6(addrs: &[(Ipv6Addr, Ipv6AddrFlags)], has_gateway: bool) -> Option<Ipv6Addr> {
+    if !has_gateway {
+        return None;
+    }
+    let usable: Vec<&(Ipv6Addr, Ipv6AddrFlags)> = addrs
+        .iter()
+        .filter(|(a, f)| is_global_v6(a) && !f.deprecated && !f.tentative && !f.duplicated)
+        .collect();
+    usable.iter().find(|(_, f)| f.temporary).or(usable.first()).map(|(a, _)| *a)
+}
+
+fn is_global_v6(a: &Ipv6Addr) -> bool {
+    a.segments()[0] & 0xe000 == 0x2000
+}
+
 /// An interface's global IPv6 addresses (2000::/3), now: the system adds and drops
 /// temporary ones as time goes by. Empty if it has none (or isn't there).
 pub fn global_ipv6(index: u32) -> Vec<Ipv6Addr> {
@@ -244,7 +286,7 @@ pub fn global_ipv6(index: u32) -> Vec<Ipv6Addr> {
         .into_iter()
         .filter(|i| i.index == index)
         .flat_map(|i| i.ipv6_addrs())
-        .filter(|a| a.segments()[0] & 0xe000 == 0x2000)
+        .filter(is_global_v6)
         .collect()
 }
 
@@ -288,6 +330,24 @@ mod tests {
     }
 
     #[test]
+    fn ipv6_comes_from_a_global_temporary_address_if_there_is_a_way_out() {
+        let a = |s: &str| s.parse::<Ipv6Addr>().unwrap();
+        let f = |temporary, deprecated| Ipv6AddrFlags { temporary, deprecated, ..Default::default() };
+        let stable = (a("2401:4900:adae:fdb:5e4c:bed0:5400:7799"), f(false, false));
+        let temp = (a("2401:4900:adae:fdb:1401:4cab:7736:292b"), f(true, false));
+        let old_temp = (a("2401:4900:adae:fdb:aaaa:bbbb:cccc:dddd"), f(true, true));
+        let link_local = (a("fe80::b1cf:3e8f:c43b:2520"), f(false, false));
+        let ula = (a("fd00::5"), f(true, false));
+        // The privacy address, as the system itself would choose, not a deprecated one.
+        assert_eq!(pick_ipv6(&[link_local, old_temp, stable, temp], true), Some(temp.0));
+        assert_eq!(pick_ipv6(&[link_local, stable, ula], true), Some(stable.0));
+        // Without an IPv6 gateway, or only local addresses: no IPv6.
+        assert_eq!(pick_ipv6(&[stable, temp], false), None);
+        assert_eq!(pick_ipv6(&[link_local, ula, old_temp], true), None);
+        assert_eq!(pick_ipv6(&[], true), None);
+    }
+
+    #[test]
     fn a_metered_network_makes_metered_links() {
         let info = LinkInfo {
             name: "Phone".into(),
@@ -301,8 +361,12 @@ mod tests {
             usable: true,
             reason: None,
             metered: Some(true),
+            ipv6: None,
         };
         assert!(info.link().unwrap().metered);
+        let v6 = "2001:db8::7".parse().unwrap();
+        assert_eq!(LinkInfo { ipv6: Some(v6), ..info.clone() }.link().unwrap().ipv6, Some(v6));
+        assert_eq!(info.link().unwrap().ipv6, None);
         for said in [Some(false), None] {
             assert!(!LinkInfo { metered: said, ..info.clone() }.link().unwrap().metered);
         }

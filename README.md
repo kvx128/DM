@@ -48,6 +48,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Connections per network adapt:** dm opens another connection only while it makes that network faster.
 - **Rate-limited servers are handled:** HTTP 429 back-off and per-address limits are detected, so a server that caps each connection still gets the most out of every network.
 - **Turn networks on and off** while downloading. Running downloads move to the remaining networks and carry on from where they were.
+- **IPv6 too:** on a network that has an IPv6 address and an IPv6 route, HTTP and HTTPS connections go over IPv6 to servers that have it, still pinned to that network, and over IPv4 if IPv6 hasn't connected within 300 ms. FTP, SFTP, proxies and Android stay on IPv4 for now.
 
 ### Safe and resumable
 

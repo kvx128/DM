@@ -16,3 +16,6 @@ librqbit = { path = "patches/librqbit" }
 librqbit-dualstack-sockets = { path = "patches/librqbit-dualstack-sockets" }
 # OpenSSL-free hashing on Android.
 librqbit-sha1-wrapper = { path = "patches/librqbit-sha1-wrapper" }
+# reqwest binds a client to one source address; this copy binds IPv4 and IPv6 each to
+# their own (`local_addresses`, marked "dm patch"). See docs/development/plan.md section 26.
+reqwest = { path = "patches/reqwest" }

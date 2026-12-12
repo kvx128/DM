@@ -29,6 +29,7 @@ fn link(name: &str, description: &str, ip: [u8; 4]) -> LinkInfo {
         usable: true,
         reason: None,
         metered: None,
+        ipv6: None,
     }
 }
 

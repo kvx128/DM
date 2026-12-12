@@ -122,6 +122,7 @@ fn two_networks() -> Discover {
                 usable: true,
                 reason: None,
                 metered: None,
+                ipv6: None,
             })
             .collect()
     })
@@ -1422,6 +1423,7 @@ async fn torrents_never_use_a_mobile_network() {
             usable: true,
             reason: None,
             metered: None,
+            ipv6: None,
         }]
     });
     let m = Manager::new(Handle::current(), phone_only, Some(d.join("state.json")), d.clone(), base());
@@ -1898,6 +1900,7 @@ async fn a_network_the_system_calls_metered_gets_no_extra_work() {
         usable: true,
         reason: None,
         metered,
+        ipv6: None,
     };
     let hotspot: Discover = Arc::new(move || vec![net("Hotspot", 1, Some(true))]);
     let m = Manager::new(Handle::current(), hotspot, Some(d.join("state.json")), d.clone(), base());
@@ -1944,6 +1947,7 @@ fn phone_tethers_are_recognised_on_every_system() {
         usable: true,
         reason: None,
         metered: None,
+        ipv6: None,
     };
     // Windows, Linux (by driver, or by name), macOS.
     assert!(looks_mobile(&info("Ethernet 2", "{GUID}", Some("Remote NDIS based Internet Sharing Device"))));

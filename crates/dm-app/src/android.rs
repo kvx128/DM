@@ -77,6 +77,8 @@ fn link_info(n: Network) -> LinkInfo {
         usable: reason.is_none(),
         reason,
         metered: n.metered,
+        // Android's connections go through dm's own proxy, IPv4 only so far.
+        ipv6: None,
     }
 }
 
