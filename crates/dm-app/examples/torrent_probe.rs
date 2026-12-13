@@ -8,7 +8,8 @@
 //!
 //! With `DM_ALSO=<ifIndex>:<ipv4>[:up]`, peers are also reached over that interface (a
 //! network that only downloads, unless `:up`), and each network's share is printed. One
-//! with no way out must carry no peer and no data.
+//! with no way out must carry no peer and no data. `DM_ALSO_ROOM=<bytes>` is the most
+//! that may be asked for over it (as a cap's room).
 
 use dm_app_lib::torrents::{self, Net, TorrentOptions};
 use librqbit::{AddTorrent, AddTorrentOptions};
@@ -42,7 +43,13 @@ async fn main() {
             ipv6: false,
         };
         println!("peers also over {path:?}");
+        let name = path.name.clone();
         session.dm_set_paths(vec![path]).unwrap();
+        if let Ok(room) = std::env::var("DM_ALSO_ROOM") {
+            let room: u64 = room.parse().unwrap();
+            println!("at most {room} bytes asked for over it");
+            session.dm_set_room(Some(&name), Some(room));
+        }
     }
     if !a[2].starts_with("magnet:") {
         let info = torrents::parse_meta(&std::fs::read(&a[2]).unwrap()).unwrap();
