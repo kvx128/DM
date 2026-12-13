@@ -1172,13 +1172,24 @@ struct PeerHandler {
 }
 
 impl PeerHandler {
+    /// dm patch: the network this peer is reached over.
+    fn dm_route(&self) -> &Arc<crate::stream_connect::DmRoute> {
+        self.dm_route
+            .get_or_init(|| self.state.shared.connector.dm_route(None).expect("own network"))
+    }
+
     /// dm patch: wait until the network this peer is reached over has room for `n`
-    /// more bytes (its cap's), and take it.
-    async fn dm_wait_for_room(&self, n: u64) {
-        let route = self
-            .dm_route
-            .get_or_init(|| self.state.shared.connector.dm_route(None).expect("own network"));
-        while !route.dm_take(n) {
+    /// more bytes (its cap's), and take it, doing `then` (the request's entry among
+    /// those in flight) while the room can't be set.
+    async fn dm_wait_for_room<T>(&self, n: u64, then: impl FnOnce() -> T) -> T {
+        let route = self.dm_route();
+        loop {
+            {
+                let _gate = route.gate.lock();
+                if route.dm_take(n) {
+                    return then();
+                }
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
@@ -1939,17 +1950,19 @@ impl PeerHandler {
                         .await?;
                 }
 
-                // dm patch: only what fits in its network's cap is asked for.
-                aframe!(self.dm_wait_for_room(request.length as u64)).await;
-
                 aframe!(self.wait_for_request_slot()).await;
 
-                match self
-                    .state
-                    .peers
-                    .with_live_mut(handle, "add chunk request", |live| {
-                        live.add_inflight_request(chunk)
-                    }) {
+                // dm patch: only what fits in its network's cap is asked for, its room
+                // taken as it enters those in flight (see `DmRoute::gate`).
+                match aframe!(self.dm_wait_for_room(request.length as u64, || {
+                    self.state
+                        .peers
+                        .with_live_mut(handle, "add chunk request", |live| {
+                            live.add_inflight_request(chunk)
+                        })
+                }))
+                .await
+                {
                     Some(true) => {}
                     Some(false) => {
                         // This request was already in-flight for this peer for this chunk.
@@ -2021,6 +2034,8 @@ impl PeerHandler {
             .fetch_add(piece.len() as u64, Ordering::Relaxed);
         // dm patch: and its network's.
         self.dm_bytes().down.fetch_add(piece.len() as u64, Ordering::Relaxed);
+        // Counted before it leaves those in flight (see `Session::dm_set_room`).
+        self.dm_route().dm_got(piece.len() as u64);
         self.counters.fetched_chunks.fetch_add(1, Ordering::Relaxed);
 
         let should_process = self

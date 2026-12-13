@@ -4412,6 +4412,62 @@ async fn a_capped_network_brings_a_torrent_no_more_than_its_room() {
     seed2.stop().await;
 }
 
+/// What came over a network and wasn't yet charged to its cap counts against the room
+/// the session is given: the room is worked out from a count taken a little earlier,
+/// and blocks arriving in between would otherwise be in neither (once, 13.7 KB past a
+/// cap). Here nothing is ever charged, so all of it counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_not_yet_charged_count_against_a_caps_room() {
+    let d = dir("t-uncharged");
+    let (bytes, seed, seed_addr, _, _) = seeder(&d).await;
+    let s = Session::new_with_opts(d.join("dl"), local_session_opts()).await.unwrap();
+    const FIRST: u64 = 1024 * 1024;
+    const ROOM: u64 = FIRST + 512 * 1024;
+    s.dm_set_room(None, Some(FIRST));
+    let h = s
+        .add_torrent(
+            AddTorrent::from_bytes(bytes),
+            Some(AddTorrentOptions {
+                output_folder: Some(d.join("dl").display().to_string()),
+                initial_peers: Some(vec![seed_addr]),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    let fetched = || h.live().map_or(0, |l| l.stats_snapshot().fetched_bytes);
+    // Until it stops (no more room), and stays stopped.
+    let settled = async |most: u64| {
+        let (mut last, mut since) = (u64::MAX, Instant::now());
+        let t = Instant::now();
+        loop {
+            let f = fetched();
+            assert!(f <= most, "no more than the room: {f} > {most}");
+            if f != last {
+                (last, since) = (f, Instant::now());
+            } else if f > 0 && since.elapsed() > Duration::from_millis(1500) {
+                return f;
+            }
+            assert!(t.elapsed() < Duration::from_secs(20), "it settled");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let first = settled(FIRST).await;
+    assert!(first > FIRST / 2, "it used the room: {first}");
+    // A bigger room, worked out as if what came hadn't: what came still counts.
+    s.dm_set_room(None, Some(ROOM));
+    let second = settled(ROOM).await;
+    assert!(second > first, "the room grew: {second}");
+    // The session's count is what a cap is charged, once.
+    let got = |v: Vec<(Option<String>, u64)>| v.into_iter().find(|(n, _)| n.is_none()).unwrap().1;
+    assert_eq!(got(s.dm_take_received()), second);
+    assert_eq!(got(s.dm_take_received()), 0);
+    s.stop().await;
+    seed.stop().await;
+}
+
 /// A network whose connections fail at once (here, from an address that isn't this
 /// computer's) gets five tries, then rests, and the torrents' own network takes the
 /// rest: otherwise, having the fewest connections open, it would be picked for nearly

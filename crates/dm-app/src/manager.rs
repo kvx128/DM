@@ -3562,13 +3562,24 @@ impl Manager {
             .collect()
     }
 
-    /// The room each capped network torrents use has left (None: the session's own
-    /// network; a room of None: no cap).
-    fn torrent_rooms(&self) -> Vec<(Option<String>, Option<u64>)> {
+    /// Charge each network's cap for what torrents received over it since last time,
+    /// as the session `s` (on network `own`) counts it, and give the session the room
+    /// each has left. Received bytes the cap wasn't charged for yet count against the
+    /// room in the session, so none slip through between a count and the room (as they
+    /// did when caps were charged from each torrent's own once-a-second count). Under
+    /// the lock, so the room set is never older than the charge.
+    fn charge_torrents(&self, s: &Session, own: &str) {
         let g = self.lock();
+        for (net, got) in s.dm_take_received() {
+            if let Some(c) = g.caps.get(net.as_deref().unwrap_or(own)) {
+                c.budget.spend(got);
+            }
+        }
         let room = |n: &str| g.caps.get(n).map(|c| c.budget.room());
-        let own = g.tnet.as_ref().map(|n| (None, room(&n.name)));
-        own.into_iter().chain(g.tpaths.iter().map(|p| (Some(p.name.clone()), room(&p.name)))).collect()
+        s.dm_set_room(None, room(own));
+        for p in &g.tpaths {
+            s.dm_set_room(Some(&p.name), room(&p.name));
+        }
     }
 
     fn pump_torrents(&self, g: &mut Inner, wait: Option<&str>) {
@@ -3593,13 +3604,13 @@ impl Manager {
             self.rt.spawn(async move {
                 let Some(m) = me.upgrade() else { return };
                 let sw = m.swarm.lock().await;
-                if let Some((_, s)) = &*sw {
+                if let Some((n, s)) = &*sw {
+                    // What came over a network about to go is charged first.
+                    m.charge_torrents(s, &n.name);
                     // The latest list, whatever order these tasks run in.
                     let p = m.lock().tpaths.clone();
                     let _ = s.dm_set_paths(p);
-                    for (net, room) in m.torrent_rooms() {
-                        s.dm_set_room(net.as_deref(), room);
-                    }
+                    m.charge_torrents(s, &n.name);
                 }
             });
         }
@@ -3701,12 +3712,13 @@ impl Manager {
             tick.tick().await;
             let snap = torrents::snapshot(&handle, &mut meter, &net.name);
             let Some(m) = me.upgrade() else { return Ok(()) };
+            // Caps charged for what came (after the snapshot: no less than it counts).
+            m.charge_torrents(&session, &net.name);
             match m.on_torrent(id, run, snap, || torrents::meta_bytes(&handle)) {
                 Next::Go => {
-                    // What each network's cap has room for: requests over it fit.
-                    for (net, room) in m.torrent_rooms() {
-                        session.dm_set_room(net.as_deref(), room);
-                    }
+                    // What each network's cap has room for, uploads charged too:
+                    // requests over it fit.
+                    m.charge_torrents(&session, &net.name);
                 }
                 Next::Stop => {
                     // Out of the session, so its files aren't held open.
@@ -3735,6 +3747,7 @@ impl Manager {
             if n == net {
                 return Ok(s.clone());
             }
+            self.charge_torrents(s, &n.name);
             s.stop().await;
             *sw = None;
             self.end_forward().await;
@@ -3748,9 +3761,7 @@ impl Manager {
         s.dm_set_encryption(self.lock().encryption);
         let paths = self.lock().tpaths.clone();
         s.dm_set_paths(paths).map_err(|e| format!("{e:#}"))?;
-        for (n, room) in self.torrent_rooms() {
-            s.dm_set_room(n.as_deref(), room);
-        }
+        self.charge_torrents(&s, &net.name);
         let port = s.listen_addr().map(|a| a.port());
         self.lock().listening = port;
         if let Some(port) = port {
@@ -3794,7 +3805,8 @@ impl Manager {
         if busy {
             return;
         }
-        if let Some((_, s)) = sw.take() {
+        if let Some((n, s)) = sw.take() {
+            self.charge_torrents(&s, &n.name);
             s.stop().await;
             self.end_forward().await;
         }
@@ -3856,7 +3868,6 @@ impl Manager {
         }
         j.done = s.done;
         // Each network it went over, the session's own first.
-        let before: Vec<u64> = s.nets.iter().map(|n| used.get(&n.name).copied().unwrap_or(0)).collect();
         j.nets = s
             .nets
             .iter()
@@ -3868,14 +3879,14 @@ impl Manager {
         j.count_nets(used);
         let total = j.total;
         let t = j.t.as_mut().expect("torrent");
-        // A cap counts both ways: a carrier charges for uploads too.
+        // A cap counts both ways: a carrier charges for uploads too. What came is
+        // charged from the session's own count (`charge_torrents`), what went from here.
         let mut out_of_data = false;
-        for (n, b) in s.nets.iter().zip(before) {
-            let down = used.get(&n.name).copied().unwrap_or(0).saturating_sub(b);
+        for n in &s.nets {
             let last = t.run_up_nets.insert(n.name.clone(), n.up).unwrap_or(0);
             let up = n.up.saturating_sub(last);
             if let Some(c) = caps.get(&n.name) {
-                c.budget.spend(down + up);
+                c.budget.spend(up);
                 out_of_data |= c.reached();
             }
         }

@@ -623,17 +623,34 @@ impl Session {
 
     /// dm patch: how many more bytes torrents may receive over a network (None: the
     /// session's own), its cap's room; None for no limit. What is already asked for and
-    /// not yet received counts against it, and a block is only asked for when it fits,
-    /// so a cap isn't overshot by requests in flight. Call it again as the room changes.
+    /// not yet received counts against it, and so does what was received and not yet
+    /// taken by [`Session::dm_take_received`] (the room can't have been charged for
+    /// it); a block is only asked for when it fits. So a cap isn't overshot by requests
+    /// in flight, or by blocks that came while the room was worked out. Call it again
+    /// as the room changes.
     pub fn dm_set_room(&self, network: Option<&str>, room: Option<u64>) {
         let Some(r) = self.connector.dm_route(network) else {
             return;
         };
+        let _gate = r.gate.lock();
+        // In flight first, then received: a block counts in received before it leaves
+        // those in flight, so one arriving meanwhile counts twice, never not at all.
         let pending: u64 = self.with_torrents(|ts| {
             ts.filter_map(|(_, t)| t.live().map(|l| l.dm_net_inflight(network)))
                 .sum()
         });
-        r.dm_set_room(room.map(|room| room.saturating_sub(pending)));
+        let unseen = r.dm_unreported();
+        r.dm_set_room(room.map(|room| room.saturating_sub(pending).saturating_sub(unseen)));
+    }
+
+    /// dm patch: the bytes torrents received over each network (None: the session's
+    /// own) since the last call, as the session counts them: what a cap is charged.
+    pub fn dm_take_received(&self) -> Vec<(Option<String>, u64)> {
+        self.connector
+            .dm_routes()
+            .iter()
+            .map(|r| (r.name().map(str::to_owned), r.dm_report()))
+            .collect()
     }
 
     pub fn dm_encryption(&self) -> crate::dm_mse::DmEncryption {

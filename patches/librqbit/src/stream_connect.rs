@@ -167,6 +167,14 @@ pub struct DmRoute {
     /// limit). See [`Session::dm_set_room`](crate::Session::dm_set_room).
     asked: AtomicU64,
     limit: AtomicU64,
+    /// Bytes received from peers over it so far, and how many of them dm has been told
+    /// of (and charged its cap for): the rest still count against the room.
+    got: AtomicU64,
+    reported: AtomicU64,
+    /// Held while room is taken and the request entered among those in flight, and
+    /// while the room is set: a request is then always either in `asked` before the
+    /// room was set, or in flight when it was, never counted as neither.
+    pub(crate) gate: parking_lot::Mutex<()>,
     /// Connections that failed in a row, and until when (ms after `DM_EPOCH`) it rests:
     /// a network whose connections fail at once (no way out) would otherwise have the
     /// fewest open, and be picked for nearly every new one.
@@ -201,6 +209,9 @@ impl DmRoute {
             cancel: CancellationToken::new(),
             asked: AtomicU64::new(0),
             limit: AtomicU64::new(u64::MAX),
+            got: AtomicU64::new(0),
+            reported: AtomicU64::new(0),
+            gate: parking_lot::Mutex::new(()),
             fails: Default::default(),
             resting_until: AtomicU64::new(0),
         }
@@ -234,6 +245,23 @@ impl DmRoute {
                 Err(now) => a = now,
             }
         }
+    }
+
+    /// `n` bytes came from a peer over it.
+    pub(crate) fn dm_got(&self, n: u64) {
+        self.got.fetch_add(n, Ordering::AcqRel);
+    }
+
+    /// The bytes received over it that dm hasn't been told of yet; told of them now.
+    pub(crate) fn dm_report(&self) -> u64 {
+        let got = self.got.load(Ordering::Acquire);
+        got.saturating_sub(self.reported.swap(got, Ordering::AcqRel))
+    }
+
+    /// The bytes received over it that dm hasn't been told of yet.
+    pub(crate) fn dm_unreported(&self) -> u64 {
+        let reported = self.reported.load(Ordering::Acquire);
+        self.got.load(Ordering::Acquire).saturating_sub(reported)
     }
 
     /// From now on, `room` more bytes may be asked for (None: no limit).
@@ -341,6 +369,13 @@ impl StreamConnector {
             None => Some(self.dm_own.clone()),
             Some(n) => self.dm_paths.load().iter().find(|r| r.name() == Some(n)).cloned(),
         }
+    }
+
+    /// dm patch: every network connections may go out of now, the session's own first.
+    pub(crate) fn dm_routes(&self) -> Vec<Arc<DmRoute>> {
+        let mut v = vec![self.dm_own.clone()];
+        v.extend(self.dm_paths.load().iter().cloned());
+        v
     }
 
     /// dm patch: the networks a connection to `addr` could go out of now, the
