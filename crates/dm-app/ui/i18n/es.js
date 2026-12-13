@@ -285,6 +285,13 @@ dmCatalogue("es", {
 "Name": "Nombre",
 "Network": "Red",
 "Networks": "Redes",
+"Networks: {name}": "Redes: {name}",
+"Networks: {n} torrents": {
+"one": "Redes: {n} torrent",
+"many": "Redes: {n} torrents",
+"other": "Redes: {n} torrents"
+},
+"Networks…": "Redes…",
 "New address of the same file": "Nueva dirección del mismo archivo",
 "New download rule": "Nueva regla de descarga",
 "New name": "Nombre nuevo",
@@ -341,6 +348,7 @@ dmCatalogue("es", {
 "Paused": "En pausa",
 "Peer": "Par",
 "Peers": "Pares",
+"Peers are reached over the networks ticked. The torrents' own network is always used: trackers, the DHT and peers that connect in come over it. A network turned off isn't used whatever is ticked, nor a metered one unless Settings lets torrents use metered networks.": "Se llega a los pares por las redes marcadas. La red de los torrents siempre se usa: por ella llegan los trackers, la DHT y los pares que se conectan. Una red desactivada no se usa aunque esté marcada, ni una de uso medido salvo que Configuración deje a los torrents usar redes de uso medido.",
 "Peers are told of all pieces again": "Se vuelve a informar a los pares de todas las piezas",
 "Peers at its addresses are neither connected to nor taken in (P2P, eMule .dat, CIDR or one address a line; gzipped too). A list from the web is fetched over the torrents' network, and again each week.": "Con los pares de sus direcciones no se conecta ni se les acepta (P2P, .dat de eMule, CIDR o una dirección por línea; también en gzip). Una lista de la web se descarga por la red de los torrents, y otra vez cada semana.",
 "Peers getting it": "Pares que lo están recibiendo",
@@ -765,6 +773,7 @@ dmCatalogue("es", {
 "{name}: {reason}": "{name}: {reason}",
 "{name}: {rule}": "{name}: {rule}",
 "{network} (download only)": "{network} (solo descarga)",
+"{network} (the torrents' own: always used)": "{network} (la de los torrents: siempre se usa)",
 "{network}: {speed}, {n} conn": {
 "one": "{network}: {speed}, {n} conex.",
 "many": "{network}: {speed}, {n} de conex.",

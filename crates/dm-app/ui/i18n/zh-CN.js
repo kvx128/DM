@@ -275,6 +275,11 @@ dmCatalogue("zh-CN", {
 "Name": "名称",
 "Network": "网络",
 "Networks": "网络",
+"Networks: {name}": "网络：{name}",
+"Networks: {n} torrents": {
+"other": "网络：{n} 个种子"
+},
+"Networks…": "网络…",
 "New address of the same file": "同一文件的新地址",
 "New download rule": "新建下载规则",
 "New name": "新名称",
@@ -331,6 +336,7 @@ dmCatalogue("zh-CN", {
 "Paused": "已暂停",
 "Peer": "节点",
 "Peers": "节点",
+"Peers are reached over the networks ticked. The torrents' own network is always used: trackers, the DHT and peers that connect in come over it. A network turned off isn't used whatever is ticked, nor a metered one unless Settings lets torrents use metered networks.": "通过勾选的网络连接节点。种子的网络始终使用：Tracker、DHT 和连入的节点都经由它。已关闭的网络即使勾选也不使用；按流量计费的网络只有在设置允许种子使用时才使用。",
 "Peers are told of all pieces again": "重新向节点告知所有分块",
 "Peers at its addresses are neither connected to nor taken in (P2P, eMule .dat, CIDR or one address a line; gzipped too). A list from the web is fetched over the torrents' network, and again each week.": "既不连接也不接受这些地址的节点（P2P、eMule .dat、CIDR 或每行一个地址；也支持 gzip 压缩）。网上的列表经由种子所用网络获取，并每周更新。",
 "Peers getting it": "正在获取它的节点",
@@ -727,6 +733,7 @@ dmCatalogue("zh-CN", {
 "{name}: {reason}": "{name}：{reason}",
 "{name}: {rule}": "{name}：{rule}",
 "{network} (download only)": "{network}（仅下载）",
+"{network} (the torrents' own: always used)": "{network}（种子的网络：始终使用）",
 "{network}: {speed}, {n} conn": {
 "other": "{network}：{speed}，{n} 个连接"
 },

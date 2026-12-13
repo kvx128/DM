@@ -275,6 +275,11 @@ dmCatalogue("id", {
 "Name": "Nama",
 "Network": "Jaringan",
 "Networks": "Jaringan",
+"Networks: {name}": "Jaringan: {name}",
+"Networks: {n} torrents": {
+"other": "Jaringan: {n} torrent"
+},
+"Networks…": "Jaringan…",
 "New address of the same file": "Alamat baru untuk berkas yang sama",
 "New download rule": "Aturan unduhan baru",
 "New name": "Nama baru",
@@ -331,6 +336,7 @@ dmCatalogue("id", {
 "Paused": "Dijeda",
 "Peer": "Peer",
 "Peers": "Peer",
+"Peers are reached over the networks ticked. The torrents' own network is always used: trackers, the DHT and peers that connect in come over it. A network turned off isn't used whatever is ticked, nor a metered one unless Settings lets torrents use metered networks.": "Peer dihubungi lewat jaringan yang dicentang. Jaringan torrent selalu dipakai: tracker, DHT, dan peer yang tersambung masuk lewat jaringan itu. Jaringan yang dimatikan tidak dipakai walau dicentang, begitu pula jaringan terukur kecuali Pengaturan mengizinkan torrent memakai jaringan terukur.",
 "Peers are told of all pieces again": "Peer diberi tahu semua bagian lagi",
 "Peers at its addresses are neither connected to nor taken in (P2P, eMule .dat, CIDR or one address a line; gzipped too). A list from the web is fetched over the torrents' network, and again each week.": "Peer di alamat ini tidak dihubungi dan tidak diterima (P2P, eMule .dat, CIDR, atau satu alamat per baris; juga dalam gzip). Daftar dari web diambil lewat jaringan torrent, dan lagi tiap minggu.",
 "Peers getting it": "Peer yang sedang mengambilnya",
@@ -727,6 +733,7 @@ dmCatalogue("id", {
 "{name}: {reason}": "{name}: {reason}",
 "{name}: {rule}": "{name}: {rule}",
 "{network} (download only)": "{network} (hanya mengunduh)",
+"{network} (the torrents' own: always used)": "{network} (jaringan torrent: selalu dipakai)",
 "{network}: {speed}, {n} conn": {
 "other": "{network}: {speed}, {n} kon."
 },

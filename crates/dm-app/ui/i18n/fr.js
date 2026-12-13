@@ -285,6 +285,13 @@ dmCatalogue("fr", {
 "Name": "Nom",
 "Network": "Réseau",
 "Networks": "Réseaux",
+"Networks: {name}": "Réseaux : {name}",
+"Networks: {n} torrents": {
+"one": "Réseaux : {n} torrent",
+"many": "Réseaux : {n} torrents",
+"other": "Réseaux : {n} torrents"
+},
+"Networks…": "Réseaux…",
 "New address of the same file": "Nouvelle adresse du même fichier",
 "New download rule": "Nouvelle règle de téléchargement",
 "New name": "Nouveau nom",
@@ -341,6 +348,7 @@ dmCatalogue("fr", {
 "Paused": "En pause",
 "Peer": "Pair",
 "Peers": "Pairs",
+"Peers are reached over the networks ticked. The torrents' own network is always used: trackers, the DHT and peers that connect in come over it. A network turned off isn't used whatever is ticked, nor a metered one unless Settings lets torrents use metered networks.": "Les pairs sont joints par les réseaux cochés. Le réseau des torrents est toujours utilisé : les trackers, la DHT et les pairs qui se connectent passent par lui. Un réseau désactivé n'est pas utilisé même coché, ni une connexion limitée, sauf si les paramètres laissent les torrents utiliser les connexions limitées.",
 "Peers are told of all pieces again": "Toutes les pièces sont de nouveau annoncées aux pairs",
 "Peers at its addresses are neither connected to nor taken in (P2P, eMule .dat, CIDR or one address a line; gzipped too). A list from the web is fetched over the torrents' network, and again each week.": "Les pairs à ces adresses ne sont ni contactés ni acceptés (P2P, .dat d'eMule, CIDR ou une adresse par ligne ; aussi en gzip). Une liste venant du web est récupérée par le réseau des torrents, puis chaque semaine.",
 "Peers getting it": "Pairs qui le reçoivent",
@@ -765,6 +773,7 @@ dmCatalogue("fr", {
 "{name}: {reason}": "{name} : {reason}",
 "{name}: {rule}": "{name} : {rule}",
 "{network} (download only)": "{network} (téléchargement seul)",
+"{network} (the torrents' own: always used)": "{network} (celui des torrents : toujours utilisé)",
 "{network}: {speed}, {n} conn": {
 "one": "{network} : {speed}, {n} conn.",
 "many": "{network} : {speed}, {n} de conn.",

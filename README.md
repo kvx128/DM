@@ -119,7 +119,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Fast resume:** after a restart a torrent checks a sample of its pieces, not every file, and the DHT's nodes are remembered.
 - **Download and upload speed limits**, for all torrents and for each one.
 - **A fixed port**, if you want one, which dm asks the router to forward (UPnP, PCP or NAT-PMP), on the torrents' network only.
-- **Torrents over every network:** one network that isn't metered keeps the torrents' listener, DHT and trackers, and peers are spread over the others too, each connection going out of its own network. Metered networks and phone connections carry no torrent traffic unless you allow it in Settings; then torrents only download over them (peers there are never uploaded to), and only ask for what fits in the network's cap, so the cap isn't overshot.
+- **Torrents over every network:** one network that isn't metered keeps the torrents' listener, DHT and trackers, and peers are spread over the others too, each connection going out of its own network. Metered networks and phone connections carry no torrent traffic unless you allow it in Settings; then torrents only download over them (peers there are never uploaded to), and only ask for what fits in the network's cap, so the cap isn't overshot. Each torrent can leave networks out (right-click → Networks…); the torrents' own network is always used.
 - On Windows, the installer makes `.torrent` files and magnet links open in dm. What opened them before is restored on uninstall.
 
 ### Browser integration

@@ -4325,6 +4325,67 @@ async fn a_network_turned_off_drops_its_torrent_peers() {
     assert!(m.view().torrent_also.is_empty());
 }
 
+/// A torrent can leave a network out while it runs: its peers there are dropped at
+/// once and those on the torrents' own network stay. The network stays on for other
+/// torrents, and the choice is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_can_leave_a_network_out_while_it_runs() {
+    let (m, id, mut rx, d) = sharing_dm("t-leave-out", nets_by_address("net-b", None), false, Duration::from_secs(8)).await;
+    wait_for("a peer on each network", || {
+        let nets: Vec<(String, usize)> = job(&m, id).nets.iter().map(|n| (n.name.clone(), n.connections)).collect();
+        nets == [("net-a".to_string(), 1), ("net-b".to_string(), 1)]
+    })
+    .await;
+    let at = Instant::now();
+    m.set_torrent_nets(&[id], vec!["net-b".into(), " ".into(), "net-b".into()]).unwrap();
+    assert_eq!(job(&m, id).torrent.unwrap().nets_off, vec!["net-b".to_string()]);
+    let seen = both(&mut rx).await;
+    assert_eq!(seen[0].closed_after, None, "net-a's peer stays: {:?}", seen[0]);
+    assert!(seen[1].closed_after.is_some(), "net-b's peer is dropped: {:?}", seen[1]);
+    assert!(at.elapsed() < Duration::from_secs(8));
+    assert_eq!(m.view().torrent_also.len(), 1, "net-b is still on for torrents");
+    let saved = std::fs::read_to_string(d.join("state.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert!(saved.to_string().contains(r#""nets_off":["net-b"]"#), "kept");
+    assert!(m.set_torrent_nets(&[id + 1000], vec![]).is_err());
+}
+
+/// Left out from the start (chosen while paused), a network brings the torrent
+/// nothing: every byte comes over the torrents' own network.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_network_left_out_brings_a_torrent_nothing() {
+    let d = dir("t-left-out");
+    let (bytes, seed, seed_addr, a, b) = seeder(&d).await;
+    let (seed2, seed2_addr) = second_seeder(&d, &bytes).await;
+    let m = Manager::new(Handle::current(), nets_by_address("net-b", None), Some(d.join("state.json")), d.clone(), base());
+    m.set_torrent_options(local_torrents(vec![seed_addr, seed2_addr]));
+    let dl = d.join("dl");
+    let id = m
+        .add_torrent(NewTorrent {
+            source: Source { bytes: Some(bytes.to_vec()), ..Default::default() },
+            folder: Some(dl.display().to_string()),
+            only_files: None,
+            seed_ratio: 0.0,
+            seed_time: None,
+            paused: true,
+        })
+        .unwrap();
+    m.set_torrent_nets(&[id], vec!["net-b".into()]).unwrap();
+    m.resume(id);
+    wait_for("torrent downloaded", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(dl.join("movie").join("a.bin")).unwrap(), a);
+    assert_eq!(std::fs::read(dl.join("movie").join("b.bin")).unwrap(), b);
+    let v = m.view();
+    let used = |n: &str| v.networks.iter().find(|x| x.name == n).unwrap().used;
+    assert_eq!(used("net-b"), 0, "nothing over the network left out");
+    assert!(used("net-a") >= 4 * 1024 * 1024);
+    // Not even a connection: a network is listed for a torrent from its first one.
+    let nets: Vec<String> = job(&m, id).nets.iter().map(|n| n.name.clone()).collect();
+    assert_eq!(nets, ["net-a"], "no peer was reached over net-b");
+    seed.stop().await;
+    seed2.stop().await;
+}
+
 /// Over a capped network torrents ask for no more than its cap has room for: requests
 /// in flight included, so the cap isn't overshot; the rest comes over the other one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

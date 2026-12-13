@@ -344,8 +344,9 @@ impl StreamConnector {
     }
 
     /// dm patch: the networks a connection to `addr` could go out of now, the
-    /// session's own first.
-    fn dm_routes_for(&self, addr: SocketAddr) -> Vec<Arc<DmRoute>> {
+    /// session's own first; of the others, only those `allow` takes (a torrent's
+    /// choice).
+    fn dm_routes_for(&self, addr: SocketAddr, allow: &dyn Fn(&DmRoute) -> bool) -> Vec<Arc<DmRoute>> {
         let mut v = vec![self.dm_own.clone()];
         // Through a proxy, or without TCP (the others are TCP only), only its own.
         if self.proxy_config.is_none() && self.enable_tcp {
@@ -355,6 +356,7 @@ impl StreamConnector {
                     .iter()
                     .filter(|r| !addr.is_ipv6() || r.path.as_ref().is_some_and(|p| p.ipv6))
                     .filter(|r| !r.resting())
+                    .filter(|r| allow(r))
                     .cloned(),
             );
         }
@@ -363,8 +365,8 @@ impl StreamConnector {
 
     /// dm patch: the network a new connection to `addr` goes out of: the one with the
     /// fewest connections open, taking turns among equals.
-    pub(crate) fn dm_pick(&self, addr: SocketAddr) -> DmLease {
-        let routes = self.dm_routes_for(addr);
+    pub(crate) fn dm_pick(&self, addr: SocketAddr, allow: &dyn Fn(&DmRoute) -> bool) -> DmLease {
+        let routes = self.dm_routes_for(addr, allow);
         let turn = self.dm_turn.fetch_add(1, Ordering::Relaxed);
         let n = routes.len();
         let pick = (0..n)

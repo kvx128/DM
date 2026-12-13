@@ -424,6 +424,8 @@ pub struct TorrentView {
     pub limits: SpeedLimits,
     /// Super-seeding (while it has every piece).
     pub super_seed: bool,
+    /// Networks its peers aren't reached over (the torrents' own is always used).
+    pub nets_off: Vec<String>,
     /// Its files are being moved to another folder.
     pub moving: bool,
     /// Why the last move failed.
@@ -693,6 +695,8 @@ struct SavedTorrent {
     uploaded: u64,
     #[serde(default)]
     super_seed: bool,
+    #[serde(default)]
+    nets_off: Vec<String>,
 }
 
 /// A stopped run's counts, so its last report still adds what came in since.
@@ -814,6 +818,9 @@ struct Tor {
     limits: SpeedLimits,
     /// Super-seeding while it has every piece.
     super_seed: bool,
+    /// Networks its peers aren't reached over (by name; the torrents' own is always
+    /// used).
+    nets_off: Vec<String>,
     /// The folder to move to once it has stopped; moving now; why a move failed.
     move_to: Option<PathBuf>,
     moving: bool,
@@ -853,6 +860,7 @@ impl Tor {
             piece_count: 0,
             limits: SpeedLimits::default(),
             super_seed: false,
+            nets_off: Vec::new(),
             move_to: None,
             moving: false,
             move_error: None,
@@ -1063,6 +1071,7 @@ impl Job {
             checking: t.checking && running,
             limits: t.limits,
             super_seed: t.super_seed,
+            nets_off: t.nets_off.clone(),
             moving: t.moving || t.move_to.is_some(),
             move_error: t.move_error.clone(),
         })
@@ -1357,6 +1366,7 @@ impl Manager {
                     priority: st.priority,
                     limits: st.limits,
                     super_seed: st.super_seed,
+                    nets_off: st.nets_off,
                     uploaded: st.uploaded,
                     ..Tor::new(
                         &Info {
@@ -2554,6 +2564,46 @@ impl Manager {
         Ok(())
     }
 
+    /// The networks some torrents' peers aren't reached over (by name). The torrents'
+    /// own network is always used: trackers, the DHT and peers that connect in come
+    /// over it. Running ones drop their peers on a network newly left out.
+    pub fn set_torrent_nets(&self, ids: &[u64], off: Vec<String>) -> Result<(), String> {
+        let mut off: Vec<String> = off.into_iter().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect();
+        off.sort();
+        off.dedup();
+        let mut g = self.lock();
+        if !ids.iter().all(|id| g.jobs.iter().any(|j| j.id == *id && j.t.is_some())) {
+            return Err("Only torrents have networks to choose".into());
+        }
+        let mut running = Vec::new();
+        for j in g.jobs.iter_mut().filter(|j| ids.contains(&j.id)) {
+            let t = j.t.as_mut().expect("checked");
+            t.nets_off = off.clone();
+            if j.task.is_some() {
+                running.push((j.id, t.info_hash.clone()));
+            }
+        }
+        self.save(&mut g);
+        drop(g);
+        if !running.is_empty() {
+            let me = self.me.clone();
+            self.rt.spawn(async move {
+                let Some(m) = me.upgrade() else { return };
+                let sw = m.swarm.lock().await;
+                let Some((_, s)) = &*sw else { return };
+                for (id, hash) in running {
+                    let Ok(h) = librqbit_core::hash_id::Id20::from_str(&hash) else { continue };
+                    // The newest choice, should two changes cross.
+                    let Some(off) = m.lock().jobs.iter().find(|j| j.id == id).and_then(|j| j.t.as_ref()).map(|t| t.nets_off.clone()) else { continue };
+                    if let Some(handle) = s.get(h.into()) {
+                        handle.dm_set_nets_off(off);
+                    }
+                }
+            });
+        }
+        Ok(())
+    }
+
     /// What to do once nothing is left to download (once).
     pub fn set_when_done(&self, w: WhenDone) {
         self.lock().when_done = w;
@@ -3601,6 +3651,7 @@ impl Manager {
             dm_trackers: Some(t.trackers.clone()),
             ratelimits: t.limits.config(),
             dm_super_seed: t.super_seed,
+            dm_nets_off: t.nets_off.clone(),
             ..Default::default()
         };
         // Asked to check every file: what fast resume noted goes first. (A stopped
@@ -3989,6 +4040,7 @@ impl Manager {
                         limits: t.limits,
                         uploaded: t.uploaded(),
                         super_seed: t.super_seed,
+                        nets_off: t.nets_off.clone(),
                     }),
                 })
                 .collect(),

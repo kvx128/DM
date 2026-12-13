@@ -285,6 +285,13 @@ dmCatalogue("pt-BR", {
 "Name": "Nome",
 "Network": "Rede",
 "Networks": "Redes",
+"Networks: {name}": "Redes: {name}",
+"Networks: {n} torrents": {
+"one": "Redes: {n} torrent",
+"many": "Redes: {n} torrents",
+"other": "Redes: {n} torrents"
+},
+"Networks…": "Redes…",
 "New address of the same file": "Novo endereço do mesmo arquivo",
 "New download rule": "Nova regra de download",
 "New name": "Novo nome",
@@ -341,6 +348,7 @@ dmCatalogue("pt-BR", {
 "Paused": "Pausado",
 "Peer": "Par",
 "Peers": "Pares",
+"Peers are reached over the networks ticked. The torrents' own network is always used: trackers, the DHT and peers that connect in come over it. A network turned off isn't used whatever is ticked, nor a metered one unless Settings lets torrents use metered networks.": "Os pares são alcançados pelas redes marcadas. A rede dos torrents é sempre usada: os trackers, a DHT e os pares que se conectam chegam por ela. Uma rede desligada não é usada mesmo marcada, nem uma limitada, a menos que as Configurações deixem os torrents usarem redes limitadas.",
 "Peers are told of all pieces again": "Os pares são informados de todas as peças de novo",
 "Peers at its addresses are neither connected to nor taken in (P2P, eMule .dat, CIDR or one address a line; gzipped too). A list from the web is fetched over the torrents' network, and again each week.": "Pares nesses endereços não são conectados nem aceitos (P2P, .dat do eMule, CIDR ou um endereço por linha; também em gzip). Uma lista da web é baixada pela rede dos torrents, e de novo a cada semana.",
 "Peers getting it": "Pares que estão recebendo",
@@ -765,6 +773,7 @@ dmCatalogue("pt-BR", {
 "{name}: {reason}": "{name}: {reason}",
 "{name}: {rule}": "{name}: {rule}",
 "{network} (download only)": "{network} (só baixa)",
+"{network} (the torrents' own: always used)": "{network} (a dos torrents: sempre usada)",
 "{network}: {speed}, {n} conn": {
 "one": "{network}: {speed}, {n} conex.",
 "many": "{network}: {speed}, {n} de conex.",

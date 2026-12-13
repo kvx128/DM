@@ -230,6 +230,10 @@ pub struct TorrentStateLive {
     /// dm patch: bytes each way over each network ("" for the session's own).
     dm_net_bytes: Mutex<std::collections::HashMap<String, Arc<DmNetBytes>>>,
 
+    /// dm patch: per network (of the session's others), cancelled when the torrent
+    /// leaves it out (see `ManagedTorrent::dm_set_nets_off`).
+    dm_net_left: Mutex<std::collections::HashMap<String, CancellationToken>>,
+
     ratelimit_upload_tx: tokio::sync::mpsc::UnboundedSender<(
         tokio::sync::mpsc::UnboundedSender<WriterRequest>,
         ChunkInfo,
@@ -313,6 +317,7 @@ impl TorrentStateLive {
                 .map(|_| RwLock::new(()))
                 .collect(),
             dm_net_bytes: Default::default(),
+            dm_net_left: Default::default(),
             dm_offers: Mutex::new(DmOffers {
                 count: vec![0; lengths.total_pieces() as usize],
                 by_peer: Default::default(),
@@ -804,6 +809,38 @@ impl TorrentStateLive {
             .sum()
     }
 
+    /// dm patch: whether peers may be reached over the network `net` (one of the
+    /// session's others).
+    fn dm_net_allowed(&self, net: &str) -> bool {
+        !self.shared.dm_nets_off.load().iter().any(|n| n == net)
+    }
+
+    /// dm patch: cancelled when the torrent leaves the network `net` out.
+    fn dm_net_left_token(&self, net: &str) -> CancellationToken {
+        let t = self
+            .dm_net_left
+            .lock()
+            .entry(net.to_owned())
+            .or_insert_with(|| self.cancellation_token.child_token())
+            .clone();
+        // Left out between the pick and now: closed at once.
+        if !self.dm_net_allowed(net) {
+            t.cancel();
+        }
+        t
+    }
+
+    /// dm patch: the networks left out changed; close the peers on those.
+    pub(crate) fn dm_nets_changed(&self) {
+        let off = self.shared.dm_nets_off.load();
+        let mut g = self.dm_net_left.lock();
+        for n in off.iter() {
+            if let Some(t) = g.remove(n) {
+                t.cancel();
+            }
+        }
+    }
+
     fn dm_bytes_for(&self, net: &str) -> Arc<DmNetBytes> {
         self.dm_net_bytes.lock().entry(net.to_owned()).or_default().clone()
     }
@@ -1164,6 +1201,14 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         self.dm_upload.store(route.upload(), Ordering::Relaxed);
         // Listed from the first connection, before any data.
         self.dm_bytes();
+    }
+
+    fn dm_allows(&self, route: &crate::stream_connect::DmRoute) -> bool {
+        route.name().is_none_or(|n| self.state.dm_net_allowed(n))
+    }
+
+    fn dm_left_out(&self) -> Option<CancellationToken> {
+        self.dm_net.get().map(|n| self.state.dm_net_left_token(n))
     }
 
     fn on_connected(&self, connection_time: Duration) {

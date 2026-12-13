@@ -290,6 +290,14 @@ dmCatalogue("ru", {
 "Name": "Имя",
 "Network": "Сеть",
 "Networks": "Сети",
+"Networks: {name}": "Сети: {name}",
+"Networks: {n} torrents": {
+"one": "Сети: {n} торрент",
+"few": "Сети: {n} торрента",
+"many": "Сети: {n} торрентов",
+"other": "Сети: {n} торрента"
+},
+"Networks…": "Сети…",
 "New address of the same file": "Новый адрес того же файла",
 "New download rule": "Новое правило загрузки",
 "New name": "Новое имя",
@@ -346,6 +354,7 @@ dmCatalogue("ru", {
 "Paused": "На паузе",
 "Peer": "Пир",
 "Peers": "Пиры",
+"Peers are reached over the networks ticked. The torrents' own network is always used: trackers, the DHT and peers that connect in come over it. A network turned off isn't used whatever is ticked, nor a metered one unless Settings lets torrents use metered networks.": "К пирам подключаются через отмеченные сети. Сеть торрентов используется всегда: через неё идут трекеры, DHT и входящие пиры. Выключенная сеть не используется, даже если отмечена, а лимитная — только если настройки разрешают торрентам лимитные сети.",
 "Peers are told of all pieces again": "Пирам снова сообщается обо всех частях",
 "Peers at its addresses are neither connected to nor taken in (P2P, eMule .dat, CIDR or one address a line; gzipped too). A list from the web is fetched over the torrents' network, and again each week.": "С пирами по этим адресам нет ни подключения, ни приёма (P2P, .dat от eMule, CIDR или по адресу в строке; также в gzip). Список из интернета берётся через сеть торрентов и обновляется каждую неделю.",
 "Peers getting it": "Пиры, которые это скачивают",
@@ -784,6 +793,7 @@ dmCatalogue("ru", {
 "{name}: {reason}": "{name}: {reason}",
 "{name}: {rule}": "{name}: {rule}",
 "{network} (download only)": "{network} (только загрузка)",
+"{network} (the torrents' own: always used)": "{network} (сеть торрентов: используется всегда)",
 "{network}: {speed}, {n} conn": {
 "one": "{network}: {speed}, {n} соед.",
 "few": "{network}: {speed}, {n} соед.",

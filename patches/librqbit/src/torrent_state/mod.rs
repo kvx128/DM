@@ -200,6 +200,9 @@ pub struct ManagedTorrentShared {
 
     /// dm patch: super-seeding, while every piece is here (see `dm_set_super_seed`).
     pub(crate) dm_super_seed: std::sync::atomic::AtomicBool,
+
+    /// dm patch: networks peers aren't reached over (see `dm_set_nets_off`).
+    pub(crate) dm_nets_off: arc_swap::ArcSwap<Vec<String>>,
 }
 
 impl ManagedTorrentShared {
@@ -650,6 +653,17 @@ impl ManagedTorrent {
     /// this one. Peers already connected keep what they were told.
     pub fn dm_set_super_seed(&self, on: bool) {
         self.shared.dm_super_seed.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// dm patch: the networks (by `DmPath::name`) this torrent's peers aren't reached
+    /// over. Peers already connected over one of them are dropped. The session's own
+    /// network can't be left out: trackers, the DHT and peers that connect in all
+    /// come over it.
+    pub fn dm_set_nets_off(&self, names: Vec<String>) {
+        self.shared.dm_nets_off.store(Arc::new(names));
+        if let Some(live) = self.live() {
+            live.dm_nets_changed();
+        }
     }
 
     /// dm patch: change the torrent's own speed limits while it runs (it starts with

@@ -1134,6 +1134,59 @@ $("seed-form").addEventListener("submit", async (e) => {
   }
 });
 
+// The networks some torrents reach peers over: every one but those left out. The
+// torrents' own network is always used.
+function openTorrentNets(js) {
+  const box = $("tnets-list");
+  box.replaceChildren();
+  const own = view.torrent_network;
+  if (own) {
+    const l = el("label", "check");
+    const c = el("input");
+    c.type = "checkbox";
+    c.checked = true;
+    c.disabled = true;
+    l.append(c, ` ${t("{network} (the torrents' own: always used)", { network: own })}`);
+    box.append(l);
+  }
+  for (const n of view.networks || []) {
+    if (n.name === own) continue;
+    const k = js.filter((j) => (j.nets_off || []).includes(n.name)).length;
+    const l = el("label", "check");
+    const c = el("input");
+    c.type = "checkbox";
+    c.dataset.net = n.name;
+    c.checked = k === 0;
+    c.indeterminate = k > 0 && k < js.length;
+    l.append(c, ` ${n.name}`);
+    box.append(l);
+  }
+  setText($("tnets-title"), js.length === 1 ? t("Networks: {name}", { name: js[0].name }) : tn(js.length, "Networks: {n} torrent", "Networks: {n} torrents"));
+  setText($("tnets-note"), t("Peers are reached over the networks ticked. The torrents' own network is always used: trackers, the DHT and peers that connect in come over it. A network turned off isn't used whatever is ticked, nor a metered one unless Settings lets torrents use metered networks."));
+  $("tnets-error").hidden = true;
+  $("dlg-tnets").jobs = js;
+  $("dlg-tnets").showModal();
+}
+
+$("tnets-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const boxes = [...$("tnets-list").querySelectorAll("input[data-net]")];
+  const shown = new Set(boxes.map((c) => c.dataset.net));
+  try {
+    for (const j of $("dlg-tnets").jobs) {
+      const had = j.nets_off || [];
+      // Half-ticked keeps each torrent's own choice, as does a network not listed now.
+      const off = boxes.filter((c) => c.indeterminate ? had.includes(c.dataset.net) : !c.checked).map((c) => c.dataset.net)
+        .concat(had.filter((n) => !shown.has(n)));
+      await call("set_torrent_nets", { ids: [j.id], off });
+    }
+    $("dlg-tnets").close();
+    refresh();
+  } catch (err) {
+    showErr("tnets-error", String(err));
+  }
+});
+
 let moveId = null;
 function openMove(j) {
   moveId = j.id;
@@ -1583,6 +1636,7 @@ function openMenu(x, y) {
       () => call("set_super_seed", { id: one.id, on: !one.super_seed })
         .then(() => { toast(one.super_seed ? t("Peers are told of all pieces again") : t("Each peer is offered one piece at a time, once all are here")); refresh(); })
         .catch((e) => toast(String(e)))],
+    [t("Networks…"), "", js.some((j) => j.kind === "torrent"), () => openTorrentNets(js.filter((j) => j.kind === "torrent"))],
     [t("Move to…"), "", one && one.kind === "torrent" && !one.moving, () => openMove(one)],
     [t("Check files again"), "", js.some((j) => j.kind === "torrent"), () => act("recheck", js.filter((j) => j.kind === "torrent").map((j) => j.id))],
     [t("Ask for peers now"), "", js.some((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)),
@@ -3386,6 +3440,7 @@ function previewBackend() {
         if (a.listen.port !== null && a.listen.port < 1024) throw "Choose a port from 1024 to 65535";
         s.listen = a.listen; return;
       case "set_super_seed": { const j = job(a.id); if (j) j.super_seed = a.on; return; }
+      case "set_torrent_nets": { for (const id of a.ids) { const j = job(id); if (j) j.nets_off = a.off; } return; }
       case "set_torrent_limit": {
         if ([a.limits.down, a.limits.up].some((v) => v !== null && v < 16384)) throw "A speed limit must be at least 16 KiB/s";
         const j = job(a.id); if (j) j.limits = a.limits; return;

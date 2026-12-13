@@ -58,6 +58,16 @@ pub trait PeerConnectionHandler {
     /// dm patch: the network an outgoing connection went out of (incoming ones come in
     /// on the session's own).
     fn dm_on_route(&self, _route: &Arc<crate::stream_connect::DmRoute>) {}
+    /// dm patch: whether the torrent may reach peers over this network (one of the
+    /// session's others; its own is always allowed).
+    fn dm_allows(&self, _route: &crate::stream_connect::DmRoute) -> bool {
+        true
+    }
+    /// dm patch: cancelled when the torrent stops using the network the connection is
+    /// on (asked after `dm_on_route`).
+    fn dm_left_out(&self) -> Option<tokio_util::sync::CancellationToken> {
+        None
+    }
 }
 
 #[derive(Debug)]
@@ -235,7 +245,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
         let now = Instant::now();
         // dm patch: the network it goes out of, held while the connection lasts.
-        let lease = self.connector.dm_pick(self.addr);
+        let lease = self.connector.dm_pick(self.addr, &|r| self.handler.dm_allows(r));
         let route = lease.0.clone();
         let (ckind, read, write) = with_timeout(
             "connecting",
@@ -244,6 +254,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         )
         .await?;
         self.handler.dm_on_route(&route);
+        let left_out = self.handler.dm_left_out();
 
         // dm patch: encrypted first, when asked; when only preferred, plain if that fails.
         use crate::dm_mse::DmEncryption;
@@ -314,10 +325,18 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .await
         }
         .instrument(trace_span!("", kind=%ckind));
-        // dm patch: the network taken away (turned off, out of data) closes it.
+        // dm patch: the network taken away (turned off, out of data), or left out by
+        // the torrent, closes it.
+        let left_out = async move {
+            match left_out {
+                Some(t) => t.cancelled_owned().await,
+                None => std::future::pending().await,
+            }
+        };
         let r = tokio::select! {
             r = work => r,
             _ = route.cancel.cancelled() => Err(Error::Anyhow(anyhow::anyhow!("its network was taken away"))),
+            _ = left_out => Err(Error::Anyhow(anyhow::anyhow!("the torrent no longer uses its network"))),
         };
         drop(lease);
         r

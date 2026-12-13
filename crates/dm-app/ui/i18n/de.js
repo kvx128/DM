@@ -280,6 +280,12 @@ dmCatalogue("de", {
 "Name": "Name",
 "Network": "Netz",
 "Networks": "Netze",
+"Networks: {name}": "Netze: {name}",
+"Networks: {n} torrents": {
+"one": "Netze: {n} Torrent",
+"other": "Netze: {n} Torrents"
+},
+"Networks…": "Netze…",
 "New address of the same file": "Neue Adresse derselben Datei",
 "New download rule": "Neue Download-Regel",
 "New name": "Neuer Name",
@@ -336,6 +342,7 @@ dmCatalogue("de", {
 "Paused": "Angehalten",
 "Peer": "Peer",
 "Peers": "Peers",
+"Peers are reached over the networks ticked. The torrents' own network is always used: trackers, the DHT and peers that connect in come over it. A network turned off isn't used whatever is ticked, nor a metered one unless Settings lets torrents use metered networks.": "Peers werden über die angehakten Netze erreicht. Das Netz der Torrents wird immer genutzt: Tracker, das DHT und Peers, die sich verbinden, kommen darüber. Ein ausgeschaltetes Netz wird nicht genutzt, auch wenn es angehakt ist, ein getaktetes nur, wenn die Einstellungen Torrents getaktete Netze erlauben.",
 "Peers are told of all pieces again": "Den Peers werden wieder alle Teile gemeldet",
 "Peers at its addresses are neither connected to nor taken in (P2P, eMule .dat, CIDR or one address a line; gzipped too). A list from the web is fetched over the torrents' network, and again each week.": "Mit Peers an diesen Adressen wird weder verbunden noch werden sie angenommen (P2P, eMule .dat, CIDR oder eine Adresse je Zeile; auch gzip-gepackt). Eine Liste aus dem Web wird über das Torrent-Netz geholt, und jede Woche erneut.",
 "Peers getting it": "Peers, die es laden",
@@ -746,6 +753,7 @@ dmCatalogue("de", {
 "{name}: {reason}": "{name}: {reason}",
 "{name}: {rule}": "{name}: {rule}",
 "{network} (download only)": "{network} (nur herunterladen)",
+"{network} (the torrents' own: always used)": "{network} (das der Torrents: immer genutzt)",
 "{network}: {speed}, {n} conn": {
 "one": "{network}: {speed}, {n} Verb.",
 "other": "{network}: {speed}, {n} Verb."

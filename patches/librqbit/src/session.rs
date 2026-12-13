@@ -315,6 +315,11 @@ pub struct AddTorrentOptions {
     /// dm patch: super-seeding (see `ManagedTorrent::dm_set_super_seed`).
     #[serde(default)]
     pub dm_super_seed: bool,
+
+    /// dm patch: networks the torrent's peers aren't reached over (see
+    /// `ManagedTorrent::dm_set_nets_off`).
+    #[serde(default)]
+    pub dm_nets_off: Vec<String>,
 }
 
 pub struct ListOnlyResponse {
@@ -610,7 +615,7 @@ impl Session {
         &self,
         addr: SocketAddr,
     ) -> (Option<String>, bool, Box<dyn std::any::Any + Send>) {
-        let lease = self.connector.dm_pick(addr);
+        let lease = self.connector.dm_pick(addr, &|_| true);
         let r = self.connector.dm_connect_on(addr, &lease.0).await;
         let name = lease.0.name().map(str::to_owned);
         (name, r.is_ok(), Box::new((lease, r.ok())))
@@ -1484,6 +1489,7 @@ impl Session {
             let metadata = Arc::new(metadata);
             let minfo = Arc::new(ManagedTorrentShared {
                 dm_super_seed: std::sync::atomic::AtomicBool::new(opts.dm_super_seed),
+                dm_nets_off: arc_swap::ArcSwap::from_pointee(opts.dm_nets_off),
                 id,
                 span,
                 info_hash,

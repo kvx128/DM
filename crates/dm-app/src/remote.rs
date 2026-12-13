@@ -347,6 +347,7 @@ commands! { q;
     fetch_result(url: String) => q.fetch_result(&url).await;
     set_torrent_limit(id: u64, limits: t::SpeedLimits) => q.set_torrent_limit(id, limits);
     set_super_seed(id: u64, on: bool) => q.set_super_seed(id, on);
+    set_torrent_nets(ids: Vec<u64>, off: Vec<String>) => q.set_torrent_nets(&ids, off);
     duplicate(url: String) => ok(q.duplicate(&url));
     set_url(id: u64, url: String) => q.set_url(id, &url);
     move_jobs(ids: Vec<u64>, to: m::Move) => ok(q.move_jobs(&ids, to));

@@ -600,6 +600,25 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-tnets" class="dialog">
+    <form method="dialog" id="tnets-form">
+      <header class="dlg-head">
+        <h2 id="tnets-title">Networks</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </header>
+      <div class="dlg-body">
+        <div class="tag-list" id="tnets-list"></div>
+        <p class="muted small" id="tnets-note"></p>
+        <p class="error" id="tnets-error" hidden></p>
+      </div>
+      <footer class="dlg-foot">
+        <span class="grow"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="dlg-tags" class="dialog">
     <form method="dialog" id="tags-form">
       <header class="dlg-head">

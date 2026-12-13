@@ -799,6 +799,11 @@ fn set_super_seed(q: State<'_, Queue>, id: u64, on: bool) -> Result<(), String> 
 }
 
 #[tauri::command]
+fn set_torrent_nets(q: State<'_, Queue>, ids: Vec<u64>, off: Vec<String>) -> Result<(), String> {
+    q.set_torrent_nets(&ids, off)
+}
+
+#[tauri::command]
 fn set_torrent_limit(q: State<'_, Queue>, id: u64, limits: crate::torrents::SpeedLimits) -> Result<(), String> {
     q.set_torrent_limit(id, limits)
 }
@@ -1283,6 +1288,7 @@ pub fn run() {
             move_torrent,
             set_torrent_limit,
             set_super_seed,
+            set_torrent_nets,
             set_watch_folder,
             set_blocklist,
             update_blocklist,
