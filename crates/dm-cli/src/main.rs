@@ -57,6 +57,11 @@ enum Cmd {
         /// speed per connection every ~2 s, and connections moved between servers)
         #[arg(short, long)]
         verbose: bool,
+        /// Write every chunk's story to this file (CSV: who asked for it, when its bytes
+        /// began and when it was done, steps aside and endgame copies), and say at the
+        /// end who brought the last chunk and how long each network had nothing to do
+        #[arg(long, value_name = "FILE")]
+        timeline: Option<PathBuf>,
         /// At most this speed, over all networks together, in bytes per second: 500K, 2M
         #[arg(long, value_name = "SPEED", value_parser = parse_size)]
         limit: Option<u64>,
@@ -107,6 +112,7 @@ struct GetArgs {
     steady_ramp: bool,
     mirrors: Vec<String>,
     verbose: bool,
+    timeline: Option<PathBuf>,
     limit: Option<u64>,
     proxy: Option<String>,
     quality: Option<usize>,
@@ -128,6 +134,7 @@ async fn main() -> Result<()> {
             steady_ramp,
             mirrors,
             verbose,
+            timeline,
             limit,
             proxy,
             quality,
@@ -144,6 +151,7 @@ async fn main() -> Result<()> {
                 steady_ramp,
                 mirrors,
                 verbose,
+                timeline,
                 limit,
                 proxy,
                 quality,
@@ -227,14 +235,26 @@ async fn get(a: GetArgs) -> Result<()> {
         steady_ramp,
         mirrors,
         verbose,
+        timeline,
         limit,
         proxy,
         quality,
     } = a;
     let stream = dm_core::stream::is_stream_url(&url) || quality.is_some();
-    if stream && (!mirrors.is_empty() || sha256.is_some()) {
-        bail!("--mirror and --sha256 don't apply to video streams (.m3u8, .mpd)");
+    if stream && (!mirrors.is_empty() || sha256.is_some() || timeline.is_some()) {
+        bail!("--mirror, --sha256 and --timeline don't apply to video streams (.m3u8, .mpd)");
     }
+    // The timeline file, and its events kept to say how the download ended.
+    let timeline = match timeline {
+        Some(p) => {
+            let mut f = std::io::BufWriter::new(
+                std::fs::File::create(&p).with_context(|| format!("can't write the timeline to {}", p.display()))?,
+            );
+            writeln!(f, "{}", dm_core::timeline::CSV_HEADER)?;
+            Some((p, Arc::new(std::sync::Mutex::new((f, Vec::<Event>::new())))))
+        }
+        None => None,
+    };
     for m in &mirrors {
         file_name_from_url(m).with_context(|| format!("bad mirror {m:?}"))?;
     }
@@ -278,9 +298,19 @@ async fn get(a: GetArgs) -> Result<()> {
         // SFTP: a server's host key is learned the first time, checked after.
         known_hosts: dm_dir().map(|d| d.join("known_hosts")),
         limits: limit.map(|l| Arc::new(dm_core::RateLimit::new(l))).into_iter().collect(),
-        events: verbose.then(|| {
+        events: (verbose || timeline.is_some()).then(|| {
             let t0 = std::time::Instant::now();
-            Arc::new(move |e: &Event| print_event(t0.elapsed(), e)) as dm_core::EventFn
+            let tl = timeline.as_ref().map(|(_, t)| t.clone());
+            Arc::new(move |e: &Event| {
+                if verbose {
+                    print_event(t0.elapsed(), e);
+                }
+                if let (Some(tl), Some(line)) = (&tl, dm_core::timeline::csv_line(e)) {
+                    let mut tl = tl.lock().unwrap();
+                    let _ = writeln!(tl.0, "{line}");
+                    tl.1.push(e.clone());
+                }
+            }) as dm_core::EventFn
         }),
         ..Options::default()
     };
@@ -300,6 +330,14 @@ async fn get(a: GetArgs) -> Result<()> {
     };
     eprintln!();
     let s = summary?;
+    let ending = match &timeline {
+        Some((p, tl)) => {
+            let mut tl = tl.lock().unwrap();
+            tl.0.flush().with_context(|| format!("can't write the timeline to {}", p.display()))?;
+            Some((p.clone(), dm_core::timeline::ending(&tl.1)))
+        }
+        None => None,
+    };
     let secs = s.elapsed.as_secs_f64().max(1e-3);
     let fresh = s.bytes - s.resumed_bytes;
     println!(
@@ -342,6 +380,12 @@ async fn get(a: GetArgs) -> Result<()> {
     }
     if let Some(n) = &s.note {
         println!("{n}");
+    }
+    if let Some((p, ending)) = ending {
+        if let Some(e) = ending {
+            print!("{e}");
+        }
+        println!("Timeline written to {}", p.display());
     }
     if let Some(p) = &speeds_file {
         let mut speeds = hints;
@@ -496,6 +540,8 @@ fn print_event(at: std::time::Duration, e: &Event) {
             format!("{network}: parked {server} (far slower), its connection goes to {to}")
         }
         Event::Unparked { network, server } => format!("{network}: {server} back in use (no other server left)"),
+        // The chunk timeline goes to --timeline's file, not here.
+        _ => return,
     };
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "\r{:<110}", format!("[{:6.1}s] {what}", at.as_secs_f64()));

@@ -58,6 +58,11 @@ const STEAL_MIN_ETA: f64 = 3.0;
 /// A link steps aside near the end only if the others are at least this much faster
 /// per connection.
 const DECLINE_SPEED_RATIO: f64 = 2.0;
+/// The step-aside rule judges speeds over this long: the bytes a link brought in it,
+/// over the time its connections spent streaming.
+const STEADY_WINDOW: Duration = Duration::from_secs(3);
+/// ...once its connections have streamed at least this long (connection-seconds) in it.
+const STEADY_MIN_STREAMING: f64 = 0.5;
 /// Another connection is only added if the last one raised the link's speed this much.
 const RAMP_MIN_GAIN: f64 = 1.10;
 /// Consecutive "slow down" replies (429/503) before a link is given up on (≈ 3 min of
@@ -106,6 +111,41 @@ pub enum Event {
     Parked { network: String, server: String, to: String },
     /// A parked server is back in use: its network had no other server left.
     Unparked { network: String, server: String },
+    // The chunk timeline: what each connection asked for and when each chunk began
+    // and ended. `at` is the time since this attempt at the download started (its
+    // first requests); `worker` is a connection, numbered across all networks;
+    // chunks are numbered from 0, each `Options::chunk_size` long (the last shorter).
+    /// A request for chunks `first..=last` was sent (or, for the first requests, was
+    /// already on its way when the download started). `server` is set with mirrors.
+    Asked { at: Duration, network: String, server: Option<String>, worker: usize, first: usize, last: usize, how: Ask },
+    /// A chunk's bytes began arriving on this connection (`copy`: an endgame copy).
+    ChunkStarted { at: Duration, network: String, worker: usize, chunk: usize, copy: bool },
+    /// A chunk is complete, its last byte brought by this connection.
+    ChunkDone { at: Duration, network: String, server: Option<String>, worker: usize, chunk: usize, copy: bool },
+    /// This connection let go of a chunk it had started without finishing it: another
+    /// copy finished it first (`finished_elsewhere`), or the request failed or was cut.
+    ChunkLeft { at: Duration, network: String, worker: usize, chunk: usize, finished_elsewhere: bool },
+    /// Near the end, this connection left the chunks still waiting to faster
+    /// networks (the step-aside rule). Logged once until it takes work again.
+    SteppedAside { at: Duration, network: String, worker: usize },
+    /// This connection would have copied a slower network's chunk (endgame) but its
+    /// network is metered, so it waited instead. Logged once per network and chunk.
+    NoCopyMetered { at: Duration, network: String, worker: usize, chunk: usize },
+}
+
+/// Which rule gave a connection its work (see [`Event::Asked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ask {
+    /// The download's first request on this network (the probe).
+    First,
+    /// Chunks no one had yet.
+    Waiting,
+    /// Chunks of a request that had no answer at all for a while.
+    Silent,
+    /// The end of a request that had fallen far behind (that request is cut short).
+    Behind,
+    /// An endgame copy of a chunk a slower connection is still bringing in.
+    Copy,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -772,6 +812,10 @@ struct LinkState {
     requested: AtomicBool,
     /// Its network's data cap, if it has one.
     budget: Option<Arc<Budget>>,
+    /// Speed per streaming connection over the last `STEADY_WINDOW` (bits/s, f64
+    /// bits; 0 = not enough streaming yet), updated by the reporter. Steadier than
+    /// `conn_rate`, which one burst or gap of data swings several times over.
+    steady_bits: AtomicU64,
 }
 
 /// Counts a streaming response on its link for as long as it lives.
@@ -825,6 +869,7 @@ impl LinkState {
             first_byte: Mutex::new(None),
             requested: AtomicBool::new(false),
             budget: None,
+            steady_bits: AtomicU64::new(0),
         })
     }
 
@@ -836,6 +881,15 @@ impl LinkState {
     /// Measured speed per connection (bits/s); 0 until something was measured.
     fn conn_rate(&self) -> f64 {
         self.rate() / self.cap.load(Relaxed).max(1) as f64
+    }
+
+    /// Speed per connection over the last few seconds, or `conn_rate` until there is
+    /// enough of that.
+    fn steady_conn_rate(&self) -> f64 {
+        match f64::from_bits(self.steady_bits.load(Relaxed)) {
+            s if s > 0.0 => s,
+            _ => self.conn_rate(),
+        }
     }
 
     fn header_latency(&self) -> Duration {
@@ -1017,6 +1071,21 @@ struct Shared {
     /// can still be running when a download is dropped, and a save of its that lands
     /// after the caller deletes the journal would bring it back.
     journal_closed: Mutex<bool>,
+    /// When this attempt started: the timeline's events are timed from here.
+    started: Instant,
+    /// Per worker: it has stepped aside and that is logged (until it takes work again).
+    aside: Vec<AtomicBool>,
+    /// (link, chunk) pairs already logged as not copied because the link is metered.
+    no_copy_logged: Mutex<std::collections::HashSet<(usize, usize)>>,
+}
+
+/// What `take` did besides choosing a job, for the timeline (logged once the slots
+/// are unlocked).
+#[derive(Default)]
+struct TakeNotes {
+    stepped_aside: bool,
+    /// A chunk this link would have copied but for being metered.
+    no_copy: Option<usize>,
 }
 
 /// Runs of consecutive chunks reserved by one worker other than `me`: (first, last, wid).
@@ -1167,6 +1236,37 @@ impl Shared {
         }
     }
 
+    /// Whether anyone is listening: the timeline's events are only made if so.
+    fn logging(&self) -> bool {
+        self.opts.events.is_some()
+    }
+
+    fn at(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn net_name(&self, li: usize) -> String {
+        self.links[li].link.name.clone()
+    }
+
+    fn log_asked(&self, at: Duration, li: usize, wid: usize, job: &Job, how: Ask) {
+        self.emit(Event::Asked {
+            at,
+            network: self.net_name(li),
+            server: self.server_label(li),
+            worker: wid,
+            first: job.first,
+            last: job.last,
+            how,
+        });
+    }
+
+    fn log_started(&self, li: usize, wid: usize, chunk: usize, copy: bool) {
+        if self.logging() {
+            self.emit(Event::ChunkStarted { at: self.at(), network: self.net_name(li), worker: wid, chunk, copy });
+        }
+    }
+
     fn mirrored(&self) -> bool {
         self.urls.len() > 1
     }
@@ -1243,6 +1343,27 @@ impl Shared {
     /// 3. only when `idle`: an endgame duplicate of a chunk whose copy would clearly
     ///    finish later than ours.
     fn take(&self, li: usize, wid: usize, my: f64, idle: bool) -> Option<Job> {
+        let mut notes = TakeNotes::default();
+        let got = self.take_inner(li, wid, my, idle, &mut notes);
+        if self.logging() {
+            let at = self.at();
+            if notes.stepped_aside && !self.aside[wid].swap(true, Relaxed) {
+                self.emit(Event::SteppedAside { at, network: self.net_name(li), worker: wid });
+            }
+            if let Some(chunk) = notes.no_copy
+                && self.no_copy_logged.lock().unwrap().insert((li, chunk))
+            {
+                self.emit(Event::NoCopyMetered { at, network: self.net_name(li), worker: wid, chunk });
+            }
+            if let Some((job, how)) = &got {
+                self.aside[wid].store(false, Relaxed);
+                self.log_asked(at, li, wid, job, *how);
+            }
+        }
+        got.map(|(job, _)| job)
+    }
+
+    fn take_inner(&self, li: usize, wid: usize, my: f64, idle: bool, notes: &mut TakeNotes) -> Option<(Job, Ask)> {
         if self.links[li].capped() {
             return None;
         }
@@ -1255,6 +1376,7 @@ impl Shared {
         let pending = slots.iter().filter(|s| **s == Slot::Pending).count();
         if pending > 0 {
             if self.steps_aside(li, my, &slots, pending) {
+                notes.stepped_aside = true;
                 return None;
             }
             let n = self.span_chunks(li, my, pending);
@@ -1281,7 +1403,7 @@ impl Shared {
             for s in &mut slots[first..=last] {
                 *s = Slot::Reserved { wid };
             }
-            return Some(Job::new(first, last, first as u64 * cs));
+            return Some((Job::new(first, last, first as u64 * cs), Ask::Waiting));
         }
         if !idle {
             return None;
@@ -1312,7 +1434,7 @@ impl Shared {
                 for s in &mut slots[first..=last] {
                     *s = Slot::Reserved { wid };
                 }
-                return Some(Job::new(first, last, first as u64 * cs));
+                return Some((Job::new(first, last, first as u64 * cs), Ask::Silent));
             }
         }
 
@@ -1339,7 +1461,7 @@ impl Shared {
                     for s in &mut slots[first..=e] {
                         *s = Slot::Reserved { wid };
                     }
-                    return Some(Job::new(first, e, first as u64 * cs));
+                    return Some((Job::new(first, e, first as u64 * cs), Ask::Behind));
                 }
             }
         }
@@ -1373,12 +1495,6 @@ impl Shared {
             if eta < ENDGAME_MIN_ETA.as_secs_f64() {
                 continue;
             }
-            // A metered network sends no copies: only a chunk that has had nothing at all
-            // for a while is taken (a rescue; the connection may be dead, which would
-            // otherwise hold the download up until it times out).
-            if self.links[li].link.metered && !(recv == 0 && age >= STALL.as_secs_f64()) {
-                continue;
-            }
             let written = self.chunk_progress[i].load(Relaxed);
             let left = (self.chunk_len(i) - written) as f64;
             let worth = if my > 0.0 {
@@ -1387,6 +1503,15 @@ impl Shared {
                 // Our speed is unknown: only rescue a chunk that has stalled outright.
                 recv == 0 && age >= STALL.as_secs_f64()
             };
+            // A metered network sends no copies: only a chunk that has had nothing at all
+            // for a while is taken (a rescue; the connection may be dead, which would
+            // otherwise hold the download up until it times out).
+            if self.links[li].link.metered && !(recv == 0 && age >= STALL.as_secs_f64()) {
+                if worth {
+                    notes.no_copy = Some(i);
+                }
+                continue;
+            }
             if worth && best.is_none_or(|(_, b, _)| eta > b) {
                 best = Some((i, eta, written));
             }
@@ -1398,7 +1523,7 @@ impl Shared {
         if let Slot::Active { owner, since, .. } = slots[i] {
             slots[i] = Slot::Active { copies: 2, owner, since };
         }
-        Some(Job { dup: true, ..Job::new(i, i, self.chunk_range(i).0 + written) })
+        Some((Job { dup: true, ..Job::new(i, i, self.chunk_range(i).0 + written) }, Ask::Copy))
     }
 
     /// How many chunks one request should cover: about `SPAN_TIME` at this worker's
@@ -1432,25 +1557,41 @@ impl Shared {
     /// one could finish a single chunk. Only links at least `DECLINE_SPEED_RATIO`
     /// times slower per connection step aside, so the fastest link never does and
     /// equal links never wait for each other.
+    ///
+    /// Speeds per connection are the steady ones (over the last few seconds), not the
+    /// ones requests are sized by: those swing several times over within a second, and
+    /// one burst of data used to make a slow link that had stepped aside look fast
+    /// enough to take the last chunks, which it then took far longer to bring than the
+    /// others needed for everything else (seen in the chunk timeline).
     fn steps_aside(&self, li: usize, my: f64, slots: &[Slot], pending: usize) -> bool {
         if my <= 0.0 || self.single {
             return false;
         }
-        let faster: f64 = (0..self.links.len())
-            .filter(|&i| i != li && !self.is_disabled(i))
-            .map(|i| &self.links[i])
-            .filter(|l| l.conn_rate() >= my * DECLINE_SPEED_RATIO)
-            .map(|l| l.rate())
-            .sum();
+        let my = self.links[li].steady_conn_rate();
+        if my <= 0.0 {
+            return false;
+        }
+        let is_faster: Vec<bool> = (0..self.links.len())
+            .map(|i| {
+                i != li && !self.is_disabled(i) && self.links[i].steady_conn_rate() >= my * DECLINE_SPEED_RATIO
+            })
+            .collect();
+        let faster: f64 = (0..self.links.len()).filter(|&i| is_faster[i]).map(|i| self.links[i].rate()).sum();
         if faster <= 0.0 {
             return false;
         }
+        // What the faster links have to bring besides the pending chunks: their own
+        // requests. Slower links' requests are no work of theirs; counting them made a
+        // slow link take one of the last chunks when the fast ones would have finished
+        // everything well before it.
         let in_flight: u64 = slots
             .iter()
             .enumerate()
-            .map(|(i, s)| match s {
-                Slot::Active { .. } => self.chunk_len(i).saturating_sub(self.chunk_recv[i].load(Relaxed)),
-                Slot::Reserved { .. } => self.chunk_len(i),
+            .map(|(i, s)| match *s {
+                Slot::Active { owner, .. } if is_faster[owner] => {
+                    self.chunk_len(i).saturating_sub(self.chunk_recv[i].load(Relaxed))
+                }
+                Slot::Reserved { wid } if is_faster[wid / self.conns] => self.chunk_len(i),
                 _ => 0,
             })
             .sum();
@@ -1481,7 +1622,8 @@ impl Shared {
         }
     }
 
-    fn release(&self, idx: usize, success: bool) {
+    /// Hand back chunk `idx` (`success`: finished). True if this call finished it.
+    fn release(&self, idx: usize, success: bool) -> bool {
         let mut slots = self.slots.lock().unwrap();
         match slots[idx] {
             Slot::Active { .. } if success => {
@@ -1492,6 +1634,7 @@ impl Shared {
                 }
                 self.done_bytes.fetch_add(self.chunk_len(idx), Relaxed);
                 self.dirty.store(true, Relaxed);
+                return true;
             }
             Slot::Active { copies, owner, since } if copies > 1 => {
                 slots[idx] = Slot::Active { copies: copies - 1, owner, since };
@@ -1503,6 +1646,7 @@ impl Shared {
             }
             Slot::Pending | Slot::Reserved { .. } | Slot::Done => {}
         }
+        false
     }
 
     fn set_fatal(&self, e: Error) {
@@ -1713,6 +1857,7 @@ impl Shared {
         }
         let mut c = job.first;
         *cur = Some(c);
+        self.log_started(li, wid, c, job.dup);
 
         let link = &self.links[li];
         let _streaming = Streaming::new(link);
@@ -1768,7 +1913,17 @@ impl Shared {
                     self.chunk_progress[c].fetch_max(offset - cstart, Relaxed);
                 }
                 if chunk_full {
-                    self.release(c, true);
+                    if self.release(c, true) && self.logging() {
+                        self.emit(Event::ChunkDone {
+                            at: self.at(),
+                            network: self.net_name(li),
+                            server: self.server_label(li),
+                            worker: wid,
+                            chunk: c,
+                            copy: job.dup,
+                        });
+                    }
+                    *cur = None;
                     link.failures.store(0, Relaxed);
                     link.throttles.store(0, Relaxed);
                     if c == job.last {
@@ -1783,6 +1938,7 @@ impl Shared {
                     }
                     c += 1;
                     *cur = Some(c);
+                    self.log_started(li, wid, c, false);
                     (cstart, cend) = self.chunk_range(c);
                 }
             }
@@ -1891,6 +2047,15 @@ async fn worker(
         // Hand back whatever this request didn't finish (no-ops for finished chunks).
         if let Some(c) = cur {
             sh.release(c, false);
+            if sh.logging() {
+                sh.emit(Event::ChunkLeft {
+                    at: sh.at(),
+                    network: sh.net_name(li),
+                    worker: wid,
+                    chunk: c,
+                    finished_elsewhere: sh.done_flags[c].load(Acquire),
+                });
+            }
         }
         sh.unreserve_range(wid, job.first, job.last);
         match res {
@@ -2055,6 +2220,10 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> Reporter {
         let mut win_bytes = vec![0u64; n];
         let mut win_conns = vec![0f64; n];
         let mut win_ticks = 0u32;
+        // Per link: connection-seconds spent streaming so far, and (time, bytes, that)
+        // at each tick of the last `STEADY_WINDOW`, for the steady speed.
+        let mut streamed = vec![0f64; n];
+        let mut history: Vec<std::collections::VecDeque<(Instant, u64, f64)>> = vec![Default::default(); n];
         let mut tick = tokio::time::interval(sh.opts.progress_interval);
         tick.tick().await;
         loop {
@@ -2065,12 +2234,24 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> Reporter {
                 let b = l.bytes.load(Relaxed);
                 let inst = (b - last[i]) as f64 * 8.0 / dt;
                 shown[i] = if shown[i] == 0.0 { inst } else { 0.6 * shown[i] + 0.4 * inst };
-                let idle = b == last[i] && l.streaming.load(Relaxed) == 0;
+                let streaming = l.streaming.load(Relaxed);
+                let idle = b == last[i] && streaming == 0;
                 if !idle {
                     bps[i] = if bps[i] == 0.0 { inst } else { 0.6 * bps[i] + 0.4 * inst };
                 }
                 l.rate_bits.store(bps[i].to_bits(), Relaxed);
                 last[i] = b;
+                streamed[i] += streaming as f64 * dt;
+                let h = &mut history[i];
+                h.push_back((t, b, streamed[i]));
+                while h.len() > 2 && t.duration_since(h[1].0) >= STEADY_WINDOW {
+                    h.pop_front();
+                }
+                let (_, b0, s0) = h[0];
+                let secs = streamed[i] - s0;
+                if secs >= STEADY_MIN_STREAMING {
+                    l.steady_bits.store(((b - b0) as f64 * 8.0 / secs).to_bits(), Relaxed);
+                }
             }
             for (i, l) in sh.links.iter().enumerate() {
                 // With mirrors, a connection is worth adding only if it raises the whole
@@ -2597,7 +2778,22 @@ async fn download_once(url: &str, out: &Path, links: &[Link], opts: &Options) ->
                 })
                 .collect(),
         ),
+        started,
+        aside: (0..ahead.len() * conns).map(|_| AtomicBool::new(false)).collect(),
+        no_copy_logged: Mutex::new(Default::default()),
     });
+    // The first requests, sent before there was anyone to give them to.
+    if sh.logging() {
+        let at = probes_sent.duration_since(started);
+        if let Some((job, _)) = &first {
+            sh.log_asked(at, winner, winner * conns, job, Ask::First);
+        }
+        for (li, a) in ahead.iter().enumerate() {
+            if let Some((job, _)) = a {
+                sh.log_asked(at, li, li * conns, job, Ask::First);
+            }
+        }
+    }
     if journaled {
         sh.save_journal(&jpath);
     }
@@ -2697,6 +2893,9 @@ async fn single_stream(
         single: true,
         finished: tokio::sync::Notify::new(),
         asked: Mutex::new(Vec::new()),
+        started,
+        aside: Vec::new(),
+        no_copy_logged: Mutex::new(Default::default()),
     });
     let _final_report = FinalReport(sh.clone());
     let reporter = spawn_reporter(sh.clone(), None);
@@ -2872,5 +3071,106 @@ mod tests {
         let l = LinkState::new(&Link::new("t", IpAddr::V4(Ipv4Addr::LOCALHOST)), 4, Some(&capped)).unwrap();
         assert_eq!(l.cap.load(Relaxed), 4, "never more than connections_per_link");
         assert!(l.ramp_done.load(Relaxed));
+    }
+
+    /// Two networks near the end of a download of 256 KiB chunks, four connections
+    /// each: a "phone" at 1 MB/s per connection over 4, and a "Wi-Fi" at 170 KB/s
+    /// per steady connection over 2 (a chunk takes it ~1.5 s). `slots` as given.
+    fn near_the_end(slots: Vec<Slot>) -> Shared {
+        let cs = 256 * 1024u64;
+        let n = slots.len();
+        let phone = link(4);
+        phone.cap.store(4, Relaxed);
+        phone.rate_bits.store((4.0 * 8e6f64).to_bits(), Relaxed);
+        phone.steady_bits.store(8e6f64.to_bits(), Relaxed);
+        let wifi = link(4);
+        wifi.cap.store(2, Relaxed);
+        wifi.rate_bits.store((2.0 * 1.36e6f64).to_bits(), Relaxed);
+        wifi.steady_bits.store(1.36e6f64.to_bits(), Relaxed);
+        let path = std::env::temp_dir().join(format!("dm-steps-aside-{}-{n}", std::process::id()));
+        let file = File::create(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        Shared {
+            urls: vec!["http://127.0.0.1/".into()],
+            total: Some(n as u64 * cs),
+            chunk_size: cs,
+            validators: vec![Mutex::new(None)],
+            ranged: true,
+            file: Arc::new(file),
+            links: vec![phone, wifi],
+            done_flags: slots.iter().map(|s| AtomicBool::new(*s == Slot::Done)).collect(),
+            chunk_progress: (0..n).map(|_| AtomicU64::new(0)).collect(),
+            chunk_recv: (0..n).map(|_| AtomicU64::new(0)).collect(),
+            remaining: AtomicUsize::new(slots.iter().filter(|s| **s != Slot::Done).count()),
+            slots: Mutex::new(slots),
+            done_bytes: AtomicU64::new(0),
+            dirty: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            journal_closed: Mutex::new(false),
+            fatal: Mutex::new(None),
+            opts: Options { chunk_size: cs, connections_per_link: 4, ..Options::default() },
+            conns: 4,
+            single: false,
+            finished: tokio::sync::Notify::new(),
+            asked: Mutex::new(vec![None; 8]),
+            started: Instant::now(),
+            aside: (0..8).map(|_| AtomicBool::new(false)).collect(),
+            no_copy_logged: Mutex::new(Default::default()),
+        }
+    }
+
+    fn wifi_steps_aside(sh: &Shared) -> bool {
+        let slots = sh.slots.lock().unwrap();
+        let pending = slots.iter().filter(|s| **s == Slot::Pending).count();
+        sh.steps_aside(1, sh.links[1].conn_rate(), &slots, pending)
+    }
+
+    /// Two chunks waiting and two on the phone's connections: the phone brings all four
+    /// in ~0.25 s, a sixth of what one chunk takes Wi-Fi, so Wi-Fi leaves them. Wi-Fi's
+    /// own requests (here 24 chunks it reserved) are no work of the phone's: counted as
+    /// such, they made the phone look ~1.6 s from done and Wi-Fi took a last chunk.
+    #[test]
+    fn a_slow_network_counts_only_the_faster_ones_work() {
+        let now = Instant::now();
+        let mut slots = vec![Slot::Done; 30];
+        slots[0] = Slot::Pending;
+        slots[1] = Slot::Pending;
+        slots[2] = Slot::Active { copies: 1, owner: 0, since: now };
+        slots[3] = Slot::Reserved { wid: 1 };
+        for (i, s) in slots.iter_mut().enumerate().skip(4).take(24) {
+            *s = Slot::Reserved { wid: 4 + i % 2 };
+        }
+        let sh = near_the_end(slots);
+        assert!(wifi_steps_aside(&sh));
+        // With the phone's own requests as long, it would be no sooner: Wi-Fi takes one.
+        let mut slots = vec![Slot::Done; 30];
+        slots[0] = Slot::Pending;
+        slots[1] = Slot::Pending;
+        for (i, s) in slots.iter_mut().enumerate().skip(2).take(26) {
+            *s = Slot::Reserved { wid: i % 4 };
+        }
+        assert!(!wifi_steps_aside(&near_the_end(slots)));
+    }
+
+    /// A burst of data makes the slow network's speed of the moment (what its requests
+    /// are sized by) look 3× higher: the step-aside rule goes by its steady speed, so it
+    /// still leaves the last chunks to the phone. Without a steady speed yet, the speed
+    /// of the moment is all there is.
+    #[test]
+    fn a_burst_of_data_doesnt_bring_a_slow_network_back() {
+        let now = Instant::now();
+        let mut slots = vec![Slot::Done; 8];
+        slots[0] = Slot::Pending;
+        slots[1] = Slot::Pending;
+        slots[2] = Slot::Active { copies: 1, owner: 0, since: now };
+        slots[3] = Slot::Active { copies: 1, owner: 0, since: now };
+        slots[4..8].fill(Slot::Pending);
+        let sh = near_the_end(slots);
+        // Six chunks pending and two on the phone: ~0.5 s for it, ~1.5 s per chunk for
+        // Wi-Fi at its steady speed, ~0.5 s at the burst's.
+        sh.links[1].rate_bits.store((2.0 * 4.1e6f64).to_bits(), Relaxed);
+        assert!(wifi_steps_aside(&sh), "a burst brought Wi-Fi back");
+        sh.links[1].steady_bits.store(0, Relaxed);
+        assert!(!wifi_steps_aside(&sh), "with no steady speed, the speed of the moment counts");
     }
 }

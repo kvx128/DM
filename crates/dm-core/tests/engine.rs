@@ -1010,7 +1010,7 @@ async fn connections_move_to_the_faster_server() {
                 let of = |s: &str| speeds.iter().find(|x| x.server == s).unwrap().conn_bps;
                 assert!(of(to) >= of(server) * 8.0, "parking {server} not backed by {speeds:?}");
             }
-            dm_core::Event::Unparked { .. } => {}
+            _ => {}
         }
     }
     assert!(!last_speeds.is_empty(), "each network's server speeds should be logged");
@@ -1307,4 +1307,123 @@ async fn links_pinned_to_an_interface_by_name() {
     let o = Options { max_retries: 0, ..opts() };
     let r = tokio::time::timeout(Duration::from_secs(60), dm_core::download(&url, &out_path("pinned-nowhere"), &none, o)).await;
     assert!(!matches!(r, Ok(Ok(_))), "a download pinned to a missing interface must not succeed");
+}
+
+/// The chunk timeline (`Options::events`): every chunk of a download on two networks is
+/// asked for, begun and done exactly once in it, on the connection that asked for it,
+/// and what each network finished adds up to the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_timeline_accounts_for_every_chunk() {
+    use dm_core::Event;
+    let body = data(6 * 1024 * 1024 + 4321, 31);
+    let slow = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let mut srv = Srv::new(body.clone(), true);
+    srv.delay_all = Some(Duration::from_millis(16));
+    srv.slow = Some((slow, Duration::from_millis(48)));
+    srv.paced = true;
+    let srv = Arc::new(srv);
+    let url = start(srv.clone()).await;
+    let links = vec![Link::new("fast", IpAddr::V4(Ipv4Addr::LOCALHOST)), Link::new("slow", slow)];
+    let (log, events) = event_log();
+    let o = Options { events: Some(events), ..opts() };
+    let cs = o.chunk_size;
+
+    let s = dm_core::download(&url, &out_path("timeline"), &links, o).await.unwrap();
+
+    let log = log.lock().unwrap().clone();
+    let n = body.len().div_ceil(cs as usize);
+    let mut done = vec![0; n];
+    let mut by_net: std::collections::HashMap<String, u64> = Default::default();
+    // Per connection: the chunks it asked for and hasn't settled, and its last time.
+    let mut asked: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+    let mut started: std::collections::HashSet<(usize, usize)> = Default::default();
+    let mut last_at: std::collections::HashMap<usize, Duration> = Default::default();
+    let mut tick = |w: usize, at: Duration| {
+        let prev = last_at.insert(w, at).unwrap_or_default();
+        assert!(at >= prev, "connection {w}'s times went back: {prev:?} then {at:?}");
+    };
+    for e in &log {
+        match e {
+            Event::Asked { at, worker, first, last, .. } => {
+                tick(*worker, *at);
+                asked.entry(*worker).or_default().extend(*first..=*last);
+            }
+            Event::ChunkStarted { at, worker, chunk, .. } => {
+                tick(*worker, *at);
+                assert!(asked.get(worker).is_some_and(|a| a.contains(chunk)), "chunk {chunk} begun on {worker} unasked");
+                started.insert((*worker, *chunk));
+            }
+            Event::ChunkDone { at, network, worker, chunk, .. } => {
+                tick(*worker, *at);
+                assert!(started.contains(&(*worker, *chunk)), "chunk {chunk} done on {worker} without a start");
+                done[*chunk] += 1;
+                let len = (body.len() as u64 - *chunk as u64 * cs).min(cs);
+                *by_net.entry(network.clone()).or_default() += len;
+            }
+            Event::ChunkLeft { at, worker, .. } | Event::SteppedAside { at, worker, .. } => tick(*worker, *at),
+            _ => {}
+        }
+    }
+    assert!(done.iter().all(|&d| d == 1), "chunks done other than once: {done:?}");
+    assert_eq!(by_net.values().sum::<u64>(), body.len() as u64);
+    for l in &s.links {
+        let finished = by_net.get(&l.name).copied().unwrap_or(0);
+        assert!(finished <= l.bytes, "{} finished {finished} bytes but received {}", l.name, l.bytes);
+    }
+    assert!(by_net.len() == 2, "both networks should finish chunks: {by_net:?}");
+    let ending = dm_core::timeline::ending(&log).unwrap();
+    assert_eq!(ending.networks.iter().map(|n| n.chunks).sum::<usize>(), n);
+    assert!(log.iter().all(|e| !matches!(e, Event::Asked { .. }) || dm_core::timeline::csv_line(e).is_some()));
+}
+
+/// The real case behind this (phone ~150 Mbit/s over 4 connections, Wi-Fi ~6 Mbit/s per
+/// connection, 1 MiB chunks): the phone sat idle for the last ~1 s while Wi-Fi brought
+/// the last chunk. Scaled down here, the phone metered (so it makes no endgame copies)
+/// and answering after 200 ms. The chunk timeline showed two causes: one burst of data
+/// made Wi-Fi, which had stepped aside, look ~3× faster for a moment, and the step-aside
+/// rule counted Wi-Fi's own requests as work the phone had to clear. Either way Wi-Fi
+/// took one of the last chunks and the phone waited 0.8–1.3 s for it, in about half the
+/// runs. Wi-Fi may still take a chunk it will finish with the phone's last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_much_slower_network_leaves_the_last_chunks_alone() {
+    let body = data(10 * 1024 * 1024, 32);
+    let phone = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let wifi = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    // Three downloads, as either cause showed in about half the runs.
+    let mut endings = Vec::new();
+    for round in 0..3 {
+        let mut srv = Srv::new(body.clone(), true);
+        // ~1 MB/s per connection, and ~6× slower over Wi-Fi: a chunk takes it ~1.5 s.
+        srv.delay_all = Some(Duration::from_millis(16));
+        srv.slow = Some((wifi, Duration::from_millis(96)));
+        srv.header_delay = Some((phone, Duration::from_millis(200)));
+        srv.paced = true;
+        let srv = Arc::new(srv);
+        let url = start(srv.clone()).await;
+        let links = vec![Link::new("phone", phone).metered(true), Link::new("wifi", wifi)];
+        let (log, events) = event_log();
+        // A ramp tick longer than the phone's answer, as for real (1 s against 200 ms),
+        // so it gets its four connections.
+        let o = Options {
+            events: Some(events),
+            connections_per_link: 4,
+            ramp_interval: Duration::from_millis(400),
+            ..opts()
+        };
+
+        let out = out_path(&format!("slow-leaves-the-end-{round}"));
+        dm_core::download(&url, &out, &links, o).await.unwrap();
+
+        assert!(std::fs::read(&out).unwrap() == body);
+        let ending = dm_core::timeline::ending(&log.lock().unwrap()).unwrap();
+        endings.push(ending);
+    }
+    for (round, e) in endings.iter().enumerate() {
+        let phone = e.networks.iter().find(|n| n.network == "phone").unwrap();
+        assert!(
+            phone.idle < Duration::from_millis(400),
+            "round {round}: the phone waited {:?} for Wi-Fi at the end:\n{e}",
+            phone.idle
+        );
+    }
 }
