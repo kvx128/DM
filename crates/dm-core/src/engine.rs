@@ -1576,7 +1576,12 @@ impl Shared {
                 i != li && !self.is_disabled(i) && self.links[i].steady_conn_rate() >= my * DECLINE_SPEED_RATIO
             })
             .collect();
-        let faster: f64 = (0..self.links.len()).filter(|&i| is_faster[i]).map(|i| self.links[i].rate()).sum();
+        // Their speed over the last few seconds too: near the end their connections
+        // wait for answers more than they stream, and the speed of the moment dips.
+        let faster: f64 = (0..self.links.len())
+            .filter(|&i| is_faster[i])
+            .map(|i| self.links[i].steady_conn_rate() * self.links[i].cap.load(Relaxed).max(1) as f64)
+            .sum();
         if faster <= 0.0 {
             return false;
         }
@@ -3172,5 +3177,20 @@ mod tests {
         assert!(wifi_steps_aside(&sh), "a burst brought Wi-Fi back");
         sh.links[1].steady_bits.store(0, Relaxed);
         assert!(!wifi_steps_aside(&sh), "with no steady speed, the speed of the moment counts");
+    }
+
+    /// Near the end the phone's connections wait ~200 ms for each answer, and its speed
+    /// of the moment dips to a fifth: what it can still bring is judged by its steady
+    /// speed, so Wi-Fi doesn't take a last chunk it would bring 1.5 s later.
+    #[test]
+    fn a_dip_in_the_fast_network_doesnt_bring_a_slow_one_back() {
+        let now = Instant::now();
+        let mut slots = vec![Slot::Done; 8];
+        slots[0..4].fill(Slot::Pending);
+        slots[4] = Slot::Active { copies: 1, owner: 0, since: now };
+        let sh = near_the_end(slots);
+        assert!(wifi_steps_aside(&sh));
+        sh.links[0].rate_bits.store((4.0 * 8e6f64 / 5.0).to_bits(), Relaxed);
+        assert!(wifi_steps_aside(&sh), "a dip in the phone's speed brought Wi-Fi back");
     }
 }
