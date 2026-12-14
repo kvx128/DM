@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use dm_core::naming::free_path;
-use dm_core::{Event, Link, LinkHint, LinkProgress, Options, Progress, RampMode};
+use dm_core::{Event, Link, LinkHint, LinkProgress, Options, Progress, RampMode, Unpark};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -539,7 +539,14 @@ fn print_event(at: std::time::Duration, e: &Event) {
         Event::Parked { network, server, to } => {
             format!("{network}: parked {server} (far slower), its connection goes to {to}")
         }
-        Event::Unparked { network, server } => format!("{network}: {server} back in use (no other server left)"),
+        Event::Unparked { network, server, why: Unpark::Alone } => {
+            format!("{network}: {server} back in use (no other server left)")
+        }
+        Event::Unparked { network, server, why: Unpark::Slowed { parked_at, fastest } } => format!(
+            "{network}: {server} back in use, to be measured again: the fastest here moves {} per conn, it moved {} when parked",
+            fmt_bps(*fastest),
+            fmt_bps(*parked_at)
+        ),
         // The chunk timeline goes to --timeline's file, not here.
         _ => return,
     };

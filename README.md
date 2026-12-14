@@ -62,7 +62,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 
 - One download can use several servers serving the same file. Every network downloads from every server, and connections move towards the faster ones.
 - **Finds mirrors by itself:** from Metalink files, `Link: rel=duplicate` and `Digest` headers, published `.sha256` / `SHA256SUMS` files, and built-in mirror lists for Alpine, Debian, Ubuntu, Arch Linux and kernel.org. You can edit the lists.
-- Servers that send a different file, refuse ranges or crawl along are dropped or set aside automatically.
+- Servers that send a different file, refuse ranges or crawl along are dropped or set aside automatically. One set aside is tried again if the faster servers slow down a lot.
 
 ### Mobile data under control
 

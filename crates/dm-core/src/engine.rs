@@ -81,6 +81,14 @@ const REBALANCE_RATIO: f64 = 1.3;
 /// moves this much more per connection. On Wi-Fi, where the network is the limit,
 /// servers measured at most ~5× apart; the slow mirror on the phone, 15–500×.
 const PARK_RATIO: f64 = 8.0;
+/// A parked server is given a connection again, to be measured afresh, once the fastest
+/// server in use on its network moves less than this many times what the parked one
+/// moved per connection when it was parked, for `UNPARK_WINDOWS` windows in a row (the
+/// fast server slowed down a lot, or stopped). Well under `PARK_RATIO`: if it measures
+/// as it did, it keeps its connection and the usual moves share the network out;
+/// parked again only if it is again 8× slower.
+const UNPARK_RATIO: f64 = 2.0;
+const UNPARK_WINDOWS: u32 = 2;
 /// With mirrors, a network's connections aren't moved between its servers during a
 /// window in which one of them was still waiting for its first data (it looks slow but
 /// hasn't started), unless that wait has gone on this long since the download began.
@@ -107,10 +115,11 @@ pub enum Event {
     /// With mirrors, a network's connection moved from a slower server to a faster one.
     ConnectionMoved { network: String, from: String, to: String },
     /// With mirrors, a server far slower than the fastest on its network gave its last
-    /// connection to it; it's used again only if the network has no other server left.
+    /// connection to it; it's used again if the network has no other server left, or
+    /// once the fastest there slows down a lot (see [`Unpark`]).
     Parked { network: String, server: String, to: String },
-    /// A parked server is back in use: its network had no other server left.
-    Unparked { network: String, server: String },
+    /// A parked server is back in use, with one connection.
+    Unparked { network: String, server: String, why: Unpark },
     // The chunk timeline: what each connection asked for and when each chunk began
     // and ended. `at` is the time since this attempt at the download started (its
     // first requests); `worker` is a connection, numbered across all networks;
@@ -131,6 +140,17 @@ pub enum Event {
     /// This connection would have copied a slower network's chunk (endgame) but its
     /// network is metered, so it waited instead. Logged once per network and chunk.
     NoCopyMetered { at: Duration, network: String, worker: usize, chunk: usize },
+}
+
+/// Why a parked server is back in use (see [`Event::Unparked`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Unpark {
+    /// Its network had no other server left (they failed, or served the wrong file).
+    Alone,
+    /// The fastest server in use on its network slowed down to `fastest` (bits per
+    /// second per connection, over the last window) when this one had moved
+    /// `parked_at` when it was parked: it's measured again.
+    Slowed { parked_at: f64, fastest: f64 },
 }
 
 /// Which rule gave a connection its work (see [`Event::Asked`]).
@@ -793,6 +813,11 @@ struct LinkState {
     ramp_done: AtomicBool,
     /// Gave up its connections to a much faster server on the same network (`cap` 0).
     parked: AtomicBool,
+    /// While parked: its speed per connection when it was parked (f64 bits), and the
+    /// windows in a row in which the fastest server in use moved less than
+    /// `UNPARK_RATIO` times that.
+    parked_bits: AtomicU64,
+    slow_windows: AtomicU32,
     /// Don't add connections before this (set when the server pushed back).
     ramp_hold: Mutex<Option<Instant>>,
     /// Consecutive 429/503 replies; reset by any finished chunk.
@@ -860,6 +885,8 @@ impl LinkState {
             max_conns,
             ramp_done: AtomicBool::new(max_conns <= cap),
             parked: AtomicBool::new(false),
+            parked_bits: AtomicU64::new(0),
+            slow_windows: AtomicU32::new(0),
             ramp_hold: Mutex::new(None),
             throttles: AtomicU32::new(0),
             was_throttled: AtomicBool::new(false),
@@ -1174,7 +1201,8 @@ impl Shared {
     /// `PARK_RATIO` times as much per connection, whether or not the budget is all in
     /// use: on the phone, a mirror ~15x slower kept one of
     /// four connections and cost the fast server more than the mirror added. A parked
-    /// server is used again only if its network has no other server left (see `unpark`).
+    /// server is used again if its network has no other server left (see `unpark`), or
+    /// once the fastest there has slowed down a lot (see `remeasure`).
     ///
     /// `conn_rates[li]` is source `li`'s average speed per connection over the last
     /// window (0 = it moved nothing), not the smoothed speed: that swings several-fold
@@ -1197,6 +1225,8 @@ impl Shared {
         let fastest = busy.iter().copied().max_by(|a, b| rate(a).total_cmp(&rate(b)))?;
         if let Some(s) = slowest(1, usize::MAX).filter(|&s| s != fastest && rate(&fastest) >= rate(&s) * PARK_RATIO) {
             // Its workers finish their current requests, then stop.
+            self.links[s].parked_bits.store(rate(&s).to_bits(), Release);
+            self.links[s].slow_windows.store(0, Release);
             self.links[s].parked.store(true, Release);
             self.links[s].cap.store(0, Release);
             if can_grow(fastest) && self.net_has_room(net) {
@@ -1228,6 +1258,45 @@ impl Shared {
             self.links[li].cap.store(1, Release);
         }
         on_net
+    }
+
+    /// After a window: each parked server on network `net` whose network's fastest
+    /// server in use has, for `UNPARK_WINDOWS` windows in a row, moved less per
+    /// connection than `UNPARK_RATIO` times what the parked one moved when it was
+    /// parked, gets one connection back, to be measured again; it's parked again only if
+    /// it is again `PARK_RATIO` times slower. Before, a parked server waited for every
+    /// other server on its network to fail, however slow they became. Only while work
+    /// is still waiting to be handed out, as for moves. Returns (source, parked_at,
+    /// fastest) for each.
+    fn remeasure(&self, net: usize, conn_rates: &[f64]) -> Vec<(usize, f64, f64)> {
+        let on_net: Vec<usize> =
+            (0..self.links.len()).filter(|&li| self.links[li].net == net && !self.is_disabled(li)).collect();
+        let parked = |li: &usize| self.links[*li].parked.load(Acquire);
+        // In use: not parked and allowed connections (a server none are left to is
+        // `unpark`'s case).
+        let Some(fastest) = on_net
+            .iter()
+            .filter(|li| !parked(li) && self.links[**li].cap.load(Acquire) > 0)
+            .map(|&li| conn_rates[li])
+            .max_by(f64::total_cmp)
+        else {
+            return Vec::new();
+        };
+        let pending = self.slots.lock().unwrap().contains(&Slot::Pending);
+        let mut back = Vec::new();
+        for li in on_net.into_iter().filter(parked) {
+            let l = &self.links[li];
+            let at = f64::from_bits(l.parked_bits.load(Acquire));
+            if !pending || fastest >= at * UNPARK_RATIO {
+                l.slow_windows.store(0, Release);
+            } else if l.slow_windows.fetch_add(1, AcqRel) + 1 >= UNPARK_WINDOWS {
+                l.slow_windows.store(0, Release);
+                l.parked.store(false, Release);
+                l.cap.store(1, Release);
+                back.push((li, at, fastest));
+            }
+        }
+        back
     }
 
     fn emit(&self, e: Event) {
@@ -2280,6 +2349,7 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> Reporter {
                         sh.emit(Event::Unparked {
                             network: sh.links[li].link.name.clone(),
                             server: server_name(&sh.urls[sh.links[li].src]),
+                            why: Unpark::Alone,
                         });
                     }
                 }
@@ -2326,6 +2396,19 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> Reporter {
                                 }
                         });
                         if settling {
+                            continue;
+                        }
+                        // A parked server measured again: this window's split is judged
+                        // at the next, with it.
+                        let back = sh.remeasure(net, &conn_rates);
+                        if !back.is_empty() {
+                            for (li, parked_at, fastest) in back {
+                                sh.emit(Event::Unparked {
+                                    network: network.clone(),
+                                    server: name(li),
+                                    why: Unpark::Slowed { parked_at, fastest },
+                                });
+                            }
                             continue;
                         }
                         match sh.rebalance(net, &conn_rates) {

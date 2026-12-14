@@ -1116,6 +1116,62 @@ async fn parked_mirror_takes_over_when_the_fast_server_fails() {
     assert!(entries(&s, &ua).iter().all(|l| l.disabled.is_some()), "{:?}", s.links);
 }
 
+/// A parked mirror is measured again once the fast server slows down a lot, without
+/// it failing: before, it waited for every other server on its network to fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parked_mirror_is_measured_again_when_the_fast_server_slows_down() {
+    let body = data(64 * 1024 * 1024, 57);
+    let (mut a, mut b) = (Srv::new(body.clone(), true), mirror(body.clone(), true));
+    // As in far_slower_mirror_is_parked: the primary at ~26 Mbit/s a connection, the
+    // mirror at ~0.5 (it reads ~1-1.6 in the windows it shows in), both paced.
+    (a.paced, b.paced) = (true, true);
+    a.delay_ms_now.store(5, SeqCst);
+    b.delay_ms_now.store(250, SeqCst);
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (ua, ub) = (start(a.clone()).await, start(b.clone()).await);
+    let out = out_path("mirror-remeasure");
+    let (log, record) = event_log();
+    // Once the mirror is parked, the primary slows to ~0.13 Mbit/s a connection (and
+    // stays up), and the mirror becomes fast: only measuring it again finds that out.
+    let events: dm_core::EventFn = Arc::new(move |e: &dm_core::Event| {
+        if let dm_core::Event::Parked { .. } = e {
+            a.delay_ms_now.store(1000, SeqCst);
+            b.delay_ms_now.store(2, SeqCst);
+        }
+        record(e);
+    });
+    let o = Options { connections_per_link: 3, extra_connections_per_mirror: 0, events: Some(events), ..with_mirrors(&[&ub]) };
+
+    // Left parked, the mirror would leave the file to the slowed primary: ~10 minutes.
+    let s = tokio::time::timeout(Duration::from_secs(60), dm_core::download(&ua, &out, &two_links(), o))
+        .await
+        .unwrap_or_else(|_| panic!("stalled: the parked mirror was never measured again: {:?}", log.lock().unwrap()))
+        .unwrap();
+
+    assert!(std::fs::read(&out).unwrap() == body);
+    let log = log.lock().unwrap().clone();
+    assert!(log.iter().any(|e| matches!(e, dm_core::Event::Parked { .. })), "{log:?}");
+    let slowed: Vec<(f64, f64)> = log
+        .iter()
+        .filter_map(|e| match e {
+            dm_core::Event::Unparked { why: dm_core::Unpark::Slowed { parked_at, fastest }, .. } => {
+                Some((*parked_at, *fastest))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!slowed.is_empty(), "measured again because the primary slowed: {log:?}");
+    assert!(slowed.iter().all(|&(at, fastest)| at > 0.0 && fastest < at * 2.0), "{slowed:?}");
+    assert!(
+        !log.iter().any(|e| matches!(e, dm_core::Event::Unparked { why: dm_core::Unpark::Alone, .. })),
+        "the primary never failed: {log:?}"
+    );
+    assert!(entries(&s, &ua).iter().all(|l| l.disabled.is_none()), "{:?}", s.links);
+    // The mirror, once back, brought most of the file.
+    let mirror_bytes: u64 = entries(&s, &ub).iter().map(|l| l.bytes).sum();
+    assert!(mirror_bytes > body.len() as u64 / 2, "the mirror brought {mirror_bytes}: {:?}", s.links);
+}
+
 /// A server still waiting for its first data looks slow but hasn't started: on the
 /// phone one lost a connection 2.6 s in and then turned out to be the faster server.
 /// Here the mirror's first data arrives just before the end of a rebalancing window, so

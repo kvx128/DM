@@ -26,7 +26,7 @@ pub mod timeline;
 
 pub use engine::{
     download, fetch, fetch_torrent, on_this_computer, proxy_on_this_computer, TorrentFile, Budget, Error, Event, EventFn, LinkHint, LinkProgress, Options, Progress, ProgressFn,
-    Ask, RampMode, ServerSpeed, Summary, DATA_CAP_REACHED,
+    Ask, RampMode, ServerSpeed, Summary, Unpark, DATA_CAP_REACHED,
 };
 pub use journal::{journal_path, part_path};
 pub use links::{adapter_counters, discover, global_ipv6, Link, LinkInfo};
