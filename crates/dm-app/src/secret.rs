@@ -30,6 +30,7 @@ mod imp {
     pub fn kept() -> bool {
         true
     }
+    pub fn prepare() {}
     pub fn kept_now() -> bool {
         true
     }
@@ -94,10 +95,15 @@ mod imp {
 }
 
 /// Whether secrets are kept across restarts here (on Linux and macOS: whether the
-/// system's store answered). The first call may wait for the store (a few seconds at
-/// most).
+/// system's store answered). The first call waits for the store.
 pub fn kept() -> bool {
     imp::kept()
+}
+
+/// Ask the system's store for the key, and make one if it has none, so that sealing
+/// never has to wait for the store (it's done as dm starts, on a thread of its own).
+pub fn prepare() {
+    imp::prepare()
 }
 
 /// As [`kept`], without waiting: false while the store hasn't answered yet.
@@ -122,6 +128,9 @@ mod imp {
 
     pub fn kept() -> bool {
         KEEPER.kept()
+    }
+    pub fn prepare() {
+        KEEPER.prepare()
     }
     pub fn kept_now() -> bool {
         KEEPER.kept_now()
@@ -184,22 +193,28 @@ mod keeper {
             self.state.try_lock().is_ok_and(|g| matches!(*g, Some(State::Key(_) | State::Absent)))
         }
 
-        pub fn seal(&self, plain: &[u8]) -> Option<Vec<u8>> {
-            // Held while a key is made and stored, so two seals can't make two keys
-            // (the second would replace the first, and what it sealed couldn't be opened).
+        /// The key, made (and stored) if the store has none. The lock is held while it
+        /// is made, so two can't be (the second would replace the first, and what it
+        /// sealed couldn't be opened).
+        fn key(&self) -> Option<[u8; 32]> {
             let mut g = self.lock();
-            let key = match g.clone()? {
-                State::Key(k) => k,
-                State::Unavailable => return None,
+            match g.clone()? {
+                State::Key(k) => Some(k),
+                State::Unavailable => None,
                 State::Absent => {
-                    let k = aead::new_key();
-                    let made = k.filter(|k| (self.store)(k));
+                    let made = aead::new_key().filter(|k| (self.store)(k));
                     *g = Some(made.map_or(State::Unavailable, State::Key));
-                    made?
+                    made
                 }
-            };
-            drop(g);
-            aead::seal(&key, plain)
+            }
+        }
+
+        pub fn prepare(&self) {
+            self.key();
+        }
+
+        pub fn seal(&self, plain: &[u8]) -> Option<Vec<u8>> {
+            aead::seal(&self.key()?, plain)
         }
 
         pub fn unseal(&self, sealed: &[u8]) -> Option<Vec<u8>> {
@@ -215,6 +230,7 @@ mod imp {
     pub fn kept() -> bool {
         false
     }
+    pub fn prepare() {}
     pub fn kept_now() -> bool {
         false
     }
@@ -304,6 +320,28 @@ mod secret_service {
     /// A secret as the Secret Service sends it: session, parameters, value, type.
     type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 
+    /// The value in GetSecret's answer.
+    pub(super) fn secret_of(reply: &zbus::Message) -> Option<Vec<u8>> {
+        let (_, _, value, _): Secret = reply.body().deserialize().ok()?;
+        Some(value)
+    }
+
+    type CreateItem<'a> = (HashMap<&'static str, Value<'static>>, (ObjectPath<'a>, Vec<u8>, Vec<u8>, &'static str), bool);
+
+    /// CreateItem's arguments: the item's label and attributes, the key, replace.
+    fn create_item<'a>(session: ObjectPath<'a>, key: &[u8]) -> CreateItem<'a> {
+        let properties = HashMap::from([
+            ("org.freedesktop.Secret.Item.Label", Value::from("dm: the key to its saved logins and cookies")),
+            ("org.freedesktop.Secret.Item.Attributes", Value::from(attributes())),
+        ]);
+        (properties, (session, Vec::new(), key.to_vec(), "application/octet-stream"), true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn create_item_body(session: &ObjectPath, key: &[u8]) -> zbus::Message {
+        zbus::Message::method_call("/x", "CreateItem").unwrap().build(&create_item(session.as_ref(), key)).unwrap()
+    }
+
     /// The session bus, or the bus at `address` (tests).
     fn open(address: Option<&str>) -> zbus::Result<(Connection, OwnedObjectPath)> {
         let builder = match address {
@@ -329,8 +367,7 @@ mod secret_service {
             service.call("SearchItems", &(attributes(),)).ok()?;
         if let Some(item) = unlocked.into_iter().next() {
             let item = Proxy::new(&conn, DEST, item, "org.freedesktop.Secret.Item").ok()?;
-            let (_, _, value, _): Secret = item.call("GetSecret", &(&session,)).ok()?;
-            return Some(Found::Key(value));
+            return secret_of(&item.call_method("GetSecret", &(&session,)).ok()?).map(Found::Key);
         }
         // There, but locked: not this run.
         if !locked.is_empty() {
@@ -348,14 +385,8 @@ mod secret_service {
         let made = || -> zbus::Result<bool> {
             let (conn, session) = open(address)?;
             let collection = Proxy::new(&conn, DEST, DEFAULT, "org.freedesktop.Secret.Collection")?;
-            let properties: HashMap<&str, Value> = HashMap::from([
-                ("org.freedesktop.Secret.Item.Label", Value::from("dm: the key to its saved logins and cookies")),
-                ("org.freedesktop.Secret.Item.Attributes", Value::from(attributes())),
-            ]);
-            let secret: (ObjectPath, Vec<u8>, Vec<u8>, &str) =
-                (session.as_ref(), Vec::new(), key.to_vec(), "application/octet-stream");
             let (item, prompt): (OwnedObjectPath, OwnedObjectPath) =
-                collection.call("CreateItem", &(properties, secret, true))?;
+                collection.call("CreateItem", &create_item(session.as_ref(), key))?;
             // A prompt (the collection is locked) isn't shown: no key, nothing kept.
             Ok(prompt.as_str() == "/" && item.as_str() != "/")
         };
@@ -478,6 +509,9 @@ mod tests {
         );
         assert!(!k.kept_now(), "not asked yet");
         assert!(k.kept() && k.kept_now());
+        assert!(MADE.lock().unwrap().is_empty(), "asking makes no key");
+        k.prepare();
+        assert_eq!(MADE.lock().unwrap().len(), 1, "preparing makes it");
         let a = k.seal(b"one").unwrap();
         let b = k.seal(b"two").unwrap();
         assert_eq!(k.unseal(&a).unwrap(), b"one");
@@ -511,6 +545,31 @@ mod tests {
     fn a_key_of_the_wrong_length_keeps_nothing() {
         let k = Keeper::new(|| Some(Found::Key(vec![1; 16])), |_| panic!("no new key"));
         assert!(!k.kept() && k.seal(b"x").is_none());
+    }
+
+    /// The shapes of the Secret Service's messages, as its specification gives them:
+    /// GetSecret answers with one struct (oayays); CreateItem takes a{sv}(oayays)b.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn secret_service_message_shapes() {
+        use zbus::message::Message;
+        use zbus::zvariant::ObjectPath;
+        // The signature as it goes on the wire, in the message's header.
+        let wire = |m: &Message, sig: &str| {
+            let mut want = vec![sig.len() as u8];
+            want.extend_from_slice(sig.as_bytes());
+            want.push(0);
+            m.data().windows(want.len()).any(|w| w == want.as_slice())
+        };
+        let session = ObjectPath::try_from("/org/freedesktop/secrets/session/1").unwrap();
+        let reply = Message::method_call("/x", "GetSecret")
+            .unwrap()
+            .build(&((session.clone(), Vec::<u8>::new(), vec![7u8; 32], "application/octet-stream"),))
+            .unwrap();
+        assert!(wire(&reply, "(oayays)"));
+        assert_eq!(super::secret_service::secret_of(&reply).unwrap(), vec![7u8; 32]);
+        let call = super::secret_service::create_item_body(&session, &[7; 32]);
+        assert!(wire(&call, "a{sv}(oayays)b"), "CreateItem's arguments");
     }
 
     /// In tests the system's store is left alone: nothing is kept, as the tests of

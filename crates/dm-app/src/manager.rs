@@ -1335,9 +1335,10 @@ impl Manager {
     /// or waiting when the app closed come back paused, so nothing uses data (perhaps
     /// mobile data) until the user says so.
     pub fn new(rt: Handle, discover: Discover, store: Option<PathBuf>, folder: PathBuf, base: Options) -> Arc<Self> {
-        // Ask the system's store for the sealing key now, off this thread, so the window
-        // knows soon whether passwords are kept (Linux and macOS; at once elsewhere).
-        std::thread::spawn(crate::secret::kept);
+        // Ask the system's store for the sealing key (making one if it has none) on a
+        // thread of its own, so saving never waits for the store. Opening what the queue
+        // kept, below, waits for the store's answer (Linux and macOS; at once elsewhere).
+        std::thread::spawn(crate::secret::prepare);
         let saved: Saved = store
             .as_deref()
             .and_then(|p| std::fs::read(p).ok())
