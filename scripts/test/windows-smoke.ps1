@@ -32,6 +32,31 @@ $installDir = Join-Path $env:LOCALAPPDATA 'dm'
 
 function Fail([string] $m) { Write-Host "FAIL: $m"; exit 1 }
 function Step([string] $m) { Write-Host ''; Write-Host "== $m" }
+# Whether one of the process's own windows can be seen. Not MainWindowHandle: that is
+# any visible window, and tao (Tauri's windowing) keeps one up for its messages, 15x15,
+# transparent and click-through ("Tao Thread Event Target"), even while dm's is hidden.
+Add-Type @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class DmWindows {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  public static bool Shown(int pid) {
+    bool shown = false;
+    EnumWindows((h, l) => {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p != (uint)pid || !IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true;
+      var c = new StringBuilder(256); GetClassName(h, c, 256);
+      if (c.ToString() != "Tao Thread Event Target") shown = true;
+      return !shown;
+    }, IntPtr.Zero);
+    return shown;
+  }
+}
+"@
 function Smoke([string] $hostExe, [string] $data, [string] $name) {
   python "$here/smoke.py" --host $hostExe --data $data --downloads $downloads --url $Url --sha256 $Sha256 --name $name --stop
   if ($LASTEXITCODE -ne 0) { Fail "smoke test failed for $hostExe" }
@@ -59,21 +84,19 @@ if ((Get-FileHash $cli -Algorithm SHA256).Hash -ne $Sha256.ToUpper()) { Fail "th
 Write-Host 'ok'
 
 Step '2b. Started with the system: the window stays in the tray'
-# A process's MainWindowHandle is 0 while none of its windows can be seen.
 $app = Start-Process (Join-Path $p 'dm-app.exe') -ArgumentList '--tray' -PassThru
 Start-Sleep 10
 $app.Refresh()
 if ($app.HasExited) { Fail "dm-app --tray exited ($($app.ExitCode))" }
-if ($app.MainWindowHandle -ne 0) { Fail 'dm-app --tray showed its window' }
+if ([DmWindows]::Shown($app.Id)) { Fail 'dm-app --tray showed its window' }
 # Started with the system again while it runs: still hidden.
 Start-Process (Join-Path $p 'dm-app.exe') -ArgumentList '--tray' -Wait
 Start-Sleep 2
-$app.Refresh()
-if ($app.MainWindowHandle -ne 0) { Fail 'a second --tray start showed the window' }
+if ([DmWindows]::Shown($app.Id)) { Fail 'a second --tray start showed the window' }
 # Opened by the user: the window comes up.
 Start-Process (Join-Path $p 'dm-app.exe') -Wait
-for ($i = 0; $i -lt 20 -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 500; $app.Refresh() }
-if ($app.MainWindowHandle -eq 0) { Fail 'opening dm again did not show its window' }
+for ($i = 0; $i -lt 20 -and -not [DmWindows]::Shown($app.Id); $i++) { Start-Sleep -Milliseconds 500 }
+if (-not [DmWindows]::Shown($app.Id)) { Fail 'opening dm again did not show its window' }
 Stop-Process -Id $app.Id -Force
 $app.WaitForExit()
 Write-Host 'ok'
