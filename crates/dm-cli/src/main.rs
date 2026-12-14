@@ -35,7 +35,7 @@ enum Cmd {
         #[arg(long, default_value = "1M", value_parser = parse_size)]
         chunk_size: u64,
         /// Verify the finished file against this SHA-256
-        #[arg(long)]
+        #[arg(long, value_parser = parse_sha256)]
         sha256: Option<String>,
         /// Replace the output file if it exists (default: save as "name (1).ext")
         #[arg(long)]
@@ -564,6 +564,17 @@ fn print_event(at: std::time::Duration, e: &Event) {
     let _ = err.flush();
 }
 
+/// A SHA-256 as 64 hexadecimal characters (case ignored), checked before anything is
+/// downloaded rather than found wrong at the end.
+fn parse_sha256(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(s.to_ascii_lowercase())
+    } else {
+        Err("a SHA-256 is 64 hexadecimal characters".into())
+    }
+}
+
 fn parse_size(s: &str) -> Result<u64, String> {
     let s = s.trim().to_ascii_uppercase();
     let (num, mult) = match s.chars().last() {
@@ -608,6 +619,15 @@ fn truncate(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sha256_is_checked_before_downloading() {
+        let h = "AB".repeat(32);
+        assert_eq!(parse_sha256(&format!(" {h} ")).unwrap(), "ab".repeat(32));
+        for bad in ["xyz", "", &"a".repeat(63), &"a".repeat(65), &"g".repeat(64)] {
+            assert!(parse_sha256(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn remembered_speeds_round_trip() {
