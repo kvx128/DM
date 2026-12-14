@@ -61,6 +61,16 @@ gethostname = "1.1"
 jni = "0.21"
 ndk-context = "0.1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Secret Service, which keeps the key that seals saved logins and cookies (already
+# in the build through the notification plugin).
+zbus = "5.19"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The Keychain, which keeps the key that seals saved logins and cookies (already in the
+# build through rustls).
+security-framework = "3.7"
+
 [target."cfg(windows)".dependencies]
 # DPAPI, to seal a browser's cookies before the queue is saved.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Power"] }
@@ -77,6 +87,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 socket2 = "0.6.5"
+# The Secret Service code, compiled and checked here too.
+zbus = "5.19"
 
 [features]
 # Serve the bundled ui/ folder (what the Tauri CLI turns on for release builds). On by

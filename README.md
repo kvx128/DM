@@ -87,7 +87,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Your folders:** choose the download folder, and optionally a folder per category inside it, as IDM does. Right-click → Move to… moves a download to another folder, finished or not; one that is downloading stops, moves and carries on.
 - **Speed limits:** one for all web downloads together, one per download, and download and upload limits for torrents. Changes apply at once.
 - **Slow mode:** a second set of speed limits, switched from the status bar or at set times (say, office hours).
-- **Site logins:** for servers that ask for a user name and password, dm keeps a login per site (sealed on Windows) and sends it to that site only, never to mirrors. A download that needs one says so; right-click → Log in to this site.
+- **Site logins:** for servers that ask for a user name and password, dm keeps a login per site (sealed for your user account: with Windows' own protection, or with a key kept in the GNOME Keyring or KWallet on Linux and in the Keychain on macOS) and sends it to that site only, never to mirrors. A download that needs one says so; right-click → Log in to this site.
 - **Proxy:** web downloads can go through an HTTP, HTTPS or SOCKS5 proxy, with a login, on every network or only some. Each network still reaches the proxy over itself.
 - **Scheduler:** allow downloads only in a daily time window (for example 23:00–06:00 for a night-time data offer), and when the queue is done, quit dm, or put the computer to sleep or shut it down (after a minute's warning you can cancel).
 - **Notifications** when a download finishes or fails.
@@ -132,7 +132,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
   - it lists the video streams (HLS and DASH) and video files a page plays, with their qualities and length; one click sends one to dm, with the page's cookies, Referer and Origin. Live and DRM-protected streams are shown but not offered.
 - **Logged-in downloads work:**
   - the site's cookies, Referer and User-Agent go with the link, but only to that exact URL, never to a mirror;
-  - on Windows, cookies kept for later are encrypted so only your user account can read them.
+  - cookies kept for later are encrypted so only your user account can read them (on Linux, when a keyring such as GNOME Keyring or KWallet is running and unlocked; otherwise they're kept only until dm closes).
 - **Fails open:** if dm can't take a download, the browser keeps it and the popup says why.
 
 ### Portable mode

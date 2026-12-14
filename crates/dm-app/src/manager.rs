@@ -500,8 +500,8 @@ pub struct View {
     pub proxy_skip: Vec<String>,
     /// Sites dm has a login for.
     pub logins: Vec<LoginView>,
-    /// Passwords are kept across restarts (sealed for this user); elsewhere only until
-    /// dm closes.
+    /// Passwords are kept across restarts (sealed for this user: Windows, and Linux and
+    /// macOS once their store has answered); otherwise only until dm closes.
     pub secrets_kept: bool,
     pub bps: f64,
     /// Upload speed of all torrents, bits/s.
@@ -1335,6 +1335,9 @@ impl Manager {
     /// or waiting when the app closed come back paused, so nothing uses data (perhaps
     /// mobile data) until the user says so.
     pub fn new(rt: Handle, discover: Discover, store: Option<PathBuf>, folder: PathBuf, base: Options) -> Arc<Self> {
+        // Ask the system's store for the sealing key now, off this thread, so the window
+        // knows soon whether passwords are kept (Linux and macOS; at once elsewhere).
+        std::thread::spawn(crate::secret::kept);
         let saved: Saved = store
             .as_deref()
             .and_then(|p| std::fs::read(p).ok())
@@ -3191,7 +3194,7 @@ impl Manager {
             }),
             proxy_skip: g.proxy_skip.iter().cloned().collect(),
             logins: g.logins.iter().map(|(site, l)| LoginView { site: site.clone(), user: l.user.clone() }).collect(),
-            secrets_kept: cfg!(windows),
+            secrets_kept: crate::secret::kept_now(),
             lookup_network,
             lookup_metered,
             lookup_choice: g.lookup_network.clone(),
