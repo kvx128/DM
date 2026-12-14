@@ -379,10 +379,10 @@ impl StreamConnector {
     }
 
     /// dm patch: the networks a connection to `addr` could go out of now, the
-    /// session's own first; of the others, only those `allow` takes (a torrent's
-    /// choice).
+    /// session's own first, and only those `allow` takes (a torrent's choice, and
+    /// whether the peer is one of the extra ones download-only networks get).
     fn dm_routes_for(&self, addr: SocketAddr, allow: &dyn Fn(&DmRoute) -> bool) -> Vec<Arc<DmRoute>> {
-        let mut v = vec![self.dm_own.clone()];
+        let mut v: Vec<Arc<DmRoute>> = Some(self.dm_own.clone()).filter(|r| allow(r)).into_iter().collect();
         // Through a proxy, or without TCP (the others are TCP only), only its own.
         if self.proxy_config.is_none() && self.enable_tcp {
             v.extend(
@@ -399,16 +399,21 @@ impl StreamConnector {
     }
 
     /// dm patch: the network a new connection to `addr` goes out of: the one with the
-    /// fewest connections open, taking turns among equals.
-    pub(crate) fn dm_pick(&self, addr: SocketAddr, allow: &dyn Fn(&DmRoute) -> bool) -> DmLease {
+    /// fewest connections open, taking turns among equals. None if `allow` leaves none.
+    pub(crate) fn dm_pick(&self, addr: SocketAddr, allow: &dyn Fn(&DmRoute) -> bool) -> Option<DmLease> {
         let routes = self.dm_routes_for(addr, allow);
         let turn = self.dm_turn.fetch_add(1, Ordering::Relaxed);
         let n = routes.len();
         let pick = (0..n)
             .map(|i| &routes[(turn + i) % n])
-            .min_by_key(|r| r.live.load(Ordering::Relaxed))
-            .expect("the session's own network is always there");
-        DmLease::new(pick.clone())
+            .min_by_key(|r| r.live.load(Ordering::Relaxed))?;
+        Some(DmLease::new(pick.clone()))
+    }
+
+    /// dm patch: whether a connection to `addr` could go out of any network `allow`
+    /// takes now.
+    pub(crate) fn dm_can_reach(&self, addr: SocketAddr, allow: &dyn Fn(&DmRoute) -> bool) -> bool {
+        !self.dm_routes_for(addr, allow).is_empty()
     }
 
     /// dm patch: connect to `addr` over the network `route` (the session's own as

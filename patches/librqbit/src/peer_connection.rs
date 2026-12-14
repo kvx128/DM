@@ -58,8 +58,8 @@ pub trait PeerConnectionHandler {
     /// dm patch: the network an outgoing connection went out of (incoming ones come in
     /// on the session's own).
     fn dm_on_route(&self, _route: &Arc<crate::stream_connect::DmRoute>) {}
-    /// dm patch: whether the torrent may reach peers over this network (one of the
-    /// session's others; its own is always allowed).
+    /// dm patch: whether the torrent may reach this peer over this network (the
+    /// session's own, or one of its others).
     fn dm_allows(&self, _route: &crate::stream_connect::DmRoute) -> bool {
         true
     }
@@ -245,7 +245,10 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
         let now = Instant::now();
         // dm patch: the network it goes out of, held while the connection lasts.
-        let lease = self.connector.dm_pick(self.addr, &|r| self.handler.dm_allows(r));
+        let lease = self
+            .connector
+            .dm_pick(self.addr, &|r| self.handler.dm_allows(r))
+            .ok_or_else(|| Error::Anyhow(anyhow::anyhow!("no network left to reach the peer over")))?;
         let route = lease.0.clone();
         let (ckind, read, write) = with_timeout(
             "connecting",

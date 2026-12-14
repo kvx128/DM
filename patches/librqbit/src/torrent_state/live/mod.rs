@@ -172,6 +172,13 @@ impl TorrentStateLocked {
 
 const FLUSH_BITV_EVERY_BYTES: u64 = 16 * 1024 * 1024;
 
+/// dm patch: how many extra peers download-only networks may reach beyond a torrent's
+/// limit of `limit`: half as many again (at least one). Not more, as such networks are
+/// metered: each peer costs its handshake, bitfield and messages on top of the data.
+fn dm_extra_peers(limit: usize) -> usize {
+    (limit / 2).max(1)
+}
+
 pub enum AddIncomingPeerResult {
     Added,
     AlreadyActive,
@@ -208,6 +215,13 @@ pub struct TorrentStateLive {
 
     // Limits how many active (occupying network resources) peers there are at a moment in time.
     peer_semaphore: Arc<Semaphore>,
+    /// dm patch: the extra peers download-only networks may reach, beyond the limit.
+    /// They are reached only over those networks, and only once the usual limit is
+    /// full; the networks that upload get every peer up to the limit. So a metered
+    /// network doesn't take the peers the others would have had (a swarm's peers are
+    /// often what limits a torrent, not the networks), and adds peers only where the
+    /// others have no room for more.
+    dm_extra_semaphore: Arc<Semaphore>,
 
     // The queue for peer manager to connect to them.
     peer_queue_tx: UnboundedSender<SocketAddr>,
@@ -304,6 +318,9 @@ impl TorrentStateLive {
             peer_semaphore: Arc::new(Semaphore::new(
                 paused.shared.options.peer_limit.unwrap_or(128),
             )),
+            dm_extra_semaphore: Arc::new(Semaphore::new(dm_extra_peers(
+                paused.shared.options.peer_limit.unwrap_or(128),
+            ))),
             new_pieces_notify: Notify::new(),
             peer_queue_tx,
             finished_notify: Notify::new(),
@@ -515,6 +532,7 @@ impl TorrentStateLive {
             dm_upload: AtomicBool::new(true),
             dm_bytes: Default::default(),
             dm_route: Default::default(),
+            dm_extra: false,
         };
         let _token_guard = handler.cancel_token.clone().drop_guard();
         let options = PeerConnectionOptions {
@@ -560,6 +578,7 @@ impl TorrentStateLive {
         self: Arc<Self>,
         addr: SocketAddr,
         permit: OwnedSemaphorePermit,
+        dm_extra: bool,
     ) -> crate::Result<()> {
         let state = self;
         let (rx, tx) = state.peers.mark_peer_connecting(addr)?;
@@ -583,6 +602,7 @@ impl TorrentStateLive {
             dm_upload: AtomicBool::new(true),
             dm_bytes: Default::default(),
             dm_route: Default::default(),
+            dm_extra,
         };
         let _token_guard = handler.cancel_token.clone().drop_guard();
 
@@ -689,11 +709,11 @@ impl TorrentStateLive {
                 continue;
             }
 
-            let permit = state.peer_semaphore.clone().acquire_owned().await?;
+            let (permit, dm_extra) = state.dm_peer_permit(addr).await?;
             state.spawn(
                 debug_span!(parent: state.shared.span.clone(), "manage_peer", peer = ?addr),
                 format!("[{}][addr={addr}]manage_peer", state.shared.id),
-                aframe!(state.clone().task_manage_outgoing_peer(addr, permit)),
+                aframe!(state.clone().task_manage_outgoing_peer(addr, permit, dm_extra)),
             );
         }
     }
@@ -811,6 +831,43 @@ impl TorrentStateLive {
 
     /// dm patch: whether peers may be reached over the network `net` (one of the
     /// session's others).
+    /// dm patch: room for a connection to `addr`: under the usual limit (its network
+    /// then one that uploads), else, while a download-only network could reach it, as
+    /// one of the extra peers (over such a network); waits until there is either.
+    async fn dm_peer_permit(&self, addr: SocketAddr) -> crate::Result<(OwnedSemaphorePermit, bool)> {
+        loop {
+            if let Ok(p) = self.peer_semaphore.clone().try_acquire_owned() {
+                return Ok((p, false));
+            }
+            let extra = self.dm_extra_reachable(addr);
+            if extra {
+                if let Ok(p) = self.dm_extra_semaphore.clone().try_acquire_owned() {
+                    return Ok((p, true));
+                }
+            }
+            // Networks come and go, so look again every second.
+            let wait_extra = async {
+                if extra {
+                    self.dm_extra_semaphore.clone().acquire_owned().await
+                } else {
+                    std::future::pending().await
+                }
+            };
+            tokio::select! {
+                p = self.peer_semaphore.clone().acquire_owned() => return Ok((p?, false)),
+                p = wait_extra => return Ok((p?, true)),
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    }
+
+    /// dm patch: whether a download-only network the torrent may use could reach `addr`.
+    fn dm_extra_reachable(&self, addr: SocketAddr) -> bool {
+        self.shared
+            .connector
+            .dm_can_reach(addr, &|r| !r.upload() && r.name().is_none_or(|n| self.dm_net_allowed(n)))
+    }
+
     fn dm_net_allowed(&self, net: &str) -> bool {
         !self.shared.dm_nets_off.load().iter().any(|n| n == net)
     }
@@ -1169,6 +1226,9 @@ struct PeerHandler {
     dm_upload: AtomicBool,
     dm_bytes: std::sync::OnceLock<Arc<DmNetBytes>>,
     dm_route: std::sync::OnceLock<Arc<crate::stream_connect::DmRoute>>,
+    /// dm patch: one of the extra peers, reached only over a download-only network
+    /// (the others over one that uploads).
+    dm_extra: bool,
 }
 
 impl PeerHandler {
@@ -1215,7 +1275,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn dm_allows(&self, route: &crate::stream_connect::DmRoute) -> bool {
-        route.name().is_none_or(|n| self.state.dm_net_allowed(n))
+        route.upload() != self.dm_extra && route.name().is_none_or(|n| self.state.dm_net_allowed(n))
     }
 
     fn dm_left_out(&self) -> Option<CancellationToken> {

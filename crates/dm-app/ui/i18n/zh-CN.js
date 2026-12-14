@@ -509,7 +509,7 @@ dmCatalogue("zh-CN", {
 "The system says it's metered: torrents only download over it, and extra work doesn't use it": "系统显示它按流量计费：种子只经由它下载，额外工作不使用它",
 "The system's scanner": "系统自带扫描器",
 "The system's scanner (none found)": "系统自带扫描器（未找到）",
-"Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.": "这些数据计入各网络的限额；数据用完的网络会断开其节点。种子仍需要一个不按流量计费的网络。",
+"They only reach the peers the other networks have no room for. Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.": "它们只连接其他网络已容纳不下的节点。这些数据计入各网络的限额；数据用完的网络会断开其节点。种子仍需要一个不按流量计费的网络。",
 "Then delete the archive": "然后删除压缩包",
 "They fetch small files (and 256 KiB per server tested). \"Automatic\" picks a network that isn't metered and doesn't look like a phone or mobile connection.": "它们会获取小文件（每台受测服务器 256 KiB）。“自动”会选择不按流量计费、看起来也不是手机或移动连接的网络。",
 "This quality keeps its sound apart. ffmpeg isn't installed, so dm will save the sound as a second file beside the video.": "此清晰度的声音是单独的。未安装 ffmpeg，因此 dm 会把声音另存为视频旁的第二个文件。",

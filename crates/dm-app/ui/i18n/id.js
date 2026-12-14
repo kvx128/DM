@@ -509,7 +509,7 @@ dmCatalogue("id", {
 "The system says it's metered: torrents only download over it, and extra work doesn't use it": "Menurut sistem, koneksi ini terukur: torrent hanya mengunduh lewatnya, dan pekerjaan tambahan tidak memakainya",
 "The system's scanner": "Pemindai bawaan sistem",
 "The system's scanner (none found)": "Pemindai bawaan sistem (tidak ditemukan)",
-"Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.": "Datanya dihitung dalam batas tiap jaringan; jaringan yang kehabisan data memutus peer-nya. Torrent tetap butuh jaringan yang tidak terukur.",
+"They only reach the peers the other networks have no room for. Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.": "Jaringan ini hanya menjangkau peer yang tidak muat lagi di jaringan lain. Datanya dihitung dalam batas tiap jaringan; jaringan yang kehabisan data memutus peer-nya. Torrent tetap butuh jaringan yang tidak terukur.",
 "Then delete the archive": "Lalu hapus arsipnya",
 "They fetch small files (and 256 KiB per server tested). \"Automatic\" picks a network that isn't metered and doesn't look like a phone or mobile connection.": "Ini mengambil berkas kecil (dan 256 KiB per server yang diuji). \"Otomatis\" memilih jaringan yang tidak terukur dan tidak tampak seperti ponsel atau koneksi seluler.",
 "This quality keeps its sound apart. ffmpeg isn't installed, so dm will save the sound as a second file beside the video.": "Kualitas ini menyimpan suaranya terpisah. ffmpeg belum terpasang, jadi dm akan menyimpan suara sebagai berkas kedua di samping video.",

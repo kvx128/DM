@@ -615,7 +615,7 @@ impl Session {
         &self,
         addr: SocketAddr,
     ) -> (Option<String>, bool, Box<dyn std::any::Any + Send>) {
-        let lease = self.connector.dm_pick(addr, &|_| true);
+        let lease = self.connector.dm_pick(addr, &|_| true).expect("the session's own network is always there");
         let r = self.connector.dm_connect_on(addr, &lease.0).await;
         let name = lease.0.name().map(str::to_owned);
         (name, r.is_ok(), Box::new((lease, r.ok())))

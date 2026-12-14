@@ -538,6 +538,7 @@ fn local_torrents(peers: Vec<SocketAddr>) -> TorrentOptions {
         listen_ip6: None,
         natpmp: None,
         initial_peers: peers,
+        peer_limit: None,
     }
 }
 
@@ -4388,27 +4389,43 @@ fn hash_bytes(hex: &str) -> [u8; 20] {
     h
 }
 
-/// dm with the seeder's files already in its download folder, sharing them to `peers`
-/// (asking peers), on `nets`; the torrent's id.
-async fn sharing_dm(name: &str, nets: Discover, metered_too: bool, watch: Duration) -> (Arc<Manager>, u64, [tokio::sync::mpsc::UnboundedReceiver<Asked>; 2], PathBuf) {
+/// dm with the seeder's files already in its download folder, sharing them to two
+/// asking peers, on `nets`; the torrent's id.
+async fn sharing_dm(name: &str, nets: Discover, metered_too: bool, watch: Duration) -> (Arc<Manager>, u64, Vec<tokio::sync::mpsc::UnboundedReceiver<Asked>>, PathBuf) {
+    sharing_dm_with(name, nets, metered_too, watch, 2, None).await
+}
+
+/// As [`sharing_dm`], with `peers` asking peers and a torrent's peer limit of `limit`.
+async fn sharing_dm_with(
+    name: &str,
+    nets: Discover,
+    metered_too: bool,
+    watch: Duration,
+    peers: usize,
+    limit: Option<usize>,
+) -> (Arc<Manager>, u64, Vec<tokio::sync::mpsc::UnboundedReceiver<Asked>>, PathBuf) {
     let d = dir(name);
     let (bytes, seed, _, a, b) = seeder(&d).await;
     seed.stop().await;
     let info = torrents::inspect(&Source { bytes: Some(bytes.clone()), ..Default::default() }).unwrap();
-    let (p1, r1) = asking_peer(hash_bytes(&info.info_hash), watch).await;
-    let (p2, r2) = asking_peer(hash_bytes(&info.info_hash), watch).await;
+    let (mut addrs, mut rx) = (Vec::new(), Vec::new());
+    for _ in 0..peers {
+        let (p, r) = asking_peer(hash_bytes(&info.info_hash), watch).await;
+        addrs.push(p);
+        rx.push(r);
+    }
     let dl = d.join("dl");
     std::fs::create_dir_all(dl.join("movie")).unwrap();
     std::fs::write(dl.join("movie").join("a.bin"), &a).unwrap();
     std::fs::write(dl.join("movie").join("b.bin"), &b).unwrap();
     let m = Manager::new(Handle::current(), nets, Some(d.join("state.json")), d.clone(), base());
     m.set_torrent_metered(metered_too);
-    m.set_torrent_options(local_torrents(vec![p1, p2]));
+    m.set_torrent_options(TorrentOptions { peer_limit: limit, ..local_torrents(addrs) });
     let id = add_t(&m, &bytes, &dl, None, 1.0);
-    (m, id, [r1, r2], d)
+    (m, id, rx, d)
 }
 
-async fn both(rx: &mut [tokio::sync::mpsc::UnboundedReceiver<Asked>; 2]) -> Vec<Asked> {
+async fn both(rx: &mut [tokio::sync::mpsc::UnboundedReceiver<Asked>]) -> Vec<Asked> {
     let mut v = Vec::new();
     for r in rx.iter_mut() {
         v.push(tokio::time::timeout(Duration::from_secs(30), r.recv()).await.expect("dm connected to the peer").unwrap());
@@ -4444,10 +4461,12 @@ async fn a_torrent_reaches_peers_over_every_network_that_isnt_metered() {
 
 /// A metered network (here, allowed for torrents) only downloads: a peer reached over
 /// it is never unchoked, and what it asks for isn't sent; a peer reached over the
-/// network that isn't metered is unchoked and sent what it asks for.
+/// network that isn't metered is unchoked and sent what it asks for. (A limit of one
+/// peer, so the second is one the metered network may reach beyond it.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn peers_over_a_metered_network_are_never_uploaded_to() {
-    let (m, id, mut rx, _d) = sharing_dm("t-metered", nets_by_address("Phone", Some(true)), true, Duration::from_secs(4)).await;
+    let (m, id, mut rx, _d) =
+        sharing_dm_with("t-metered", nets_by_address("Phone", Some(true)), true, Duration::from_secs(4), 2, Some(1)).await;
     assert_eq!(m.view().torrent_also, vec![TorrentAlso { name: "Phone".into(), upload: false }]);
     let seen = both(&mut rx).await;
     let home: std::net::IpAddr = "127.0.0.1".parse().unwrap();
@@ -4458,6 +4477,46 @@ async fn peers_over_a_metered_network_are_never_uploaded_to() {
     assert_eq!(seen[1].closed_after, None, "the connection stays (it may still bring data)");
     let up = job(&m, id).torrent.unwrap().uploaded;
     assert!(up >= 16 * 1024, "the block sent over net-a counts: {up}");
+}
+
+/// A metered network gets no peer the networks that upload have room for: with the
+/// usual limit, both peers are reached over net-a, though the phone has none (before,
+/// each new connection went out of the network with the fewest, so the phone took
+/// about half a swarm's peers, ones net-a would have had).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_metered_network_gets_no_peer_the_others_have_room_for() {
+    let (m, id, mut rx, _d) = sharing_dm("t-metered-room", nets_by_address("Phone", Some(true)), true, Duration::from_secs(3)).await;
+    assert_eq!(m.view().torrent_also, vec![TorrentAlso { name: "Phone".into(), upload: false }]);
+    let seen = both(&mut rx).await;
+    let home: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    assert!(seen.iter().all(|a| a.from == home), "both over net-a: {seen:?}");
+    let nets: Vec<String> = job(&m, id).nets.iter().map(|n| n.name.clone()).collect();
+    assert_eq!(nets, ["net-a"], "no connection over the phone");
+}
+
+/// Beyond the limit, download-only networks reach half as many peers again (here one,
+/// with a limit of one), and only they: a third peer waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn beyond_the_limit_only_a_metered_network_reaches_more_peers() {
+    let (m, id, _rx, _d) =
+        sharing_dm_with("t-extra", nets_by_address("Phone", Some(true)), true, Duration::from_secs(10), 3, Some(1)).await;
+    let conns = || -> Vec<(String, usize)> { job(&m, id).nets.iter().map(|n| (n.name.clone(), n.connections)).collect() };
+    let want = vec![("Phone".to_string(), 1), ("net-a".to_string(), 1)];
+    wait_for("a peer over each network", || conns() == want).await;
+    // The peers stay connected for 10 s; the third isn't reached meanwhile.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(conns(), want, "the third peer waits");
+}
+
+/// A second network that uploads gets no extra peers: at the limit, a peer waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_network_that_uploads_gets_no_peers_beyond_the_limit() {
+    let (m, id, _rx, _d) =
+        sharing_dm_with("t-no-extra", nets_by_address("net-b", None), false, Duration::from_secs(10), 2, Some(1)).await;
+    let conns = || -> usize { job(&m, id).nets.iter().map(|n| n.connections).sum() };
+    wait_for("a peer", || conns() == 1).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(conns(), 1, "the second peer waits");
 }
 
 /// Off (the default), a metered network carries no torrent connection at all.
@@ -4474,7 +4533,8 @@ async fn without_the_setting_no_peer_is_reached_over_a_metered_network() {
 /// peer list says which network each peer is on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_network_turned_off_drops_its_torrent_peers() {
-    let (m, id, mut rx, _d) = sharing_dm("t-net-off", nets_by_address("Phone", Some(true)), true, Duration::from_secs(8)).await;
+    let (m, id, mut rx, _d) =
+        sharing_dm_with("t-net-off", nets_by_address("Phone", Some(true)), true, Duration::from_secs(8), 2, Some(1)).await;
     wait_for("a peer on each network", || {
         let j = job(&m, id);
         let mut n: Vec<String> = j.torrent.map(|t| t.peer_list.into_iter().map(|p| p.network).collect()).unwrap_or_default();
@@ -4564,7 +4624,8 @@ async fn a_capped_network_brings_a_torrent_no_more_than_its_room() {
     m.set_torrent_metered(true);
     const CAP: u64 = 1024 * 1024;
     m.set_cap("Phone", Some((CAP, Period::Never))).unwrap();
-    m.set_torrent_options(local_torrents(vec![seed_addr, seed2_addr]));
+    // One peer under the limit, so the phone reaches the other.
+    m.set_torrent_options(TorrentOptions { peer_limit: Some(1), ..local_torrents(vec![seed_addr, seed2_addr]) });
     let dl = d.join("dl");
     let id = add_t(&m, &bytes, &dl, None, 0.0);
     wait_for("torrent downloaded", || job(&m, id).state == State::Done).await;

@@ -535,7 +535,7 @@ dmCatalogue("fr", {
 "The system says it's metered: torrents only download over it, and extra work doesn't use it": "Le système la dit limitée : les torrents ne font qu'y télécharger, et le travail en plus ne l'utilise pas",
 "The system's scanner": "L'antivirus du système",
 "The system's scanner (none found)": "L'antivirus du système (aucun trouvé)",
-"Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.": "Leurs données comptent dans la limite de chaque réseau ; un réseau sans données quitte ses pairs. Les torrents ont toujours besoin d'un réseau qui n'est pas limité.",
+"They only reach the peers the other networks have no room for. Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.": "Ils ne servent qu'aux pairs pour lesquels les autres réseaux n'ont plus de place. Leurs données comptent dans la limite de chaque réseau ; un réseau sans données quitte ses pairs. Les torrents ont toujours besoin d'un réseau qui n'est pas limité.",
 "Then delete the archive": "Puis supprimer l'archive",
 "They fetch small files (and 256 KiB per server tested). \"Automatic\" picks a network that isn't metered and doesn't look like a phone or mobile connection.": "Ils récupèrent de petits fichiers (et 256 Kio par serveur testé). « Automatique » choisit un réseau qui n'est pas limité et ne ressemble pas à un téléphone ni à une connexion mobile.",
 "This quality keeps its sound apart. ffmpeg isn't installed, so dm will save the sound as a second file beside the video.": "Cette qualité a le son à part. ffmpeg n'est pas installé, dm enregistrera donc le son dans un second fichier à côté de la vidéo.",

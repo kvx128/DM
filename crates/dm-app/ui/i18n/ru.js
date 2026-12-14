@@ -548,7 +548,7 @@ dmCatalogue("ru", {
 "The system says it's metered: torrents only download over it, and extra work doesn't use it": "Система считает её лимитной: торренты только скачивают через неё, а дополнительная работа её не использует",
 "The system's scanner": "Системный антивирус",
 "The system's scanner (none found)": "Системный антивирус (не найден)",
-"Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.": "Их трафик учитывается в лимите каждой сети; сеть без трафика отключает своих пиров. Торрентам по-прежнему нужна сеть, которая не лимитная.",
+"They only reach the peers the other networks have no room for. Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.": "Через них подключаются только пиры, для которых у других сетей нет места. Их трафик учитывается в лимите каждой сети; сеть без трафика отключает своих пиров. Торрентам по-прежнему нужна сеть, которая не лимитная.",
 "Then delete the archive": "Потом удалить архив",
 "They fetch small files (and 256 KiB per server tested). \"Automatic\" picks a network that isn't metered and doesn't look like a phone or mobile connection.": "Они скачивают небольшие файлы (и по 256 КиБ с каждого проверяемого сервера). «Автоматически» выбирает нелимитную сеть, не похожую на телефон или мобильное подключение.",
 "This quality keeps its sound apart. ffmpeg isn't installed, so dm will save the sound as a second file beside the video.": "У этого качества звук отдельно. ffmpeg не установлен, поэтому dm сохранит звук вторым файлом рядом с видео.",

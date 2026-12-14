@@ -189,11 +189,14 @@ pub struct TorrentOptions {
     pub natpmp: Option<SocketAddr>,
     /// Peers every torrent is told about at the start (tests).
     pub initial_peers: Vec<SocketAddr>,
+    /// How many peers a torrent connects to at once (tests); librqbit's 128 by default.
+    /// Download-only networks may reach half as many again, beyond it.
+    pub peer_limit: Option<usize>,
 }
 
 impl Default for TorrentOptions {
     fn default() -> Self {
-        TorrentOptions { bind: true, dht: true, trackers: true, listen_ip: None, listen_ip6: None, natpmp: None, initial_peers: Vec::new() }
+        TorrentOptions { bind: true, dht: true, trackers: true, listen_ip: None, listen_ip6: None, natpmp: None, initial_peers: Vec::new(), peer_limit: None }
     }
 }
 
@@ -347,6 +350,7 @@ pub async fn new_session(
         ratelimits: limits.config(),
         // Peers at these addresses are neither connected to nor taken in.
         dm_blocklist: blocklist,
+        peer_limit: opts.peer_limit,
         ..Default::default()
     };
     Session::new_with_opts(folder, so).await.map_err(|e| {

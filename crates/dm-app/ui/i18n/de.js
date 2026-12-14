@@ -522,7 +522,7 @@ dmCatalogue("de", {
 "The system says it's metered: torrents only download over it, and extra work doesn't use it": "Laut System getaktet: Torrents laden darüber nur herunter, und Zusatzarbeit nutzt es nicht",
 "The system's scanner": "Der Scanner des Systems",
 "The system's scanner (none found)": "Der Scanner des Systems (keiner gefunden)",
-"Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.": "Ihre Daten zählen zum Limit des jeweiligen Netzes; ein Netz ohne Daten trennt seine Peers. Torrents brauchen weiterhin ein Netz, das nicht getaktet ist.",
+"They only reach the peers the other networks have no room for. Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.": "Sie erreichen nur die Peers, für die die anderen Netze keinen Platz haben. Ihre Daten zählen zum Limit des jeweiligen Netzes; ein Netz ohne Daten trennt seine Peers. Torrents brauchen weiterhin ein Netz, das nicht getaktet ist.",
 "Then delete the archive": "Danach das Archiv löschen",
 "They fetch small files (and 256 KiB per server tested). \"Automatic\" picks a network that isn't metered and doesn't look like a phone or mobile connection.": "Dabei werden kleine Dateien geholt (und 256 KiB je getestetem Server). „Automatisch“ wählt ein Netz, das nicht getaktet ist und nicht nach Telefon oder Mobilfunkverbindung aussieht.",
 "This quality keeps its sound apart. ffmpeg isn't installed, so dm will save the sound as a second file beside the video.": "Bei dieser Qualität ist der Ton getrennt. ffmpeg ist nicht installiert, daher speichert dm den Ton als zweite Datei neben dem Video.",
