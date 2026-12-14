@@ -202,8 +202,8 @@
   "whyDrm": {
     "message": "protegido (DRM): o dm não consegue baixar"
   },
-  "whyStitched": {
-    "message": "feito de várias partes (como anúncios): o dm não consegue baixar"
+  "stitched": {
+    "message": "em várias partes (como anúncios): o dm as junta com o ffmpeg"
   },
   "stream": {
     "message": "Transmissão"

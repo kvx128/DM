@@ -475,12 +475,27 @@ function buildHead() {
     return th;
   });
   row.replaceChildren(...cols);
-  // Narrow windows drop the least useful columns first.
-  const drop = [["added", 1180], ["up", 1080], ["nets", 980], ["eta", 860], ["size", 760]];
-  new ResizeObserver(([e]) => {
-    const w = e.contentRect.width + 220;
-    for (const [key, min] of drop) $("jobs").classList.toggle(`hide-${key}`, w < min);
-  }).observe($("table-wrap"));
+  // Narrow windows drop the least useful columns first, until the name has room.
+  new ResizeObserver(([e]) => fitColumns(e.contentRect.width)).observe($("table-wrap"));
+}
+
+// The columns a narrow table drops, least useful first, and the room the name keeps.
+const DROP_ORDER = ["added", "up", "nets", "eta", "size", "down"];
+const NAME_ROOM = 160;
+
+/** Hide columns, in DROP_ORDER, until those left leave the name NAME_ROOM pixels. */
+function fitColumns(width) {
+  const jobs = $("jobs");
+  const fixed = (key) => {
+    const c = COLUMNS.find((x) => x.key === key);
+    return parseInt(c.width, 10); // the cells are border-box: padding included
+  };
+  let need = COLUMNS.filter((c) => c.key !== "name").reduce((n, c) => n + fixed(c.key), 0) + NAME_ROOM;
+  for (const key of DROP_ORDER) {
+    const hide = need > width;
+    jobs.classList.toggle(`hide-${key}`, hide);
+    if (hide) need -= fixed(key);
+  }
 }
 
 function progressBar(j, big) {
@@ -1667,8 +1682,9 @@ function openMenu(x, y) {
   }
   m.hidden = false;
   const r = m.getBoundingClientRect();
-  m.style.left = `${Math.min(x, innerWidth - r.width - 6)}px`;
-  m.style.top = `${Math.min(y, innerHeight - r.height - 6)}px`;
+  // Never off the window's top or left: a menu taller than the window scrolls instead.
+  m.style.left = `${Math.max(6, Math.min(x, innerWidth - r.width - 6))}px`;
+  m.style.top = `${Math.max(6, Math.min(y, innerHeight - r.height - 6))}px`;
 }
 function closeMenu() { $("menu").hidden = true; }
 document.addEventListener("mousedown", (e) => { if (!$("menu").contains(e.target)) closeMenu(); });
@@ -1790,7 +1806,8 @@ function setHeads(box, texts) {
 let detailsKey = "";
 
 function renderDetails() {
-  const j = view.jobs.find((x) => x.id === focusId) || (selected.size === 1 ? sel()[0] : null);
+  // The focused download, while it is selected (Escape or a click on empty space clears both).
+  const j = view.jobs.find((x) => x.id === focusId && selected.has(x.id)) || (selected.size === 1 ? sel()[0] : null);
   const tabs = tabsFor(j);
   if (j && !tabs.some((t) => t[0] === prefs.tab)) prefs.tab = "general";
   const tabBar = $("tabs");
@@ -2147,6 +2164,7 @@ function renderStatus() {
   setText($("st-slow"), `🐢 ${slow?.on ? (slow.next ? t("Slow mode until {when}", { when: fmtNext(slow.next) }) : t("Slow mode")) : t("Slow mode off")}`);
   const used = view.networks.filter((x) => x.used > 0).map((x) => `${x.name} ${fmtBytes(x.used)}`).join(" · ");
   setText($("st-data"), used ? t("Data used: {used}", { used }) : "");
+  $("st-data").title = $("st-data").textContent;
 }
 
 // ---------------------------------------------------------------------------

@@ -202,8 +202,8 @@
   "whyDrm": {
     "message": "terlindungi (DRM): dm tidak bisa mengunduhnya"
   },
-  "whyStitched": {
-    "message": "tersusun dari beberapa bagian (misalnya iklan): dm tidak bisa mengunduhnya"
+  "stitched": {
+    "message": "terdiri dari beberapa bagian (seperti iklan): dm menggabungkannya dengan ffmpeg"
   },
   "stream": {
     "message": "Stream"

@@ -202,8 +202,8 @@
   "whyDrm": {
     "message": "受保护（DRM）：dm 无法下载"
   },
-  "whyStitched": {
-    "message": "由多个部分拼接（如广告）：dm 无法下载"
+  "stitched": {
+    "message": "由多个部分组成（例如广告）：dm 用 ffmpeg 将其合并"
   },
   "stream": {
     "message": "流媒体"

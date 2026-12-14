@@ -187,7 +187,7 @@ table.jobs { width: 100%; border-collapse: separate; border-spacing: 0; table-la
 .jobs tbody tr { cursor: default; }
 .jobs th.c-name { min-width: 180px; }
 .jobs td.c-queue { color: var(--muted); }
-.jobs.hide-added .c-added, .jobs.hide-up .c-up, .jobs.hide-nets .c-nets, .jobs.hide-eta .c-eta, .jobs.hide-size .c-size { display: none; }
+.jobs.hide-added .c-added, .jobs.hide-up .c-up, .jobs.hide-nets .c-nets, .jobs.hide-eta .c-eta, .jobs.hide-size .c-size, .jobs.hide-down .c-down { display: none; }
 .jobs tbody tr:hover td { background: var(--hover); }
 .jobs tbody tr.sel td { background: var(--sel); }
 .jobs tbody tr.sel:first-child td, .jobs tbody tr.sel td { border-bottom-color: var(--sel-line); }
@@ -206,7 +206,9 @@ table.jobs { width: 100%; border-collapse: separate; border-spacing: 0; table-la
 .bar .pct { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 700; color: var(--text); text-shadow: 0 0 3px var(--panel); }
 .bar.done .seg { opacity: 0.85; }
 
-.status { display: inline-flex; align-items: center; gap: 6px; }
+.status { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; vertical-align: middle; }
+/* A long status (a reason for failing, a retry's countdown) ends in an ellipsis; the cell's title has all of it. */
+.status .st { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .st-running .dot { background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 25%, transparent); }
 .st-done .dot { background: var(--accent); }
@@ -274,6 +276,9 @@ table.grid td.url { max-width: 340px; overflow: hidden; text-overflow: ellipsis;
   background: var(--panel-2); border-top: 1px solid var(--line);
 }
 .st-item { display: inline-flex; align-items: center; gap: 5px; }
+/* One line: each item keeps its words together; the lookup network and the data used give way first, with an ellipsis (their title has all of it). */
+.statusbar > * { white-space: nowrap; flex: none; }
+.statusbar > #st-lookup, .statusbar > #st-data { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .st-schedule { font-size: 12px; font-weight: 600; }
 .st-slow { font-size: 12px; color: var(--muted); }
 .st-slow.on { color: var(--warn); font-weight: 600; }
@@ -311,6 +316,8 @@ select.tiny { width: auto; padding: 1px 4px; }
 .tracker-add { padding: 8px 10px; }
 .tab-files td:first-child, .tab-files th:first-child { width: 24px; }
 .check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+/* A choice that doesn't apply now (it depends on another) looks it. */
+.check:has(input:disabled) { color: var(--muted); cursor: default; }
 .error { color: var(--bad); margin: 8px 0 0; }
 .row { display: flex; gap: 8px; margin-top: 6px; }
 .sch-times { border: none; padding: 0; margin: 10px 0 0; }
@@ -328,6 +335,9 @@ input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var
 .proxy-row select { width: auto; flex: 0 0 auto; }
 .row.tight.proxy-row #s-proxy-host { flex: 1; min-width: 12em; width: auto; }
 .row.tight.proxy-row .limit input#s-proxy-user, .row.tight.proxy-row .limit input#s-proxy-pass { width: 11em; }
+.row.tight .limit input#s-remote-pass { width: 11em; }
+/* A field that doesn't apply now (no proxy chosen, say) looks it. */
+input:disabled:not([type=checkbox]):not([type=radio]), select:disabled, textarea:disabled { opacity: 0.5; cursor: default; }
 .checks { flex-wrap: wrap; gap: 4px 16px; }
 .row.tight.checks input[type="checkbox"] { width: auto; }
 .logins { display: flex; flex-direction: column; gap: 2px; }
@@ -337,6 +347,7 @@ input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var
 
 .menu {
   position: fixed; z-index: 50; min-width: 200px; padding: 5px;
+  max-height: calc(100vh - 12px); overflow-y: auto;
   background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: var(--shadow);
 }
 .menu button { display: flex; width: 100%; gap: 10px; align-items: center; text-align: left; padding: 6px 10px; border: none; background: none; border-radius: 6px; cursor: pointer; }
@@ -423,6 +434,9 @@ input[type="time"] { padding: 6px 8px; border-radius: 7px; border: 1px solid var
   .tool span { display: none; }
   .tool { min-width: 36px; }
   .search { width: 140px; }
+  /* Room for the search box: speeds keep less space for their digits. */
+  .speeds { gap: 10px; }
+  .speed { min-width: 86px; }
   .kv { grid-template-columns: 120px minmax(0, 1fr); }
 }
 

@@ -49,10 +49,14 @@ async function load() {
   status();
 }
 
+let bypassTimer = null;
+/** "Downloads stay in the browser for N s more", counting down while the popup is open. */
 function showBypass(until) {
+  clearTimeout(bypassTimer);
   const left = Math.ceil((until - Date.now()) / 1000);
   $("bypassing").hidden = left <= 0;
   $("bypassing").textContent = msg("bypassLeft", left);
+  if (left > 0) bypassTimer = setTimeout(() => showBypass(until), 1000);
 }
 
 async function status() {
@@ -109,12 +113,10 @@ async function found() {
     name.title = f.url;
     const info = document.createElement("div");
     info.className = "muted small";
-    const why = f.live ? msg("whyLive")
-      : f.drm ? msg("whyDrm")
-      : f.stitched ? msg("whyStitched") : null;
+    const why = f.live ? msg("whyLive") : f.drm ? msg("whyDrm") : null;
     const qualities = !f.qualities ? null : f.height ? msgN(f.qualities, "qualitiesUpTo", f.height) : msgN(f.qualities, "qualities");
     const bits = f.kind !== "media"
-      ? [msg("stream"), qualities, fmtLength(f.duration), why]
+      ? [msg("stream"), qualities, fmtLength(f.duration), why || (f.stitched ? msg("stitched") : null)]
       : [/^audio/i.test(f.mime) ? msg("soundFile") : msg("videoFile"), fmtSize(f.size)];
     info.textContent = bits.filter(Boolean).join(" · ");
     what.append(name, info);

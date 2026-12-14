@@ -279,8 +279,9 @@ function isoSeconds(v) {
   return d * 86400 + h * 3600 + mi * 60 + s;
 }
 
-/** What a DASH manifest says: its video qualities, the tallest, its length; live, DRM
- *  and several periods (parts stitched together, which dm doesn't download) marked.
+/** What a DASH manifest says: its video qualities, the tallest, its length; live and DRM
+ *  marked, and several periods (parts stitched together, such as ads: dm joins them
+ *  with ffmpeg, and says so if it isn't installed).
  *  Read with patterns: a service worker has no XML parser. */
 function describeDash(text) {
   const mpd = text.match(/<(?:\w+:)?MPD\b[^>]*>/)?.[0];
