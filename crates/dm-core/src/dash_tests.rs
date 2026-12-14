@@ -189,7 +189,7 @@ fn live_stitched_and_protected_manifests() {
     let live = mpd("", one).replace(r#"type="static""#, r#"type="dynamic""#);
     assert!(matches!(parse(&live, &at), Err(Error::Unsupported(m)) if m.contains("live")));
     let two = mpd("", &format!("{one}{one}"));
-    assert!(matches!(parse(&two, &at), Err(Error::Unsupported(m)) if m.contains("2 periods")));
+    assert_eq!(parse(&two, &at).unwrap().rest.len(), 1, "two periods: the second follows");
     assert!(parse(&mpd("", ""), &at).is_err());
     assert!(parse("<html/>", &at).is_err());
     assert!(parse("<MPD", &at).is_err());
@@ -197,6 +197,84 @@ fn live_stitched_and_protected_manifests() {
     let m = parse(&mpd("", &locked), &at).unwrap();
     assert!(m.video[0].protected);
     assert!(!parse(&mpd("", one), &at).unwrap().video[0].protected);
+}
+
+/// Three periods and an empty one between them (as packagers leave): each period's
+/// address and length are its own (a start given, or following the one before; a
+/// length given, or until the next starts, or the manifest's end), and a later period's
+/// quality is the one with the same id, else the nearest height, then bandwidth.
+#[test]
+fn periods_are_read_and_their_qualities_matched() {
+    let at = u("https://site.example/show/a.mpd");
+    let set = |video: &str, sound: &[&str]| {
+        let mut s = format!(
+            r#"<AdaptationSet contentType="video" mimeType="video/mp4"><SegmentTemplate media="$RepresentationID$-$Number$.m4s" initialization="$RepresentationID$-init.mp4" duration="5"/>{video}</AdaptationSet>"#
+        );
+        for l in sound {
+            s += &format!(
+                r#"<AdaptationSet contentType="audio" mimeType="audio/mp4" lang="{l}"><SegmentTemplate media="$RepresentationID$-$Number$.m4s" duration="5"/><Representation id="snd-{l}" bandwidth="128000"/></AdaptationSet>"#
+            );
+        }
+        s
+    };
+    let rep = |id: &str, h: u32, bw: u64| format!(r#"<Representation id="{id}" bandwidth="{bw}" width="{}" height="{h}"/>"#, h * 16 / 9);
+    let body = format!(
+        r#"<Period id="one"><BaseURL>one/</BaseURL>{}</Period>
+           <Period id="placeholder" start="PT10S" duration="PT0S"/>
+           <Period id="two" start="PT10S" duration="PT15S"><BaseURL>two/</BaseURL>{}</Period>
+           <Period id="three"><BaseURL>/three/</BaseURL>{}</Period>"#,
+        set(&(rep("hi", 720, 3_000_000) + &rep("lo", 360, 1_000_000)), &["en", "fr"]),
+        set(&(rep("x360", 360, 800_000) + &rep("x720", 720, 2_500_000)), &["fr", "en"]),
+        set(&(rep("other", 720, 3_000_000) + &rep("hi", 480, 1_500_000)), &["en"]),
+    );
+    // The first lasts until the second starts; the last starts where the second ends
+    // (10 s + 15 s) and lasts until the manifest's end.
+    let m = parse(&mpd(r#"mediaPresentationDuration="PT30S""#, &body), &at).unwrap();
+    assert_eq!(m.rest.len(), 2, "the empty period is left out");
+    assert_eq!((m.duration, m.rest[0].duration, m.rest[1].duration), (Some(30.0), Some(15.0), Some(5.0)));
+    let (init, media) = urls(&m.video[0].segments);
+    assert_eq!(init.as_deref(), Some("https://site.example/show/one/hi-init.mp4"));
+    assert_eq!(media, ["https://site.example/show/one/hi-1.m4s", "https://site.example/show/one/hi-2.m4s"]);
+    let (_, media) = urls(&m.rest[0].video[1].segments);
+    assert_eq!(media.len(), 3, "15 s in 5 s segments");
+    assert!(media[0].starts_with("https://site.example/show/two/x720-1"), "{media:?}");
+    assert_eq!(urls(&m.rest[1].video[1].segments).1, ["https://site.example/three/hi-1.m4s"]);
+    // The qualities offered are the first period's; the others follow them.
+    let info = info(&m, true);
+    assert_eq!(info.qualities.len(), 2);
+    assert_eq!(info.duration, 30.0);
+    assert_eq!(info.segments, 2 + 3 + 1, "the best quality's segments in every period");
+    assert_eq!(matching(&m.rest[0].video, &m.video[0]).unwrap().id, "x720", "the same height");
+    assert_eq!(matching(&m.rest[0].video, &m.video[1]).unwrap().id, "x360");
+    assert_eq!(matching(&m.rest[1].video, &m.video[0]).unwrap().id, "hi", "the same id, though not the same height");
+    assert_eq!(matching(&m.rest[1].video, &m.video[1]).unwrap().id, "hi", "the nearer height");
+    // Sound by language in each period, whatever its order there.
+    assert_eq!(m.rest[0].audio_in(Some("en"))[0].id, "snd-en");
+    assert_eq!(m.rest[0].audio_in(Some("fr"))[0].id, "snd-fr");
+    assert_eq!(m.rest[1].audio_in(Some("fr"))[0].id, "snd-en", "a period without it: its own default");
+}
+
+#[test]
+fn periods_that_cant_be_joined_are_refused() {
+    let at = u("https://site.example/a.mpd");
+    let v = r#"<AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="1"><BaseURL>v.mp4</BaseURL></Representation></AdaptationSet>"#;
+    let a = r#"<AdaptationSet mimeType="audio/mp4"><Representation id="a" bandwidth="1"><BaseURL>a.mp4</BaseURL></Representation></AdaptationSet>"#;
+    let p = |body: &str, attrs: &str| format!("<Period {attrs}>{body}</Period>");
+    let both = format!("{v}{a}");
+    for (body, why) in [
+        (p(&both, "") + &p(v, ""), "part 2 of the stream has video alone where the first has video and sound"),
+        (p(v, "") + &p(&both, ""), "part 2 of the stream has video and sound where the first has video alone"),
+        (p(a, "") + &p(v, ""), "part 2 of the stream has video alone where the first has sound alone"),
+        (p(&both, "") + r#"<Period xlink:href="https://ads.example/p.xml" xmlns:xlink="http://www.w3.org/1999/xlink"/>"#, "given by links"),
+    ] {
+        let r = parse(&mpd("", &body), &at);
+        assert!(matches!(&r, Err(Error::Unsupported(m)) if m.contains(why)), "{why}: {r:?}");
+    }
+    // A period with nothing in it, lasting: there's something there dm can't take.
+    let r = parse(&mpd("", &(p(&both, r#"duration="PT5S""#) + &p("", r#"duration="PT10S""#))), &at);
+    assert!(matches!(&r, Err(e) if e.to_string().contains("part 2 of the stream has no video or sound")), "{r:?}");
+    let r = parse(&mpd("", &(p("", r#"duration="PT0S""#) + &p("", ""))), &at);
+    assert!(r.is_err(), "{r:?}");
 }
 
 #[test]
@@ -505,6 +583,29 @@ async fn live_and_protected_manifests_are_refused_before_any_segment() {
     assert_eq!(segments, 0);
 }
 
+/// Without ffmpeg, a manifest of several periods can't be made one file (appended they
+/// don't play): refused, when looked at and when downloaded, before any segment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn periods_without_ffmpeg_are_refused_before_any_segment() {
+    let _g = FFMPEG_TESTS.lock().await;
+    let s = Arc::new(Srv::default());
+    let period = r#"<Period duration="PT2S"><AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="1">
+        <SegmentList duration="2"><Initialization sourceURL="i.mp4"/><SegmentURL media="1.m4s"/></SegmentList></Representation></AdaptationSet></Period>"#;
+    s.put("/a.mpd", mpd("", &format!("{period}{period}{period}")));
+    s.put("/i.mp4", data(1, 100));
+    s.put("/1.m4s", data(2, 100));
+    let url = format!("{}/a.mpd", start(s.clone()).await);
+    *FFMPEG.lock().unwrap() = "dm-test-no-such-ffmpeg";
+    let looked = crate::stream::inspect(&url, &link(), opts()).await;
+    let got = download(&url, &out_path("periods-no-ffmpeg"), &link(), opts(), None).await;
+    *FFMPEG.lock().unwrap() = "ffmpeg";
+    for r in [looked.map(|_| ()), got.map(|_| ())] {
+        assert!(matches!(&r, Err(Error::Unsupported(m)) if m.contains("made of 3 parts") && m.contains("install ffmpeg")), "{r:?}");
+    }
+    let segments = s.log.lock().unwrap().iter().filter(|r| r.path.ends_with(".m4s") || r.path.ends_with(".mp4")).count();
+    assert_eq!(segments, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sound_only_manifest_is_a_sound_file() {
     let s = Arc::new(Srv::default());
@@ -658,4 +759,132 @@ async fn ffmpeg_indexed_mp4() {
     println!("{}: {secs} s, {kinds:?}", sum.path.display());
     assert!(about(secs, 4.0), "{secs}");
     assert_eq!(kinds, ["video"]);
+}
+
+/// The hash of each decoded picture of `files`, one after another (as yuv420p, the
+/// format the clips are made in).
+fn frame_hashes(files: &[&Path]) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in files {
+        let text = run("ffmpeg", &["-v", "error", "-i", &f.to_string_lossy(), "-map", "0:v", "-pix_fmt", "yuv420p", "-f", "framemd5", "-"], Path::new("."));
+        out.extend(text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.rsplit(',').next()).map(|h| h.trim().to_string()));
+    }
+    out
+}
+
+/// Two clips, each cut into DASH by ffmpeg, served as one manifest of two periods (as a
+/// programme and an ad): every picture of both, in order, and their full length, with
+/// sound. Appended piece after piece instead, the second clip's pictures are decoded
+/// with the first's settings and the file lasts 3 s of 5.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs ffmpeg"]
+async fn ffmpeg_dash_periods() {
+    let _g = FFMPEG_TESTS.lock().await;
+    let root = std::env::temp_dir().join(format!("dm-dash-src-{}-periods", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let served = root.join("served");
+    let mut periods = String::new();
+    let mut sources = Vec::new();
+    for (k, (picture, secs, tone)) in [("testsrc", 2, 440), ("smptebars", 3, 880)].into_iter().enumerate() {
+        let dir = served.join(format!("p{k}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = root.join(format!("s{k}.mp4"));
+        let s = src.to_string_lossy().into_owned();
+        let (v, a) = (format!("{picture}=duration={secs}:size=320x240:rate=25"), format!("sine=frequency={tone}:duration={secs}"));
+        run(
+            "ffmpeg",
+            &["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &v, "-f", "lavfi", "-i", &a, "-g", "25", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", &s],
+            &root,
+        );
+        run(
+            "ffmpeg",
+            &["-hide_banner", "-loglevel", "error", "-i", &s, "-map", "0", "-c", "copy", "-f", "dash", "-seg_duration", "1", "-use_template", "1", "-use_timeline", "1", "a.mpd"],
+            &dir,
+        );
+        let text = std::fs::read_to_string(dir.join("a.mpd")).unwrap();
+        let (from, to) = (text.find("<Period").unwrap(), text.find("</Period>").unwrap() + "</Period>".len());
+        let open = from + text[from..].find('>').unwrap() + 1;
+        periods += &format!(r#"<Period id="p{k}" start="PT{}S"><BaseURL>p{k}/</BaseURL>{}"#, if k == 0 { 0 } else { 2 }, &text[open..to]);
+        sources.push(src);
+    }
+    std::fs::write(served.join("a.mpd"), mpd(r#"mediaPresentationDuration="PT5S""#, &periods)).unwrap();
+    let (_s, base) = serve_dir(&served).await;
+    let url = format!("{base}/a.mpd");
+    let info = crate::stream::inspect(&url, &link(), opts()).await.unwrap();
+    assert!(about(info.duration, 5.0) && info.qualities.len() == 1 && info.qualities[0].separate_audio, "{info:?}");
+    let sum = download(&url, &out_path("ff-periods"), &link(), opts(), None).await.unwrap();
+    assert_eq!(sum.path.extension().unwrap(), "mp4");
+    assert!(sum.also.is_empty() && sum.note.is_none(), "{:?}", sum.note);
+    let want = frame_hashes(&sources.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+    assert_eq!(want.len(), 125);
+    assert_eq!(frame_hashes(&[&sum.path]), want, "every picture of both clips, in order");
+    let (secs, kinds) = probe(&sum.path);
+    println!("{}: {secs} s, {kinds:?}", sum.path.display());
+    assert!(about(secs, 5.0), "{secs}");
+    assert_eq!(kinds, ["video", "audio"]);
+    assert!(!crate::hls::parts_dir(&out_path("ff-periods")).exists(), "the parts are cleared away");
+}
+
+/// Two periods of made-up segments, with two qualities and two languages each, listed in
+/// another order and under other ids in the second: the quality and language chosen are
+/// the ones fetched in both, and nothing else. (ffmpeg then can't join made-up data: that
+/// is said, and nothing is left as the file.) A later period's protected video is
+/// refused when looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs ffmpeg"]
+async fn each_period_is_fetched_in_the_quality_and_language_chosen() {
+    let _g = FFMPEG_TESTS.lock().await;
+    let s = Arc::new(Srv::default());
+    let list = |dir: &str, id: &str| {
+        for (k, name) in ["i", "1", "2"].iter().enumerate() {
+            s.put(&format!("/{dir}/{id}-{name}.m4s"), data(k as u8 + 1, 300));
+        }
+        format!(r#"<SegmentList duration="2"><Initialization sourceURL="{id}-i.m4s"/><SegmentURL media="{id}-1.m4s"/><SegmentURL media="{id}-2.m4s"/></SegmentList>"#)
+    };
+    let video = |dir: &str, reps: &[(&str, u32, u64)]| {
+        let mut v = String::from(r#"<AdaptationSet contentType="video" mimeType="video/mp4">"#);
+        for (id, h, bw) in reps {
+            v += &format!(r#"<Representation id="{id}" bandwidth="{bw}" height="{h}">{}</Representation>"#, list(dir, id));
+        }
+        v + "</AdaptationSet>"
+    };
+    let sound = |dir: &str, lang: &str, id: &str| {
+        format!(r#"<AdaptationSet contentType="audio" mimeType="audio/mp4" lang="{lang}"><Representation id="{id}" bandwidth="1">{}</Representation></AdaptationSet>"#, list(dir, id))
+    };
+    let body = format!(
+        r#"<Period duration="PT4S"><BaseURL>p1/</BaseURL>{}{}{}</Period><Period duration="PT4S"><BaseURL>p2/</BaseURL>{}{}{}</Period>"#,
+        video("p1", &[("hi", 720, 3_000_000), ("lo", 360, 1_000_000)]),
+        sound("p1", "en", "en"),
+        sound("p1", "fr", "fr"),
+        video("p2", &[("ad-lo", 360, 900_000), ("ad-hi", 720, 2_800_000)]),
+        sound("p2", "fr", "ad-fr"),
+        sound("p2", "en", "ad-en"),
+    );
+    s.put("/a.mpd", mpd("", &body));
+    s.put("/locked.mpd", mpd("", &body.replace(r#"<Representation id="ad-hi""#, r#"<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/><Representation id="ad-hi""#)));
+    let base = start(s.clone()).await;
+    let r = crate::stream::inspect(&format!("{base}/locked.mpd"), &link(), opts()).await;
+    assert!(matches!(&r, Err(Error::Unsupported(m)) if m.contains("protected")), "{r:?}");
+    let info = crate::stream::inspect(&format!("{base}/a.mpd"), &link(), opts()).await.unwrap();
+    assert_eq!((info.qualities.len(), info.best, info.duration, info.segments), (2, Some(0), 8.0, 4));
+    let out = out_path("periods-chosen");
+    let r = crate::stream::download(&format!("{base}/a.mpd"), &out, &link(), opts(), Some(1), Some("fr")).await;
+    assert!(matches!(&r, Err(e) if e.to_string().contains("ffmpeg couldn't join the stream's parts")), "{r:?}");
+    let mut fetched: Vec<String> = s.log.lock().unwrap().iter().filter(|r| r.path.ends_with(".m4s")).map(|r| r.path.clone()).collect();
+    fetched.sort();
+    fetched.dedup();
+    let want: Vec<String> = ["p1/lo", "p1/fr", "p2/ad-lo", "p2/ad-fr"]
+        .iter()
+        .flat_map(|p| ["i", "1", "2"].map(|n| format!("/{p}-{n}.m4s")))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    assert_eq!(fetched, want);
+    assert!(!out.with_extension("mp4").exists());
+    // The default sound, with none chosen, is the first period's default in both.
+    s.log.lock().unwrap().clear();
+    let _ = crate::stream::download(&format!("{base}/a.mpd"), &out_path("periods-default"), &link(), opts(), None, None).await;
+    let sound: std::collections::BTreeSet<String> =
+        s.log.lock().unwrap().iter().filter(|r| r.path.contains("en-") || r.path.contains("fr-")).map(|r| r.path.clone()).collect();
+    assert!(sound.iter().all(|p| p.contains("/en-") || p.contains("/ad-en-")) && sound.len() == 6, "{sound:?}");
 }

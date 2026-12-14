@@ -865,19 +865,31 @@ pub(crate) async fn download_from(
     if !video.ended || audio.as_ref().is_some_and(|a| !a.ended) {
         return Err(live());
     }
-    fetch_and_join(f, out, plan(&video, false), audio.as_ref().map(|a| plan(a, true)), started, ttfb).await
+    fetch_and_join(f, out, vec![(plan(&video, false), audio.as_ref().map(|a| plan(a, true)))], started, ttfb).await
 }
 
 /// Fetch a stream's tracks over the networks into [`parts_dir`]`(out)` (keeping what an
 /// earlier run fetched) and join them into the finished file(s).
+/// Fetch the pieces of `parts` and join them into one file. A part is a video track (or
+/// sound alone) and the sound kept apart from it, if any. A stream of one part is joined
+/// by appending its pieces (and its sound then joined with ffmpeg, if installed, else
+/// kept beside it). Several parts (a DASH manifest's periods) need ffmpeg: each part is
+/// joined into a file of its own, then those are joined, as each starts afresh (its own
+/// initialization, timestamps from zero) and appending them makes a broken file.
 pub(crate) async fn fetch_and_join(
     f: Arc<Fetcher>,
     out: &Path,
-    video: TrackPlan,
-    audio: Option<TrackPlan>,
+    parts: Vec<(TrackPlan, Option<TrackPlan>)>,
     started: Instant,
     ttfb: Duration,
 ) -> Result<Summary, Error> {
+    if parts.is_empty() {
+        return Err(bad("the stream has nothing to fetch"));
+    }
+    let several = parts.len() > 1;
+    if several && !has_ffmpeg().await {
+        return Err(Error::Unsupported(needs_ffmpeg(parts.len())));
+    }
     let progress = f.opts.progress.clone();
     let interval = f.opts.progress_interval.max(Duration::from_millis(50));
     let (overwrite, max_retries, retry_delay, conns) =
@@ -886,11 +898,16 @@ pub(crate) async fn fetch_and_join(
     // Where the segments wait, and what was already fetched before.
     let dir = parts_dir(out);
     let (mut items, mut seen) = (Vec::new(), HashMap::new());
-    let vt = add_track(&mut items, &mut seen, &dir, video);
-    let at = audio.map(|a| add_track(&mut items, &mut seen, &dir, a));
-    let ffmpeg = at.is_some() && has_ffmpeg().await;
+    let mut tracks: Vec<(Track, Option<Track>)> = parts
+        .into_iter()
+        .map(|(v, a)| (add_track(&mut items, &mut seen, &dir, v), a.map(|a| add_track(&mut items, &mut seen, &dir, a))))
+        .collect();
+    let rest = tracks.split_off(1);
+    let (vt, at) = tracks.pop().expect("one part");
+    let ffmpeg = several || (at.is_some() && has_ffmpeg().await);
     let joined = at.as_ref().map_or(vt.ext, |a| muxed_ext(vt.ext, a.ext));
     let finals: Vec<PathBuf> = match &at {
+        _ if several => vec![with_ext(out, joined, "")],
         None => vec![with_ext(out, vt.ext, "")],
         Some(_) if ffmpeg => vec![with_ext(out, joined, "")],
         Some(a) => vec![with_ext(out, vt.ext, ""), with_ext(out, a.ext, ".audio")],
@@ -985,10 +1002,36 @@ pub(crate) async fn fetch_and_join(
     let files = |t: &Track| t.order.iter().map(|&i| w.items[i].file.clone()).collect::<Vec<_>>();
     let vfiles = files(&vt);
     let afiles = at.as_ref().map(files);
+    // Every part: its video (or sound alone), its sound apart, and their extensions.
+    type Joinable = (Vec<PathBuf>, &'static str, Option<(Vec<PathBuf>, &'static str)>);
+    let all: Vec<Joinable> = std::iter::once((vfiles.clone(), vt.ext, at.as_ref().map(|a| (files(a), a.ext))))
+        .chain(rest.iter().map(|(v, a)| (files(v), v.ext, a.as_ref().map(|a| (files(a), a.ext)))))
+        .collect();
     let (path, also, note) = {
         let (finals, dir) = (finals.clone(), dir.clone());
         let audio_ext = at.as_ref().map(|a| a.ext);
         tokio::task::spawn_blocking(move || -> Result<(PathBuf, Vec<PathBuf>, Option<String>), Error> {
+            if several {
+                // Each part into a file of its own, then those joined.
+                let mut joined = Vec::new();
+                for (k, (v, vext, a)) in all.iter().enumerate() {
+                    let vf = dir.join(format!("part{k}.v.{vext}"));
+                    concat(v, &vf, true)?;
+                    let file = match a {
+                        None => vf,
+                        Some((a, aext)) => {
+                            let af = dir.join(format!("part{k}.a.{aext}"));
+                            concat(a, &af, true)?;
+                            let to = dir.join(format!("part{k}.{}", muxed_ext(vext, aext)));
+                            mux(&vf, &af, &to).map_err(|why| join_failed(format!("part {} and its sound: {why}", k + 1)))?;
+                            to
+                        }
+                    };
+                    joined.push(file);
+                }
+                join_parts(&dir, &joined, &finals[0]).map_err(join_failed)?;
+                return Ok((finals[0].clone(), vec![], None));
+            }
             match afiles {
                 None => {
                     concat(&vfiles, &finals[0], overwrite)?;
@@ -1166,6 +1209,45 @@ pub async fn has_ffmpeg() -> bool {
     })
     .await
     .unwrap_or(false)
+}
+
+/// Why a stream of `parts` parts can't be had without ffmpeg.
+pub(crate) fn needs_ffmpeg(parts: usize) -> String {
+    format!("the stream is made of {parts} parts (such as ads or chapters): install ffmpeg for dm to join them into one file")
+}
+
+fn join_failed(why: String) -> Error {
+    Error::Io(std::io::Error::other(format!("ffmpeg couldn't join the stream's parts ({why})")))
+}
+
+/// Join whole media files, one after another, into `to` with ffmpeg (its concat
+/// demuxer, streams copied): their timestamps follow on. The files are in `dir`, where
+/// the list goes.
+fn join_parts(dir: &Path, files: &[PathBuf], to: &Path) -> Result<(), String> {
+    let list = dir.join("parts.txt");
+    let names: Vec<String> = files
+        .iter()
+        .map(|f| f.strip_prefix(dir).ok().and_then(|n| n.to_str()).map(|n| format!("file '{}'\n", n.replace('\'', "'\\''"))))
+        .collect::<Option<_>>()
+        .ok_or("a part outside the stream's folder")?;
+    std::fs::write(&list, names.concat()).map_err(|e| e.to_string())?;
+    let mut tmp = to.as_os_str().to_owned();
+    tmp.push(format!(".dm-join.{}", to.extension().and_then(|e| e.to_str()).unwrap_or("mp4")));
+    let tmp = PathBuf::from(tmp);
+    let out = ffmpeg_cmd()
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
+        .arg(&list)
+        .args(["-map", "0", "-c", "copy"])
+        .arg(&tmp)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(err.lines().last().unwrap_or("it failed").trim().to_string());
+    }
+    let _ = std::fs::remove_file(to);
+    std::fs::rename(&tmp, to).map_err(|e| e.to_string())
 }
 
 /// Join a video and its separate sound into `to` (`.mp4`, `.webm` or `.mkv`), copying the streams as

@@ -8,9 +8,12 @@
 //! Segments may be addressed by a SegmentTemplate (`$Number$` with a segment duration,
 //! or `$Time$`/`$Number$` with a SegmentTimeline), a SegmentList, or a SegmentBase (one
 //! file per quality, whose `sidx` index gives the segments' byte ranges); a quality
-//! with none of them is one file. Refused, with a reason: live manifests
-//! (`type="dynamic"`), several periods (ads or chapters stitched together), and
-//! protected qualities (ContentProtection).
+//! with none of them is one file. A manifest of several periods (ads or chapters
+//! stitched together) is fetched period by period, each in the quality and sound
+//! language that matches the one taken from the first, and the periods are joined with
+//! ffmpeg (without it they are refused: appended they don't play). Refused, with a
+//! reason: live manifests (`type="dynamic"`), periods given by a link (`xlink:href`),
+//! and protected qualities (ContentProtection).
 
 use crate::engine::{Error, Options, Summary};
 use crate::hls::{bad, drm, fetch_and_join, Fail, Fetcher, Piece, Quality, Range, StreamInfo, TrackPlan};
@@ -56,8 +59,11 @@ pub struct Manifest {
     pub audio: Vec<Rep>,
     /// Every sound track (the first is `audio`): other languages, or commentary.
     pub audio_sets: Vec<AudioSet>,
-    /// Seconds.
+    /// Seconds (of every period).
     pub duration: Option<f64>,
+    /// The periods after the first, each as a manifest of its own (with no `rest`). The
+    /// qualities and sound tracks offered are the first period's.
+    pub rest: Vec<Manifest>,
 }
 
 /// A sound track: an adaptation set of sound, in its qualities.
@@ -235,24 +241,72 @@ pub fn parse(text: &str, base: &Url) -> Result<Manifest, Error> {
         return Err(live());
     }
     let periods: Vec<Node> = children(mpd, "Period").collect();
-    let period = match periods.as_slice() {
-        [p] => *p,
-        [] => return Err(bad("the manifest has no period")),
-        _ => {
+    if periods.is_empty() {
+        return Err(bad("the manifest has no period"));
+    }
+    if periods.iter().any(|p| p.attributes().any(|a| a.name() == "href")) {
+        return Err(Error::Unsupported("the manifest's periods are given by links (xlink)".into()));
+    }
+    let mpd_base = base_of(mpd, base)?;
+    let total = mpd.attribute("mediaPresentationDuration").and_then(parse_duration);
+    // Each period's start: as given, else where the one before ended.
+    let mut starts: Vec<Option<f64>> = Vec::new();
+    let mut ends_at: Option<f64> = Some(0.0);
+    for p in &periods {
+        let start = p.attribute("start").and_then(parse_duration).or(ends_at);
+        starts.push(start);
+        ends_at = start.zip(p.attribute("duration").and_then(parse_duration)).map(|(s, d)| s + d);
+    }
+    let mut parts = Vec::new();
+    for (k, p) in periods.iter().enumerate() {
+        // Its own duration, else until the next one starts, else the manifest's end.
+        let next = if k + 1 < periods.len() { starts[k + 1] } else { total };
+        let duration = p.attribute("duration").and_then(parse_duration).or_else(|| next.zip(starts[k]).map(|(n, s)| n - s));
+        let m = parse_period(*p, &mpd_base, duration)?;
+        if m.video.is_empty() && m.audio.is_empty() {
+            // An empty period (a placeholder, as some packagers leave) holds nothing to
+            // fetch; one that lasts holds something dm can't take.
+            if duration.is_some_and(|d| d > 0.5) || periods.len() == 1 {
+                return Err(bad(if periods.len() == 1 {
+                    "the manifest has no video or sound".to_string()
+                } else {
+                    format!("part {} of the stream has no video or sound", k + 1)
+                }));
+            }
+            continue;
+        }
+        parts.push(m);
+    }
+    let mut parts = parts.into_iter();
+    let mut m = parts.next().ok_or_else(|| bad("the manifest has no video or sound"))?;
+    m.rest = parts.collect();
+    for (k, p) in m.rest.iter().enumerate() {
+        if p.video.is_empty() != m.video.is_empty() || p.audio.is_empty() != m.audio.is_empty() {
             return Err(Error::Unsupported(format!(
-                "the manifest has {} periods (parts stitched together, such as ads); dm downloads manifests of one",
-                periods.len()
+                "part {} of the stream has {} where the first has {}",
+                k + 2,
+                what(p),
+                what(&m)
             )));
         }
-    };
-    let duration = match period.attribute("duration").and_then(parse_duration) {
-        Some(d) => Some(d),
-        None => mpd
-            .attribute("mediaPresentationDuration")
-            .and_then(parse_duration)
-            .map(|d| d - period.attribute("start").and_then(parse_duration).unwrap_or(0.0)),
-    };
-    let base = base_of(period, &base_of(mpd, base)?)?;
+    }
+    if !m.rest.is_empty() {
+        m.duration = std::iter::once(m.duration).chain(m.rest.iter().map(|p| p.duration)).sum::<Option<f64>>();
+    }
+    Ok(m)
+}
+
+fn what(m: &Manifest) -> &'static str {
+    match (m.video.is_empty(), m.audio.is_empty()) {
+        (false, false) => "video and sound",
+        (false, true) => "video alone",
+        _ => "sound alone",
+    }
+}
+
+/// One period's tracks, as a manifest of its own.
+fn parse_period(period: Node, mpd_base: &Url, duration: Option<f64>) -> Result<Manifest, Error> {
+    let base = base_of(period, mpd_base)?;
     let mut m = Manifest { duration, ..Default::default() };
     // Every sound track is kept; with none chosen, the first is taken.
     let mut audio_set = None;
@@ -321,10 +375,18 @@ pub fn parse(text: &str, base: &Url) -> Result<Manifest, Error> {
         }
     }
     m.audio = m.audio_sets.first().map(|s| s.reps.clone()).unwrap_or_default();
-    if m.video.is_empty() && m.audio.is_empty() {
-        return Err(bad("the manifest has no video or sound"));
-    }
     Ok(m)
+}
+
+/// The quality in `reps` (a later period's) that stands for `chosen` (the first's): the
+/// one with its id, else the nearest in height, then in bandwidth.
+fn matching<'a>(reps: &'a [Rep], chosen: &Rep) -> Option<&'a Rep> {
+    reps.iter().find(|r| !chosen.id.is_empty() && r.id == chosen.id).or_else(|| {
+        reps.iter().min_by_key(|r| {
+            let h = |r: &Rep| r.height.unwrap_or(0) as i64;
+            ((h(r) - h(chosen)).abs(), (r.bandwidth as i64 - chosen.bandwidth as i64).abs())
+        })
+    })
 }
 
 /// A SegmentTemplate's segments.
@@ -508,10 +570,19 @@ pub(crate) fn info(m: &Manifest, ffmpeg: bool) -> StreamInfo {
             .collect(),
         best,
         duration: m.duration.unwrap_or(0.0),
+        // Every period's, in the quality that matches.
         segments: best
-            .map(|b| match &reps[b].segments {
-                Segments::Listed { media, .. } => media.len(),
-                _ => 0,
+            .map(|b| {
+                let count = |r: &Rep| match &r.segments {
+                    Segments::Listed { media, .. } => media.len(),
+                    _ => 0,
+                };
+                count(&reps[b])
+                    + m.rest
+                        .iter()
+                        .filter_map(|p| matching(if m.video.is_empty() { &p.audio } else { &p.video }, &reps[b]))
+                        .map(count)
+                        .sum::<usize>()
             })
             .unwrap_or(0),
         encrypted: false,
@@ -528,7 +599,21 @@ pub(crate) async fn inspect_from(text: &str, at: &Url) -> Result<StreamInfo, Err
     if best(&m.video) == Some(true) || best(&m.audio) == Some(true) {
         return Err(drm("ContentProtection"));
     }
-    Ok(info(&m, crate::hls::has_ffmpeg().await))
+    // And in every later period, what stands for them.
+    let main = if m.video.is_empty() { &m.audio } else { &m.video };
+    if let Some(b) = Manifest::best(main) {
+        for p in &m.rest {
+            let theirs = if m.video.is_empty() { &p.audio } else { &p.video };
+            if matching(theirs, &main[b]).is_some_and(|r| r.protected) || best(&p.audio) == Some(true) {
+                return Err(drm("ContentProtection"));
+            }
+        }
+    }
+    let ffmpeg = crate::hls::has_ffmpeg().await;
+    if !m.rest.is_empty() && !ffmpeg {
+        return Err(Error::Unsupported(crate::hls::needs_ffmpeg(m.rest.len() + 1)));
+    }
+    Ok(info(&m, ffmpeg))
 }
 
 pub(crate) async fn download_from(
@@ -542,22 +627,43 @@ pub(crate) async fn download_from(
 ) -> Result<Summary, Error> {
     let crate::hls::Choice { quality, language } = choice;
     let m = parse(text, at)?;
-    let (video, audio) = if m.video.is_empty() {
+    if !m.rest.is_empty() && !crate::hls::has_ffmpeg().await {
+        return Err(Error::Unsupported(crate::hls::needs_ffmpeg(m.rest.len() + 1)));
+    }
+    // What is taken from the first period; each later one takes its match.
+    let (first, sound_language) = if m.video.is_empty() {
         let i = quality.or_else(|| Manifest::best(&m.audio)).unwrap_or(0);
-        (track(&f, m.audio.get(i).ok_or_else(|| bad(format!("the stream has no quality {i}")))?, true).await?, None)
+        (m.audio.get(i).ok_or_else(|| bad(format!("the stream has no quality {i}")))?, None)
     } else {
         let i = quality.or_else(|| Manifest::best(&m.video)).unwrap_or(0);
-        let v = track(&f, m.video.get(i).ok_or_else(|| bad(format!("the stream has no quality {i}")))?, false).await?;
-        // Sound only (no video): its qualities are the first track's, as listed.
-        let sound = m.audio_in(language);
-        let a = match Manifest::best(sound) {
-            Some(b) if sound[b].protected => return Err(drm("ContentProtection")),
-            Some(b) => Some(track(&f, &sound[b], true).await?),
-            None => None,
-        };
-        (v, a)
+        let lang = language
+            .and_then(|l| crate::hls::pick_language(&m.audio_sets, |s| s.language.as_deref(), l))
+            .and_then(|k| m.audio_sets[k].language.clone());
+        (m.video.get(i).ok_or_else(|| bad(format!("the stream has no quality {i}")))?, lang)
     };
-    fetch_and_join(f, out, video, audio, started, ttfb).await
+    // Which language the sound is taken in for later periods: the one chosen and
+    // found, else the first period's default track's.
+    let sound_language = sound_language.or_else(|| m.audio_sets.first().and_then(|s| s.language.clone()));
+    let mut parts = Vec::new();
+    for p in std::iter::once(&m).chain(&m.rest) {
+        let part = if p.video.is_empty() {
+            let rep = if std::ptr::eq(p, &m) { first } else { matching(&p.audio, first).expect("sound in every part") };
+            (track(&f, rep, true).await?, None)
+        } else {
+            let rep = if std::ptr::eq(p, &m) { first } else { matching(&p.video, first).expect("video in every part") };
+            let v = track(&f, rep, false).await?;
+            // Sound only (no video): its qualities are the first track's, as listed.
+            let sound = if std::ptr::eq(p, &m) { m.audio_in(language) } else { p.audio_in(sound_language.as_deref()) };
+            let a = match Manifest::best(sound) {
+                Some(b) if sound[b].protected => return Err(drm("ContentProtection")),
+                Some(b) => Some(track(&f, &sound[b], true).await?),
+                None => None,
+            };
+            (v, a)
+        };
+        parts.push(part);
+    }
+    fetch_and_join(f, out, parts, started, ttfb).await
 }
 
 /// Download the stream at `url` (an `.mpd` manifest), as [`crate::hls::download`] does a

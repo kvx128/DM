@@ -538,13 +538,21 @@ pub(crate) static FFMPEG_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::con
 // ---------------------------------------------------------------------------------------
 // Streams ffmpeg makes (CI installs ffmpeg on Linux and runs these)
 
-/// Serve the files of `dir` at `/`.
+/// Serve the files of `dir`, and of its folders, at `/`.
 pub(crate) async fn serve_dir(dir: &Path) -> (Arc<Srv>, String) {
-    let s = Arc::new(Srv::default());
-    for e in std::fs::read_dir(dir).unwrap() {
-        let p = e.unwrap().path();
-        s.put(&format!("/{}", p.file_name().unwrap().to_string_lossy()), std::fs::read(&p).unwrap());
+    fn put_all(s: &Srv, dir: &Path, at: &str) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let path = format!("{at}/{}", p.file_name().unwrap().to_string_lossy());
+            if p.is_dir() {
+                put_all(s, &p, &path);
+            } else {
+                s.put(&path, std::fs::read(&p).unwrap());
+            }
+        }
     }
+    let s = Arc::new(Srv::default());
+    put_all(&s, dir, "");
     let base = start(s.clone()).await;
     (s, base)
 }
