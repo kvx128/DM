@@ -1504,11 +1504,12 @@ impl Shared {
         let fits = |job: &Job| allow.is_none_or(|(a, _)| self.job_bytes(job) <= a);
         let pending = slots.iter().filter(|s| **s == Slot::Pending).count();
         if pending > 0 {
-            if self.steps_aside(li, my, &slots, pending) {
+            let limit = self.aside_limit(li, my, &slots, pending);
+            if limit == Some(0) {
                 notes.stepped_aside = true;
                 return None;
             }
-            let n = self.span_chunks(li, my, pending);
+            let n = self.span_chunks(li, my, pending).min(limit.unwrap_or(usize::MAX));
             let first = slots.iter().position(|s| *s == Slot::Pending)?;
             let mut last = first;
             while last + 1 < slots.len() && last + 1 - first < n && slots[last + 1] == Slot::Pending {
@@ -1692,13 +1693,25 @@ impl Shared {
     /// one burst of data used to make a slow link that had stepped aside look fast
     /// enough to take the last chunks, which it then took far longer to bring than the
     /// others needed for everything else (seen in the chunk timeline).
+    ///
+    /// Not stepping aside, it takes no more chunks than it can bring in that time: a
+    /// request is sized by the speed of the moment, and after a burst of data a slow
+    /// network asked for two of the last chunks; the second began only when the first
+    /// was in, 1.5 s later, while the phone waited 1.9 s for it (Windows CI).
+    #[cfg(test)]
     fn steps_aside(&self, li: usize, my: f64, slots: &[Slot], pending: usize) -> bool {
+        self.aside_limit(li, my, slots, pending) == Some(0)
+    }
+
+    /// How many chunks link `li`'s connection may take near the end (see
+    /// `steps_aside`): 0 to step aside, None when no faster link makes it wait.
+    fn aside_limit(&self, li: usize, my: f64, slots: &[Slot], pending: usize) -> Option<usize> {
         if my <= 0.0 || self.single {
-            return false;
+            return None;
         }
         let my = self.links[li].steady_conn_rate();
         if my <= 0.0 {
-            return false;
+            return None;
         }
         let is_faster: Vec<bool> = (0..self.links.len())
             .map(|i| {
@@ -1712,7 +1725,7 @@ impl Shared {
             .map(|i| self.links[i].steady_conn_rate() * self.links[i].cap.load(Relaxed).max(1) as f64)
             .sum();
         if faster <= 0.0 {
-            return false;
+            return None;
         }
         // What the faster links have to bring besides the pending chunks: their own
         // requests. Slower links' requests are no work of theirs; counting them made a
@@ -1731,7 +1744,7 @@ impl Shared {
             .sum();
         let left = pending as u64 * self.chunk_size + in_flight;
         let mine = self.chunk_size as f64 * 8.0 / my;
-        left as f64 * 8.0 / faster < mine
+        Some((left as f64 * 8.0 / faster / mine).floor().min(pending as f64) as usize)
     }
 
     /// Move worker `wid` on to chunk `next` of its span, if it still owns it.
@@ -3390,6 +3403,25 @@ mod tests {
         assert!(wifi_steps_aside(&sh), "a burst brought Wi-Fi back");
         sh.links[1].steady_bits.store(0, Relaxed);
         assert!(!wifi_steps_aside(&sh), "with no steady speed, the speed of the moment counts");
+    }
+
+    /// Wi-Fi may take one of the last chunks: the phone needs ~1.6 s for the rest, and a
+    /// chunk takes Wi-Fi ~1.5 s at its steady speed. After a burst of data its request
+    /// would be sized at two (the second brought ~3 s on): it asks for one. With twice
+    /// the work left for the phone it may take two, and far from the end, its usual.
+    #[test]
+    fn a_slow_network_takes_no_more_of_the_last_chunks_than_it_can_bring() {
+        let span = |pending: usize| {
+            let mut slots = vec![Slot::Done; 210];
+            slots[..pending].fill(Slot::Pending);
+            let sh = near_the_end(slots);
+            sh.links[1].rate_bits.store((2.0 * 4.1e6f64).to_bits(), Relaxed);
+            let job = sh.take(1, 4, sh.links[1].conn_rate(), false).expect("not stepping aside");
+            (job.last - job.first + 1, sh.span_chunks(1, sh.links[1].conn_rate(), pending))
+        };
+        assert_eq!(span(25), (1, 2), "a second chunk it would bring 1.4 s after the phone's last");
+        assert_eq!(span(50).0, 2);
+        assert_eq!(span(200).0, span(200).1, "not near the end: as many as its speed asks");
     }
 
     /// Near the end the phone's connections wait ~200 ms for each answer, and its speed
