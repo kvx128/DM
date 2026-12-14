@@ -34,7 +34,7 @@ dmCatalogue("ru", {
 "A magnet link starts with magnet:?": "Magnet-ссылка начинается с magnet:?",
 "A new cap counts from now.": "Новый лимит считается с этого момента.",
 "A number range in brackets, <code>[001-120]</code>, makes one link per number (keeping the zeros); a letter range, <code>[a-f]</code>, one per letter.": "Диапазон чисел в скобках, <code>[001-120]</code>, даёт по ссылке на каждое число (с сохранением нулей); диапазон букв, <code>[a-f]</code>, по ссылке на каждую букву.",
-"A running torrent stops while its files move, then goes on from where it was.": "Работающий торрент останавливается, пока переносятся его файлы, затем продолжает с того же места.",
+"A running download stops while its files move, then goes on from where it was.": "Работающая загрузка останавливается, пока перемещаются её файлы, а затем продолжается с того же места.",
 "A server link starts with http:// or https://": "Ссылка на сервер начинается с http:// или https://",
 "A time past midnight (23:00 to 06:00) runs into the next morning. The same time twice means the whole day. Outside these times, running downloads go back to the queue and carry on from where they stopped next time. Finished torrents keep sharing.": "Время через полночь (с 23:00 до 06:00) продолжается до следующего утра. Одно и то же время дважды означает весь день. Вне этого времени идущие загрузки возвращаются в очередь и в следующий раз продолжаются с того же места. Завершённые торренты продолжают раздаваться.",
 "A web page's address: https://example.org/downloads/": "Адрес веб-страницы: https://example.org/downloads/",

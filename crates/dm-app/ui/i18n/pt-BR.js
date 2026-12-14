@@ -34,7 +34,7 @@ dmCatalogue("pt-BR", {
 "A magnet link starts with magnet:?": "Um link magnet começa com magnet:?",
 "A new cap counts from now.": "Um novo limite conta a partir de agora.",
 "A number range in brackets, <code>[001-120]</code>, makes one link per number (keeping the zeros); a letter range, <code>[a-f]</code>, one per letter.": "Um intervalo de números entre colchetes, <code>[001-120]</code>, gera um link por número (mantendo os zeros); um intervalo de letras, <code>[a-f]</code>, um por letra.",
-"A running torrent stops while its files move, then goes on from where it was.": "Um torrent ativo para enquanto os arquivos são movidos e depois continua de onde estava.",
+"A running download stops while its files move, then goes on from where it was.": "Um download ativo para enquanto os arquivos são movidos e depois continua de onde estava.",
 "A server link starts with http:// or https://": "O link de um servidor começa com http:// ou https://",
 "A time past midnight (23:00 to 06:00) runs into the next morning. The same time twice means the whole day. Outside these times, running downloads go back to the queue and carry on from where they stopped next time. Finished torrents keep sharing.": "Um horário que passa da meia-noite (23:00 às 06:00) vai até a manhã seguinte. O mesmo horário duas vezes significa o dia inteiro. Fora desses horários, os downloads ativos voltam para a fila e na próxima vez continuam de onde pararam. Torrents concluídos continuam compartilhando.",
 "A web page's address: https://example.org/downloads/": "Endereço de uma página web: https://example.org/downloads/",

@@ -638,6 +638,38 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::remove_file(from)
 }
 
+/// Move a file or a folder: renamed where that works, else (another drive) copied and
+/// deleted; a folder that can't be copied whole is taken back out of the new place.
+pub(crate) fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        return move_file(from, to);
+    }
+    if let Some(d) = to.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let (f, t) = (e.path(), to.join(e.file_name()));
+            if e.file_type()?.is_dir() {
+                copy_dir(&f, &t)?;
+            } else {
+                std::fs::copy(&f, &t)?;
+            }
+        }
+        Ok(())
+    }
+    if let Err(e) = copy_dir(from, to) {
+        let _ = std::fs::remove_dir_all(to);
+        return Err(e);
+    }
+    std::fs::remove_dir_all(from)
+}
+
 /// Where torrents' state is kept, in dm's own data folder.
 fn pieces_folder(keep: &Path) -> PathBuf {
     keep.join("pieces")

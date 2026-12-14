@@ -436,8 +436,8 @@ fn set_trackers(q: State<'_, Queue>, id: u64, trackers: Vec<String>) -> Result<(
 }
 
 #[tauri::command]
-fn move_torrent(q: State<'_, Queue>, id: u64, folder: String) -> Result<(), String> {
-    q.move_torrent(id, &folder)
+fn move_download(q: State<'_, Queue>, id: u64, folder: String) -> Result<(), String> {
+    q.move_download(id, &folder)
 }
 
 #[tauri::command]
@@ -1285,7 +1285,7 @@ pub fn run() {
             set_files,
             set_priority,
             set_trackers,
-            move_torrent,
+            move_download,
             set_torrent_limit,
             set_super_seed,
             set_torrent_nets,

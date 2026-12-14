@@ -382,7 +382,7 @@ commands! { q;
     set_files(id: u64, wanted: Vec<usize>) => q.set_files(id, wanted);
     set_priority(id: u64, files: Vec<usize>, priority: t::Priority) => q.set_priority(id, files, priority);
     set_trackers(id: u64, trackers: Vec<String>) => q.set_trackers(id, trackers);
-    move_torrent(id: u64, folder: String) => q.move_torrent(id, &folder);
+    move_download(id: u64, folder: String) => q.move_download(id, &folder);
     recheck(id: u64) => q.recheck(id);
     reannounce(id: u64) => q.reannounce(id);
     set_seed_default(rule: t::SeedRule) => q.set_seed_default(rule);

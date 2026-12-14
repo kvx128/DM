@@ -382,6 +382,10 @@ pub struct JobView {
     pub after: Option<after::After>,
     /// Its place in the queue (1 starts first), unless it has finished.
     pub queue: Option<usize>,
+    /// Its files are being moved to another folder.
+    pub moving: bool,
+    /// Why the last move failed.
+    pub move_error: Option<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub torrent: Option<TorrentView>,
 }
@@ -426,10 +430,6 @@ pub struct TorrentView {
     pub super_seed: bool,
     /// Networks its peers aren't reached over (the torrents' own is always used).
     pub nets_off: Vec<String>,
-    /// Its files are being moved to another folder.
-    pub moving: bool,
-    /// Why the last move failed.
-    pub move_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -638,6 +638,9 @@ struct SavedJob {
     note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     after: Option<after::After>,
+    /// A finished stream's other files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    also: Vec<PathBuf>,
     /// The secret ones (Cookie), sealed for this Windows user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<String>,
@@ -775,6 +778,12 @@ struct Job {
     after_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// That work's task, waited for when dm quits.
     after_task: Option<JoinHandle<()>>,
+    /// A finished stream's other files (its sound, when kept apart), which move with it.
+    also: Vec<PathBuf>,
+    /// The folder to move to once it has stopped; moving now; why a move failed.
+    move_to: Option<PathBuf>,
+    moving: bool,
+    move_error: Option<String>,
 }
 
 struct Tor {
@@ -821,10 +830,6 @@ struct Tor {
     /// Networks its peers aren't reached over (by name; the torrents' own is always
     /// used).
     nets_off: Vec<String>,
-    /// The folder to move to once it has stopped; moving now; why a move failed.
-    move_to: Option<PathBuf>,
-    moving: bool,
-    move_error: Option<String>,
 }
 
 impl Tor {
@@ -861,9 +866,6 @@ impl Tor {
             limits: SpeedLimits::default(),
             super_seed: false,
             nets_off: Vec::new(),
-            move_to: None,
-            moving: false,
-            move_error: None,
         }
     }
 
@@ -963,6 +965,10 @@ impl Job {
             after: None,
             after_stop: None,
             after_task: None,
+            also: Vec::new(),
+            move_to: None,
+            moving: false,
+            move_error: None,
         }
     }
 
@@ -1072,8 +1078,6 @@ impl Job {
             limits: t.limits,
             super_seed: t.super_seed,
             nets_off: t.nets_off.clone(),
-            moving: t.moving || t.move_to.is_some(),
-            move_error: t.move_error.clone(),
         })
     }
 
@@ -1401,6 +1405,7 @@ impl Manager {
                 tags: s.tags,
                 stream: s.stream,
                 note: s.note,
+                also: s.also,
                 after: s.after.map(|a| a.interrupted(&s.out)),
                 after_stop: None,
                 after_task: None,
@@ -1696,7 +1701,7 @@ impl Manager {
     pub fn remove(&self, id: u64) {
         let mut g = self.lock();
         let Some(i) = g.jobs.iter().position(|j| j.id == id) else { return };
-        if g.jobs[i].t.as_ref().is_some_and(|t| t.moving || t.move_to.is_some()) {
+        if g.jobs[i].moving || g.jobs[i].move_to.is_some() {
             // Not while its files move: they would be half in each place.
             return;
         }
@@ -2016,39 +2021,51 @@ impl Manager {
         Ok(())
     }
 
-    /// Move a torrent's files to another folder. A running one stops, moves and starts
-    /// again (quickly, from what fast resume noted); one that isn't running moves now.
-    /// The move happens in the background: the view shows `moving`, then `move_error`
-    /// if it failed (the files are then all where they were).
-    pub fn move_torrent(&self, id: u64, to: &str) -> Result<(), String> {
+    /// Move a download's files to another folder: a torrent's, or a web download's file
+    /// (finished) or its partial file, journal and a stream's segments (not finished).
+    /// A running one stops, moves and starts again from where it was; one that isn't
+    /// running moves now. The move happens in the background: the view shows `moving`,
+    /// then `move_error` if it failed (the files are then all where they were).
+    pub fn move_download(&self, id: u64, to: &str) -> Result<(), String> {
         let to = PathBuf::from(to.trim());
         if !to.is_absolute() {
             return Err("Give the folder's full path".into());
         }
         let mut g = self.lock();
         let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
-        let t = j.t.as_mut().ok_or("Only torrents can be moved")?;
-        if t.moving || t.move_to.is_some() {
+        if j.moving || j.move_to.is_some() {
             return Err("Its files are already moving".into());
+        }
+        if j.after.as_ref().is_some_and(|a| a.step.is_some()) {
+            return Err("It's being scanned or unpacked: move it when that's done".into());
+        }
+        if j.t.is_none() && j.state == State::Done && !j.out.is_file() {
+            return Err(format!("{} isn't there any more", j.out.display()));
         }
         std::fs::create_dir_all(&to).map_err(|e| format!("Can't use folder {}: {e}", to.display()))?;
         let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok() == Some(a));
-        if same(&t.folder, &to) {
+        let from = match &j.t {
+            Some(t) => t.folder.clone(),
+            None => j.out.parent().map(Path::to_path_buf).unwrap_or_default(),
+        };
+        if same(&from, &to) {
             return Ok(());
         }
-        t.move_to = Some(to);
-        t.move_error = None;
+        j.move_to = Some(to);
+        j.move_error = None;
         if j.task.is_some() {
             j.state = State::Queued;
             self.stop(j, AfterStop::Restart);
         } else if !j.stopping {
             // Kept from starting until the files are in place.
             j.stopping = true;
-            let (me, hash) = (self.me.clone(), t.info_hash.clone());
+            let (me, hash) = (self.me.clone(), j.t.as_ref().map(|t| t.info_hash.clone()));
             self.rt.spawn(async move {
                 let Some(m) = me.upgrade() else { return };
-                // A run that just ended may not have left the session yet.
-                m.forget_in_session(&hash).await;
+                if let Some(hash) = hash {
+                    // A run that just ended may not have left the session yet.
+                    m.forget_in_session(&hash).await;
+                }
                 m.move_now(id).await;
                 {
                     let mut g = m.lock();
@@ -2065,29 +2082,51 @@ impl Manager {
         Ok(())
     }
 
-    /// Move a stopped torrent's files to the folder it was asked to move to, if any.
+    /// Move a stopped download's files to the folder it was asked to move to, if any.
     async fn move_now(&self, id: u64) {
-        let (to, from_out, to_out, files, own) = {
+        enum Files {
+            Torrent { from: PathBuf, to: PathBuf, files: Vec<TFile>, own: bool },
+            Web(Vec<PathBuf>),
+        }
+        let (to, files) = {
             let mut g = self.lock();
-            let Some(t) = g.jobs.iter_mut().find(|j| j.id == id).and_then(|j| j.t.as_mut()) else { return };
-            let Some(to) = t.move_to.take() else { return };
-            t.moving = true;
-            let to_out = torrents::output_folder(&to, &t.name, t.single_file);
-            (to, t.out_folder(), to_out, t.files.clone(), !t.single_file)
+            let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return };
+            let Some(to) = j.move_to.take() else { return };
+            j.moving = true;
+            let files = match &j.t {
+                Some(t) => Files::Torrent {
+                    from: t.out_folder(),
+                    to: torrents::output_folder(&to, &t.name, t.single_file),
+                    files: t.files.clone(),
+                    own: !t.single_file,
+                },
+                None => Files::Web(web_files(j)),
+            };
+            (to, files)
         };
-        let r = tokio::task::spawn_blocking(move || torrents::move_files(&from_out, &to_out, &files, own))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+        let dest = to.clone();
+        let r = tokio::task::spawn_blocking(move || match files {
+            Files::Torrent { from, to, files, own } => torrents::move_files(&from, &to, &files, own),
+            Files::Web(paths) => move_into_folder(&paths, &dest),
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
         let mut g = self.lock();
         let Some(j) = g.jobs.iter_mut().find(|j| j.id == id) else { return };
-        let Some(t) = j.t.as_mut() else { return };
-        t.moving = false;
+        j.moving = false;
         match r {
-            Ok(()) => {
-                t.folder = to;
-                j.out = t.folder.join(&t.name);
-            }
-            Err(e) => t.move_error = Some(e),
+            Ok(()) => match j.t.as_mut() {
+                Some(t) => {
+                    t.folder = to;
+                    j.out = t.folder.join(&t.name);
+                }
+                None => {
+                    let into = |p: &Path| p.file_name().map_or_else(|| p.to_path_buf(), |n| to.join(n));
+                    j.out = into(&j.out);
+                    j.also = j.also.iter().map(|p| into(p)).collect();
+                }
+            },
+            Err(e) => j.move_error = Some(e),
         }
         self.save(&mut g);
     }
@@ -3090,6 +3129,8 @@ impl Manager {
                     parts: j.parts.filter(|_| j.state != State::Done),
                     note: j.note.clone(),
                     after: j.after.clone(),
+                    moving: j.moving || j.move_to.is_some(),
+                    move_error: j.move_error.clone(),
                     torrent: j.torrent_view(),
                     queue: (j.state != State::Done).then(|| {
                         place += 1;
@@ -3299,9 +3340,11 @@ impl Manager {
                     }
                 }
                 AfterStop::Nothing | AfterStop::Restart => {
-                    if let (Some(h), Some(m)) = (&hash, me.upgrade()) {
-                        m.forget_in_session(h).await;
-                        // Out of the session, its files are closed: they can move.
+                    if let Some(m) = me.upgrade() {
+                        if let Some(h) = &hash {
+                            // Out of the session, its files are closed: they can move.
+                            m.forget_in_session(h).await;
+                        }
                         m.move_now(id).await;
                     }
                 }
@@ -3386,6 +3429,7 @@ impl Manager {
                 j.tries = 0;
                 // A stream's file is named for what it holds (.ts, .mp4).
                 j.out = s.path;
+                j.also = s.also;
                 j.note = s.note;
                 j.total = Some(s.bytes);
                 j.done = s.bytes;
@@ -4000,6 +4044,7 @@ impl Manager {
                     stream: j.stream.clone(),
                     note: j.note.clone(),
                     after: j.after.clone(),
+                    also: j.also.clone(),
                     id: j.id,
                     url: j.url.clone(),
                     mirrors: j.mirrors.clone(),
@@ -4157,6 +4202,42 @@ fn looks_mobile(n: &LinkInfo) -> bool {
         .any(|k| d.contains(k))
         || ["usb", "wwan", "wwp", "rmnet"].iter().any(|p| dev.starts_with(p))
         || n.kind.to_ascii_lowercase().contains("wwan")
+}
+
+/// A web download's files on disk: the file (and a stream's other files) when
+/// finished; else its partial file, its journal and a stream's segments, those there.
+fn web_files(j: &Job) -> Vec<PathBuf> {
+    let out = &j.out;
+    let all = if j.state == State::Done {
+        std::iter::once(out.clone()).chain(j.also.iter().cloned()).collect::<Vec<_>>()
+    } else {
+        vec![dm_core::part_path(out), dm_core::journal_path(out), dm_core::hls::parts_dir(out)]
+    };
+    all.into_iter().filter(|p| p.exists()).collect()
+}
+
+/// Move files (or folders) into a folder, keeping their names. All or nothing: nothing
+/// moves if one is already there, and after a failure those moved go back.
+fn move_into_folder(paths: &[PathBuf], to: &Path) -> Result<(), String> {
+    let dest = |p: &Path| p.file_name().map(|n| to.join(n)).ok_or_else(|| format!("{} has no name", p.display()));
+    for p in paths {
+        let d = dest(p)?;
+        if d.exists() {
+            return Err(format!("{} is already there", d.display()));
+        }
+    }
+    let mut moved: Vec<(&Path, PathBuf)> = Vec::new();
+    for p in paths {
+        let d = dest(p)?;
+        if let Err(e) = torrents::move_path(p, &d) {
+            for (from, d) in moved.iter().rev() {
+                let _ = torrents::move_path(d, from);
+            }
+            return Err(format!("Can't move {}: {e}", p.display()));
+        }
+        moved.push((p, d));
+    }
+    Ok(())
 }
 
 fn delete_partial(out: &Path) {

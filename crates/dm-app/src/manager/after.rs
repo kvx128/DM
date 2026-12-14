@@ -431,6 +431,9 @@ impl Manager {
         if j.after.as_ref().is_some_and(|a| a.step.is_some()) {
             return Err("It's being scanned or unpacked already".into());
         }
+        if j.moving || j.move_to.is_some() {
+            return Err("Its file is being moved: try again when that's done".into());
+        }
         if !j.out.is_file() {
             return Err(format!("{} isn't there any more", j.out.display()));
         }

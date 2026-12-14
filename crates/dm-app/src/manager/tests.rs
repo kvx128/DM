@@ -822,6 +822,105 @@ async fn files_can_be_chosen_again_after_adding() {
     seed.stop().await;
 }
 
+/// Moving a web download: a finished file moves at once, and a move onto a file already
+/// there is refused with the file left where it was; a paused one's partial file and
+/// journal move with it, so it goes on from where it was; a running one stops, moves
+/// and finishes at the new place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn web_downloads_move_to_another_folder() {
+    let d = dir("w-move");
+    let m = manager(&d);
+    let used = |m: &Manager| m.view().networks.iter().map(|n| n.used).sum::<u64>();
+
+    // Finished.
+    let (url, srv) = server(3 * 1024 * 1024, 0).await;
+    let id = add(&m, &url);
+    wait_for("done", || job(&m, id).state == State::Done).await;
+    let old = PathBuf::from(job(&m, id).out);
+    let name = old.file_name().unwrap().to_owned();
+    assert!(m.move_download(id, "relative").is_err());
+    m.move_download(id, &d.join("moved").display().to_string()).unwrap();
+    wait_for("moved", || !job(&m, id).moving).await;
+    let j = job(&m, id);
+    assert_eq!((j.state, PathBuf::from(&j.out), j.move_error), (State::Done, d.join("moved").join(&name), None));
+    assert_eq!(std::fs::read(d.join("moved").join(&name)).unwrap(), srv.data);
+    assert!(!old.exists(), "the file left its old folder");
+    // Onto a file of that name: refused, nothing moves.
+    std::fs::create_dir_all(d.join("full")).unwrap();
+    std::fs::write(d.join("full").join(&name), b"other").unwrap();
+    m.move_download(id, &d.join("full").display().to_string()).unwrap();
+    wait_for("refused", || !job(&m, id).moving).await;
+    let err = job(&m, id).move_error.expect("an error");
+    assert!(err.contains("already there"), "{err}");
+    assert_eq!(std::fs::read(d.join("moved").join(&name)).unwrap(), srv.data);
+    assert_eq!(std::fs::read(d.join("full").join(&name)).unwrap(), b"other");
+    assert_eq!(PathBuf::from(job(&m, id).out), d.join("moved").join(&name));
+    m.remove(id);
+
+    // Paused halfway: its partial file and journal move, and it goes on from there.
+    let (url, srv) = server(8 * 1024 * 1024, 4).await;
+    let id = add(&m, &url);
+    wait_for("half done", || job(&m, id).done >= 4 << 20).await;
+    m.pause(id);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let old = PathBuf::from(job(&m, id).out);
+    let name = old.file_name().unwrap().to_owned();
+    let before = used(&m);
+    m.move_download(id, &d.join("moved2").display().to_string()).unwrap();
+    wait_for("moved", || !job(&m, id).moving).await;
+    let new = d.join("moved2").join(&name);
+    assert_eq!(PathBuf::from(job(&m, id).out), new);
+    assert!(dm_core::part_path(&new).exists() && dm_core::journal_path(&new).exists(), "partial file and journal moved");
+    assert!(!dm_core::part_path(&old).exists() && !dm_core::journal_path(&old).exists(), "and left the old folder");
+    srv.delay_ms.store(0, SeqCst);
+    m.resume(id);
+    wait_for("done", || job(&m, id).state == State::Done).await;
+    assert_eq!(std::fs::read(&new).unwrap(), srv.data);
+    let again = used(&m) - before;
+    assert!(again < 6 << 20, "it went on from where it was: fetched {again} bytes of 8 MiB after the move");
+    assert!(!old.exists());
+    m.remove(id);
+
+    // Running: it stops, moves, and finishes at the new place.
+    let (url, srv) = server(8 * 1024 * 1024, 4).await;
+    let id = add(&m, &url);
+    wait_for("started", || job(&m, id).done >= 1 << 20).await;
+    let old = PathBuf::from(job(&m, id).out);
+    let name = old.file_name().unwrap().to_owned();
+    m.move_download(id, &d.join("moved3").display().to_string()).unwrap();
+    assert!(job(&m, id).moving);
+    srv.delay_ms.store(0, SeqCst);
+    wait_for("finished at the new place", || job(&m, id).state == State::Done).await;
+    let new = d.join("moved3").join(&name);
+    assert_eq!(PathBuf::from(job(&m, id).out), new);
+    assert_eq!(std::fs::read(&new).unwrap(), srv.data);
+    assert!(!old.exists() && !dm_core::part_path(&old).exists() && !dm_core::journal_path(&old).exists());
+}
+
+/// A web download's files are moved together, a stream's folder of segments included,
+/// or not at all.
+#[test]
+fn files_and_folders_move_into_a_folder_all_or_none() {
+    let d = dir("w-move-files");
+    let (a, seg) = (d.join("a.mp4.dmpart"), d.join("a.mp4.dm-hls"));
+    std::fs::write(&a, b"part").unwrap();
+    std::fs::create_dir_all(seg.join("inner")).unwrap();
+    std::fs::write(seg.join("0.seg"), b"zero").unwrap();
+    std::fs::write(seg.join("inner").join("1.seg"), b"one").unwrap();
+    let to = d.join("to");
+    std::fs::create_dir_all(&to).unwrap();
+    // The folder's name is already there: neither moves.
+    std::fs::create_dir_all(to.join("a.mp4.dm-hls")).unwrap();
+    let err = move_into_folder(&[a.clone(), seg.clone()], &to).unwrap_err();
+    assert!(err.contains("already there"), "{err}");
+    assert!(a.exists() && seg.join("0.seg").exists() && !to.join("a.mp4.dmpart").exists());
+    std::fs::remove_dir(to.join("a.mp4.dm-hls")).unwrap();
+    move_into_folder(&[a.clone(), seg.clone()], &to).unwrap();
+    assert_eq!(std::fs::read(to.join("a.mp4.dmpart")).unwrap(), b"part");
+    assert_eq!(std::fs::read(to.join("a.mp4.dm-hls").join("inner").join("1.seg")).unwrap(), b"one");
+    assert!(!a.exists() && !seg.exists());
+}
+
 /// Moving a torrent's files: a finished one moves at once; a running one stops, moves
 /// and finishes at the new place; a move that would overwrite a file is refused, and
 /// everything stays where it was.
@@ -831,12 +930,12 @@ async fn torrents_move_to_another_folder() {
     let (bytes, seed, seed_addr, a, b) = seeder(&d).await;
     let m = manager(&d);
     m.set_torrent_options(local_torrents(vec![seed_addr]));
-    let moving = |m: &Manager, id: u64| job(m, id).torrent.unwrap().moving;
+    let moving = |m: &Manager, id: u64| job(m, id).moving;
 
     let id = add_t(&m, &bytes, &d.join("dl"), None, 0.0);
     wait_for("downloaded", || job(&m, id).state == State::Done && !running(&m, id)).await;
-    assert!(m.move_torrent(id, "relative").is_err());
-    m.move_torrent(id, &d.join("moved").display().to_string()).unwrap();
+    assert!(m.move_download(id, "relative").is_err());
+    m.move_download(id, &d.join("moved").display().to_string()).unwrap();
     wait_for("moved", || !moving(&m, id)).await;
     let to = d.join("moved").join("movie");
     assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), a);
@@ -844,15 +943,15 @@ async fn torrents_move_to_another_folder() {
     assert!(!d.join("dl").join("movie").exists(), "the old folder, left empty, goes");
     let j = job(&m, id);
     assert_eq!((j.state, PathBuf::from(&j.out)), (State::Done, to.clone()));
-    assert_eq!(j.torrent.unwrap().move_error, None);
+    assert_eq!(j.move_error, None);
 
     // b.bin is already at the new place: nothing moves.
     let full = d.join("full").join("movie");
     std::fs::create_dir_all(&full).unwrap();
     std::fs::write(full.join("b.bin"), b"other").unwrap();
-    m.move_torrent(id, &d.join("full").display().to_string()).unwrap();
+    m.move_download(id, &d.join("full").display().to_string()).unwrap();
     wait_for("refused", || !moving(&m, id)).await;
-    let err = job(&m, id).torrent.unwrap().move_error.expect("an error");
+    let err = job(&m, id).move_error.expect("an error");
     assert!(err.contains("already there"), "{err}");
     assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), a);
     assert!(!full.join("a.bin").exists());
@@ -864,7 +963,7 @@ async fn torrents_move_to_another_folder() {
     m.set_torrent_limits(SpeedLimits { down: Some(1024 * 1024), up: None }).unwrap();
     let id = add_t(&m, &bytes, &d.join("dl2"), None, 0.0);
     wait_for("started", || job(&m, id).done >= 512 * 1024).await;
-    m.move_torrent(id, &d.join("moved2").display().to_string()).unwrap();
+    m.move_download(id, &d.join("moved2").display().to_string()).unwrap();
     assert!(moving(&m, id));
     wait_for("finished at the new place", || job(&m, id).state == State::Done && !running(&m, id)).await;
     let to = d.join("moved2").join("movie");

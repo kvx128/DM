@@ -34,7 +34,7 @@ dmCatalogue("id", {
 "A magnet link starts with magnet:?": "Tautan magnet diawali magnet:?",
 "A new cap counts from now.": "Batas baru dihitung mulai sekarang.",
 "A number range in brackets, <code>[001-120]</code>, makes one link per number (keeping the zeros); a letter range, <code>[a-f]</code>, one per letter.": "Rentang angka dalam kurung siku, <code>[001-120]</code>, membuat satu tautan per angka (angka nol tetap); rentang huruf, <code>[a-f]</code>, satu per huruf.",
-"A running torrent stops while its files move, then goes on from where it was.": "Torrent yang berjalan berhenti selama berkasnya dipindahkan, lalu lanjut dari tempat semula.",
+"A running download stops while its files move, then goes on from where it was.": "Unduhan yang berjalan berhenti selama berkasnya dipindahkan, lalu lanjut dari tempat sebelumnya.",
 "A server link starts with http:// or https://": "Tautan server diawali http:// atau https://",
 "A time past midnight (23:00 to 06:00) runs into the next morning. The same time twice means the whole day. Outside these times, running downloads go back to the queue and carry on from where they stopped next time. Finished torrents keep sharing.": "Waktu yang melewati tengah malam (23:00 sampai 06:00) berlanjut ke pagi berikutnya. Waktu yang sama dua kali berarti sepanjang hari. Di luar waktu ini, unduhan yang berjalan kembali ke antrean dan lain kali lanjut dari tempat berhentinya. Torrent yang selesai tetap berbagi.",
 "A web page's address: https://example.org/downloads/": "Alamat halaman web: https://example.org/downloads/",

@@ -84,7 +84,7 @@ All files, with their checksums (`SHA256SUMS`), are on the [Releases](https://gi
 - **Files on a web page (site grabber):** give dm a page's address and it lists the files the page links to (links, images, video and audio), by kind, to tick and add in one go; a name filter takes words or patterns such as `*.pdf`. It can also look in the pages that page links to on the same site (up to 30). The page is read over a network that isn't the phone, with the site's login if dm has one. Add dialog → From a web page…, or Ctrl+Shift+G; `dm grab` lists them on the command line.
 - **Export and import the list:** save the download list to a file and read it back, on this computer or another (torrents included, with the files you picked). Logins and cookies aren't in the file. Import also takes a text file of links, one per line; what it adds is paused.
 - **Details per download:** speed, time left, and bytes per network and per server.
-- **Your folders:** choose the download folder, and optionally a folder per category inside it, as IDM does.
+- **Your folders:** choose the download folder, and optionally a folder per category inside it, as IDM does. Right-click → Move to… moves a download to another folder, finished or not; one that is downloading stops, moves and carries on.
 - **Speed limits:** one for all web downloads together, one per download, and download and upload limits for torrents. Changes apply at once.
 - **Slow mode:** a second set of speed limits, switched from the status bar or at set times (say, office hours).
 - **Site logins:** for servers that ask for a user name and password, dm keeps a login per site (sealed on Windows) and sends it to that site only, never to mirrors. A download that needs one says so; right-click → Log in to this site.

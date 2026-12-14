@@ -1200,7 +1200,7 @@ function openMove(j) {
 $("move-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
-    await call("move_torrent", { id: moveId, folder: $("move-folder").value.trim() });
+    await call("move_download", { id: moveId, folder: $("move-folder").value.trim() });
     $("dlg-move").close();
     refresh();
   } catch (err) {
@@ -1637,7 +1637,7 @@ function openMenu(x, y) {
         .then(() => { toast(one.super_seed ? t("Peers are told of all pieces again") : t("Each peer is offered one piece at a time, once all are here")); refresh(); })
         .catch((e) => toast(String(e)))],
     [t("Networks…"), "", js.some((j) => j.kind === "torrent"), () => openTorrentNets(js.filter((j) => j.kind === "torrent"))],
-    [t("Move to…"), "", one && one.kind === "torrent" && !one.moving, () => openMove(one)],
+    [t("Move to…"), "", one && !one.moving && !(one.after && one.after.step), () => openMove(one)],
     [t("Check files again"), "", js.some((j) => j.kind === "torrent"), () => act("recheck", js.filter((j) => j.kind === "torrent").map((j) => j.id))],
     [t("Ask for peers now"), "", js.some((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)),
       () => act("reannounce", js.filter((j) => j.kind === "torrent" && (j.state === "running" || j.seeding)).map((j) => j.id))
@@ -3422,7 +3422,7 @@ function previewBackend() {
       }
       case "recheck": { const j = job(a.id); if (j) { j.checking = true; setTimeout(() => { j.checking = false; }, 1500); } return; }
       case "reannounce": return;
-      case "move_torrent": {
+      case "move_download": {
         const j = job(a.id); if (!j) return;
         if (!/^([a-z]:[\\/]|[\\/])/i.test(a.folder)) throw "Give the folder's full path";
         j.moving = true; j.move_error = null;

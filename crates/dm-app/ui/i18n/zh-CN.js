@@ -34,7 +34,7 @@ dmCatalogue("zh-CN", {
 "A magnet link starts with magnet:?": "磁力链接以 magnet:? 开头",
 "A new cap counts from now.": "新的上限从现在开始计算。",
 "A number range in brackets, <code>[001-120]</code>, makes one link per number (keeping the zeros); a letter range, <code>[a-f]</code>, one per letter.": "方括号中的数字范围 <code>[001-120]</code> 为每个数字生成一个链接（保留前导零）；字母范围 <code>[a-f]</code> 为每个字母生成一个。",
-"A running torrent stops while its files move, then goes on from where it was.": "正在运行的种子在移动文件期间会停止，之后从原处继续。",
+"A running download stops while its files move, then goes on from where it was.": "正在运行的下载在移动文件期间会停止，之后从原处继续。",
 "A server link starts with http:// or https://": "服务器链接以 http:// 或 https:// 开头",
 "A time past midnight (23:00 to 06:00) runs into the next morning. The same time twice means the whole day. Outside these times, running downloads go back to the queue and carry on from where they stopped next time. Finished torrents keep sharing.": "跨过午夜的时段（23:00 到 06:00）会延续到第二天早上。两个时间相同表示全天。时段之外，正在运行的下载回到队列，下次从停下处继续。已完成的种子继续分享。",
 "A web page's address: https://example.org/downloads/": "网页地址：https://example.org/downloads/",
