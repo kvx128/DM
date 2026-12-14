@@ -1253,8 +1253,13 @@ impl Shared {
         if !self.slots.lock().unwrap().contains(&Slot::Pending) {
             return None;
         }
+        // Not a parked server: its last requests may still be coming in, and measured
+        // against them the server in use was parked in its favour, leaving the network
+        // none (both were then taken back, as when the fast one fails).
         let busy: Vec<usize> = (0..self.links.len())
-            .filter(|&li| self.links[li].net == net && !self.is_disabled(li) && conn_rates[li] > 0.0)
+            .filter(|&li| {
+                self.links[li].net == net && !self.is_disabled(li) && !self.links[li].parked.load(Acquire) && conn_rates[li] > 0.0
+            })
             .collect();
         let rate = |li: &usize| conn_rates[*li];
         let cap = |li: usize| self.links[li].cap.load(Acquire);
@@ -1713,9 +1718,15 @@ impl Shared {
         if my <= 0.0 {
             return None;
         }
+        // Not a parked server: it takes no work, however fast it was. Counted, a failing
+        // server stepped aside for the mirror parked for it, which isn't brought back
+        // while that server is in use: the download stood still.
         let is_faster: Vec<bool> = (0..self.links.len())
             .map(|i| {
-                i != li && !self.is_disabled(i) && self.links[i].steady_conn_rate() >= my * DECLINE_SPEED_RATIO
+                i != li
+                    && !self.is_disabled(i)
+                    && !self.links[i].parked.load(Acquire)
+                    && self.links[i].steady_conn_rate() >= my * DECLINE_SPEED_RATIO
             })
             .collect();
         // Their speed over the last few seconds too: near the end their connections
@@ -3248,7 +3259,11 @@ mod tests {
         wifi.cap.store(2, Relaxed);
         wifi.rate_bits.store((2.0 * 1.36e6f64).to_bits(), Relaxed);
         wifi.steady_bits.store(1.36e6f64.to_bits(), Relaxed);
-        let path = std::env::temp_dir().join(format!("dm-steps-aside-{}-{n}", std::process::id()));
+        // A name of its own per call: tests run at once, and on Windows one creating the
+        // file while another removes it fails.
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let path =
+            std::env::temp_dir().join(format!("dm-steps-aside-{}-{n}-{}", std::process::id(), CALLS.fetch_add(1, Relaxed)));
         let file = File::create(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         Shared {
@@ -3311,6 +3326,39 @@ mod tests {
             *s = Slot::Reserved { wid: i % 4 };
         }
         assert!(!wifi_steps_aside(&near_the_end(slots)));
+    }
+
+    /// A server whose speed collapsed (failing, here) doesn't step aside for a server
+    /// parked for being slow, however fast that one was when last measured.
+    #[test]
+    fn no_one_steps_aside_for_a_parked_server() {
+        let mut slots = vec![Slot::Done; 8];
+        slots[0..4].fill(Slot::Pending);
+        let sh = near_the_end(slots);
+        // Wi-Fi (link 1) at a crawl, the phone (link 0) far ahead.
+        sh.links[1].steady_bits.store(0.1e6f64.to_bits(), Relaxed);
+        sh.links[1].rate_bits.store(0.1e6f64.to_bits(), Relaxed);
+        assert!(wifi_steps_aside(&sh));
+        sh.links[0].parked.store(true, Relaxed);
+        sh.links[0].cap.store(0, Relaxed);
+        assert!(!wifi_steps_aside(&sh), "it stepped aside for a parked server");
+    }
+
+    /// A mirror just parked still brings its last request in, which can measure fast for
+    /// a window: the server in use isn't parked in its favour (in CI it was, then both
+    /// were taken back), nor moved to it.
+    #[test]
+    fn nothing_is_parked_or_moved_for_a_parked_server() {
+        let sh = near_the_end(vec![Slot::Pending; 8]);
+        let (primary, mirror) = (0, 1);
+        sh.links[primary].cap.store(2, Relaxed);
+        sh.links[mirror].cap.store(2, Relaxed);
+        assert!(matches!(sh.rebalance(0, &[16e6, 1e6]), Some(Rebalanced::Parked { server: 1, to: 0 })));
+        assert!(sh.links[mirror].parked.load(Relaxed));
+        // The primary slows down 10×; the mirror's last request comes in fast.
+        assert!(sh.rebalance(0, &[1.6e6, 16e6]).is_none());
+        assert!(!sh.links[primary].parked.load(Relaxed));
+        assert_eq!(sh.links[primary].cap.load(Relaxed), 3);
     }
 
     /// Two servers on one network, four connections between them. A first move goes the
