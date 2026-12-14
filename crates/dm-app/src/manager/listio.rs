@@ -48,6 +48,9 @@ struct Entry {
     stream: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality: Option<usize>,
+    /// A stream's sound track, by language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audio: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
     /// It had finished: not added again on import.
@@ -230,6 +233,7 @@ impl Manager {
                         name: file_name(&j.out),
                         stream: j.stream.is_some(),
                         quality: j.stream.as_ref().and_then(|s| s.quality),
+                        audio: j.stream.as_ref().and_then(|s| s.audio.clone()),
                         tags: j.tags.clone(),
                         done,
                         ..Default::default()
@@ -308,6 +312,7 @@ impl Manager {
                     file_name: Some(e.name.clone()).filter(|n| !n.is_empty()),
                     stream: e.stream,
                     quality: e.quality,
+                    audio: e.audio.clone(),
                     ..Default::default()
                 })
             } else if e.torrent.is_some() || e.magnet.is_some() {

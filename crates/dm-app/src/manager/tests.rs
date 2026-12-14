@@ -3505,6 +3505,62 @@ async fn files_server(files: Vec<(String, Vec<u8>)>) -> String {
     format!("http://{addr}")
 }
 
+/// A stream's sound track chosen by language: the download takes that track, the choice
+/// is kept with the queue and in an exported list, and a malformed tag is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streams_sound_track_is_chosen_by_language() {
+    let seg = |tag: u8, n: u8| vec![tag; 30_000 + n as usize];
+    let media = |dir: &str, ext: &str| {
+        (0..3).map(|n| format!("#EXTINF:2,\n{dir}/{n}.{ext}\n")).collect::<String>() + "#EXT-X-ENDLIST\n"
+    };
+    let mut files = vec![
+        (
+            "/s/master.m3u8".to_string(),
+            "#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"en.m3u8\"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Français\",LANGUAGE=\"fr\",URI=\"fr.m3u8\"
+#EXT-X-STREAM-INF:BANDWIDTH=900000,AUDIO=\"a\"
+v.m3u8
+"
+            .into(),
+        ),
+        ("/s/v.m3u8".into(), format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n{}", media("v", "ts")).into_bytes()),
+        ("/s/en.m3u8".into(), format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n{}", media("en", "aac")).into_bytes()),
+        ("/s/fr.m3u8".into(), format!("#EXTM3U\n#EXT-X-TARGETDURATION:2\n{}", media("fr", "aac")).into_bytes()),
+    ];
+    for (dir, tag) in [("v", 1u8), ("en", 2), ("fr", 3)] {
+        for n in 0..3u8 {
+            let ext = if dir == "v" { "ts" } else { "aac" };
+            files.push((format!("/s/{dir}/{n}.{ext}"), seg(tag, n)));
+        }
+    }
+    let fr: Vec<u8> = (0..3).flat_map(|n| seg(3, n)).collect();
+    let base_url = files_server(files).await;
+    let d = dir("stream-lang");
+    let m = manager(&d);
+    let url = format!("{base_url}/s/master.m3u8");
+    let bad = m.add(NewDownload { url: url.clone(), audio: Some("fr; rm".into()), ..Default::default() });
+    assert!(bad.is_err(), "a malformed tag is refused");
+
+    let id = m.add(NewDownload { url: url.clone(), audio: Some("fr".into()), ..Default::default() }).unwrap();
+    wait_for("done", || job(&m, id).state == State::Done).await;
+    let also = m.lock().jobs.iter().find(|j| j.id == id).unwrap().also.clone();
+    assert_eq!(also.len(), 1, "the sound kept beside the video (no ffmpeg, or it can't join these bytes)");
+    assert_eq!(std::fs::read(&also[0]).unwrap(), fr, "the French track");
+
+    // Kept with the queue, and in an exported list.
+    let waiting = m.add(NewDownload { url: url.clone(), audio: Some("fr".into()), paused: true, ..Default::default() }).unwrap();
+    let text = m.export_text();
+    drop(m);
+    let m = manager(&d);
+    let audio = |m: &Manager, id: u64| m.lock().jobs.iter().find(|j| j.id == id).unwrap().stream.as_ref().unwrap().audio.clone();
+    assert_eq!(audio(&m, waiting).as_deref(), Some("fr"));
+    let m2 = manager(&dir("stream-lang-import"));
+    m2.import_list(&text).unwrap();
+    let imported = m2.view().jobs.iter().find(|j| j.kind == "stream").unwrap().id;
+    assert_eq!(audio(&m2, imported).as_deref(), Some("fr"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn video_streams_are_joined_into_one_file_named_for_what_it_holds() {
     let segs: Vec<Vec<u8>> = (0..6u8).map(|n| vec![n; 40_000 + n as usize]).collect();

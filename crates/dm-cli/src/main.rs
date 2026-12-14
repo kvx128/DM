@@ -75,6 +75,11 @@ enum Cmd {
         /// highest bandwidth)
         #[arg(long, value_name = "N")]
         quality: Option<usize>,
+        /// For a video stream whose sound is kept apart in several languages: the
+        /// language of the sound track to take, as a tag such as en or pt-BR (default:
+        /// the stream's own default track)
+        #[arg(long, value_name = "LANG")]
+        audio: Option<String>,
     },
     /// List the files a web page links to (links, images, video and audio), one
     /// address per line, to download with `dm get` or paste into dm's "Add many links"
@@ -116,6 +121,7 @@ struct GetArgs {
     limit: Option<u64>,
     proxy: Option<String>,
     quality: Option<usize>,
+    audio: Option<String>,
 }
 
 #[tokio::main]
@@ -138,6 +144,7 @@ async fn main() -> Result<()> {
             limit,
             proxy,
             quality,
+            audio,
         } => {
             get(GetArgs {
                 url,
@@ -155,6 +162,7 @@ async fn main() -> Result<()> {
                 limit,
                 proxy,
                 quality,
+                audio,
             })
             .await
         }
@@ -239,8 +247,9 @@ async fn get(a: GetArgs) -> Result<()> {
         limit,
         proxy,
         quality,
+        audio,
     } = a;
-    let stream = dm_core::stream::is_stream_url(&url) || quality.is_some();
+    let stream = dm_core::stream::is_stream_url(&url) || quality.is_some() || audio.is_some();
     if stream && (!mirrors.is_empty() || sha256.is_some() || timeline.is_some()) {
         bail!("--mirror, --sha256 and --timeline don't apply to video streams (.m3u8, .mpd)");
     }
@@ -318,7 +327,7 @@ async fn get(a: GetArgs) -> Result<()> {
     let summary = tokio::select! {
         r = async {
             if stream {
-                dm_core::stream::download(&url, &out, &links, opts, quality).await
+                dm_core::stream::download(&url, &out, &links, opts, quality, audio.as_deref()).await
             } else {
                 dm_core::download(&url, &out, &links, opts).await
             }

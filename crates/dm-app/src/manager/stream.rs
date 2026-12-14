@@ -9,6 +9,9 @@ pub struct Stream {
     /// An index into the master playlist's qualities; None: the highest bandwidth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<usize>,
+    /// The language of its sound track (None: the stream's default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
 }
 
 impl Manager {

@@ -117,7 +117,7 @@ fn a_template_with_a_timeline() {
 }
 
 #[test]
-fn a_segment_list_with_byte_ranges_and_only_the_first_sound_track() {
+fn a_segment_list_with_byte_ranges_and_every_sound_track() {
     let text = mpd(
         r#"mediaPresentationDuration="PT2S""#,
         r#"<Period>
@@ -153,6 +153,15 @@ fn a_segment_list_with_byte_ranges_and_only_the_first_sound_track() {
     assert_eq!(ids, ["en-lo", "en-hi"], "the first sound track's qualities, not the other language's");
     assert_eq!(Manifest::best(&m.audio), Some(1));
     assert_eq!(urls(&m.audio[0].segments).0.as_deref(), Some("https://site.example/x/en/i.mp4"));
+    // Every sound track is kept, to be chosen by its language.
+    let ids = |reps: &[Rep]| reps.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    assert_eq!(m.audio_sets.len(), 2);
+    assert_eq!(ids(m.audio_in(Some("fr"))), ["fr"]);
+    assert_eq!(ids(m.audio_in(Some("FR-ca"))), ["fr"]);
+    assert_eq!(ids(m.audio_in(Some("de"))), ["en-lo", "en-hi"], "none in it: the first");
+    assert_eq!(ids(m.audio_in(None)), ["en-lo", "en-hi"]);
+    let langs: Vec<(String, bool)> = m.languages().into_iter().map(|t| (t.language, t.default)).collect();
+    assert_eq!(langs, [("en".to_string(), true), ("fr".to_string(), false)]);
 }
 
 #[test]
@@ -322,8 +331,8 @@ async fn video_and_sound_tracks_without_ffmpeg_are_two_files() {
     let url = format!("{}/v/manifest", start(s.clone()).await);
     *FFMPEG.lock().unwrap() = "dm-test-no-such-ffmpeg";
     let info = crate::stream::inspect(&url, &link(), opts()).await;
-    let best = crate::stream::download(&url, &out_path("two"), &link(), opts(), None).await;
-    let low = crate::stream::download(&url, &out_path("two-lo"), &link(), opts(), Some(0)).await;
+    let best = crate::stream::download(&url, &out_path("two"), &link(), opts(), None, None).await;
+    let low = crate::stream::download(&url, &out_path("two-lo"), &link(), opts(), Some(0), None).await;
     *FFMPEG.lock().unwrap() = "ffmpeg";
 
     let info = info.unwrap();
@@ -346,6 +355,89 @@ async fn video_and_sound_tracks_without_ffmpeg_are_two_files() {
     assert_eq!(std::fs::read(&sum.path).unwrap(), lo, "the quality chosen");
     assert_eq!(s.requests("/v/hi-2.m4s"), 1, "not the other quality's segments");
     assert_eq!(s.requests("/v/snd-3.m4s"), 2, "the sound, both times");
+}
+
+/// A manifest of one video quality and two sound tracks, English and French, each in two
+/// segments, all put on `s`. Returns (video, English, French) as joined.
+fn two_languages(s: &Srv) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    s.put(
+        "/l/manifest",
+        mpd(
+            r#"mediaPresentationDuration="PT4S""#,
+            r#"<Period>
+              <SegmentTemplate timescale="1" duration="2" initialization="$RepresentationID$-init.mp4" media="$RepresentationID$-$Number$.m4s"/>
+              <AdaptationSet contentType="video" mimeType="video/mp4">
+                <Representation id="v" bandwidth="900" width="1280" height="720"/>
+              </AdaptationSet>
+              <AdaptationSet contentType="audio" mimeType="audio/mp4" lang="en">
+                <Representation id="en" bandwidth="64"/>
+              </AdaptationSet>
+              <AdaptationSet contentType="audio" mimeType="audio/mp4" lang="fr">
+                <Label>Français</Label>
+                <Representation id="fr" bandwidth="64"/>
+              </AdaptationSet>
+            </Period>"#,
+        ),
+    );
+    let mut joined = [Vec::new(), Vec::new(), Vec::new()];
+    let mut seed = 40;
+    for (k, id) in ["v", "en", "fr"].into_iter().enumerate() {
+        for n in ["init.mp4", "1.m4s", "2.m4s"] {
+            let d = data(seed, 600 + seed as usize * 7);
+            seed += 1;
+            joined[k].extend(&d);
+            s.put(&format!("/l/{id}-{n}"), d);
+        }
+    }
+    let [v, en, fr] = joined;
+    (v, en, fr)
+}
+
+/// The sound tracks are listed by language; the one chosen is fetched (the same tag, or
+/// the same language), else the first. Choosing another between runs starts the
+/// segments afresh rather than taking the other track's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sound_track_is_chosen_by_language() {
+    let _g = FFMPEG_TESTS.lock().await;
+    let s = Arc::new(Srv::default());
+    let (video, en, fr) = two_languages(&s);
+    let url = format!("{}/l/manifest", start(s.clone()).await);
+    *FFMPEG.lock().unwrap() = "dm-test-no-such-ffmpeg";
+    let info = crate::stream::inspect(&url, &link(), opts()).await;
+    let (vref, uref) = (&video, &url);
+    let sound = |lang: Option<&'static str>, name: &'static str| {
+        let (url, video) = (uref.clone(), vref);
+        async move {
+            let sum = crate::stream::download(&url, &out_path(name), &link(), opts(), None, lang).await.unwrap();
+            assert_eq!(&std::fs::read(&sum.path).unwrap(), video);
+            std::fs::read(&sum.also[0]).unwrap()
+        }
+    };
+    let none = sound(None, "lang-none").await;
+    let chosen = sound(Some("fr"), "lang-fr").await;
+    let region = sound(Some("fr-CA"), "lang-fr-ca").await;
+    let missing = sound(Some("de"), "lang-de").await;
+
+    // Switched between runs: the first, in English, fails on a video segment.
+    let out = out_path("lang-switch");
+    s.fail.lock().unwrap().insert("/l/v-2.m4s".into(), 404);
+    let first = crate::stream::download(&url, &out, &link(), opts(), None, Some("en")).await;
+    s.fail.lock().unwrap().clear();
+    let before = s.requests("/l/v-1.m4s");
+    let second = crate::stream::download(&url, &out, &link(), opts(), None, Some("fr")).await;
+    *FFMPEG.lock().unwrap() = "ffmpeg";
+
+    let tracks: Vec<(String, Option<String>, bool)> =
+        info.unwrap().audio_tracks.into_iter().map(|t| (t.language, t.name, t.default)).collect();
+    assert_eq!(tracks, [("en".into(), None, true), ("fr".into(), Some("Français".into()), false)]);
+    assert_eq!(none, en, "none chosen: the first track");
+    assert_eq!(chosen, fr);
+    assert_eq!(region, fr, "the same language");
+    assert_eq!(missing, en, "a language it hasn't: the first track");
+    assert!(first.is_err());
+    let sum = second.unwrap();
+    assert_eq!(std::fs::read(&sum.also[0]).unwrap(), fr, "the French track, not the English segments kept");
+    assert_eq!(s.requests("/l/v-1.m4s"), before + 1, "the segments fetched afresh");
 }
 
 /// A file with a header, a `sidx` index listing its segments, the segments, and a box
@@ -402,7 +494,7 @@ async fn live_and_protected_manifests_are_refused_before_any_segment() {
     s.put("/v/locked-sound.mpd", text.replace(r#"<Representation id="snd""#, r#"<ContentProtection schemeIdUri="urn:mpeg:dash:mp4protection:2011" value="cenc"/><Representation id="snd""#));
     let base = start(s.clone()).await;
     for (path, why) in [("/live.mpd", "live"), ("/locked.mpd", "protected"), ("/v/locked-sound.mpd", "protected")] {
-        let r = crate::stream::download(&format!("{base}{path}"), &out_path("refused"), &link(), opts(), None).await;
+        let r = crate::stream::download(&format!("{base}{path}"), &out_path("refused"), &link(), opts(), None, None).await;
         assert!(matches!(&r, Err(Error::Unsupported(m)) if m.contains(why)), "{path}: {r:?}");
     }
     for path in ["/locked.mpd", "/v/locked-sound.mpd"] {

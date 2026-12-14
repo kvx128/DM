@@ -246,6 +246,9 @@ pub struct NewDownload {
     /// The stream's quality, an index into its master playlist's (None: the best).
     #[serde(default)]
     pub quality: Option<usize>,
+    /// The language of the stream's sound track (`en`; None: its default track).
+    #[serde(default)]
+    pub audio: Option<String>,
 }
 
 /// A link the browser extension caught, as the add dialog shows it. Its headers stay
@@ -1594,7 +1597,7 @@ impl Manager {
         // A login in the address is kept apart, sealed like a browser's cookies: not in
         // the address dm shows and saves.
         let (url, login) = if ftp { split_login(&url) } else { (url, None) };
-        let is_stream = !ftp && (d.stream || d.quality.is_some() || dm_core::stream::is_stream_url(&url));
+        let is_stream = !ftp && (d.stream || d.quality.is_some() || d.audio.is_some() || dm_core::stream::is_stream_url(&url));
         // A stream's file is a video: named so (its real extension, .ts or .mp4, is set
         // when it's joined), so it goes where videos go.
         let name = match name.rsplit_once('.') {
@@ -1616,6 +1619,10 @@ impl Manager {
             Some(s) if s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()) => Some(s.to_ascii_lowercase()),
             Some(_) => return Err("SHA-256 must be 64 hexadecimal characters".into()),
         };
+        let audio = d.audio.as_deref().map(str::trim).filter(|a| !a.is_empty()).map(String::from);
+        if audio.as_ref().is_some_and(|a| a.len() > 35 || !a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')) {
+            return Err("A language is a tag such as en or pt-BR".into());
+        }
         let mut g = self.lock();
         let folder = match d.folder.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(f) => PathBuf::from(f),
@@ -1629,7 +1636,7 @@ impl Manager {
         // The browser's headers belong to the link it caught: not to another one typed
         // into the same dialog.
         let headers = d.browser.and_then(|t| g.caught.remove(&t)).filter(|(u, _)| *u == url).map(|(_, h)| h);
-        let stream = is_stream.then_some(Stream { quality: d.quality });
+        let stream = is_stream.then_some(Stream { quality: d.quality, audio });
         let mut j = Job::new(id, url, mirrors, sha256, out);
         j.headers = headers.unwrap_or_default();
         j.headers.extend(login);
@@ -3307,7 +3314,7 @@ impl Manager {
         let (url, out, me, stream) = (j.url.clone(), j.out.clone(), self.me.clone(), j.stream.clone());
         j.task = Some(self.rt.spawn(async move {
             let r = match stream {
-                Some(s) => dm_core::stream::download(&url, &out, &links, opts, s.quality).await,
+                Some(s) => dm_core::stream::download(&url, &out, &links, opts, s.quality, s.audio.as_deref()).await,
                 None => dm_core::download(&url, &out, &links, opts).await,
             };
             if let Some(m) = me.upgrade() {

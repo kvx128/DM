@@ -2643,7 +2643,7 @@ $("add-form").addEventListener("submit", async (e) => {
   };
   if (isFtpUrl(url)) download.mirrors = [];
   else if (isStreamUrl(url)) {
-    Object.assign(download, { mirrors: [], sha256: null, stream: true, quality: streamQuality() });
+    Object.assign(download, { mirrors: [], sha256: null, stream: true, quality: streamQuality(), audio: streamAudio() });
   }
   $("a-start").disabled = true;
   try {
@@ -2666,6 +2666,7 @@ async function inspectStream(url, token) {
   const status = $("a-stream-status"), q = $("a-quality"), note = $("a-stream-note");
   add.stream = null;
   q.hidden = true;
+  $("a-audio-field").hidden = true;
   note.hidden = true;
   status.classList.remove("error-text");
   status.replaceChildren(el("span", "spin"), " " + t("reading the stream…"));
@@ -2685,6 +2686,15 @@ async function inspectStream(url, token) {
       return o;
     }));
     if (info.qualities.length) { q.value = String(info.best); q.hidden = false; }
+    const tracks = info.audio_tracks || [];
+    $("a-audio").replaceChildren(...tracks.map((a) => {
+      const label = [languageName(a.language), a.name].filter((x, i, all) => x && (i === 0 || x !== all[0])).join(" · ");
+      const o = el("option", null, a.default ? t("{track} (default)", { track: label }) : label);
+      o.value = a.language;
+      o.selected = a.default;
+      return o;
+    }));
+    $("a-audio-field").hidden = tracks.length < 2;
     streamNote();
   } catch (e) {
     if (token !== add.token) return;
@@ -2697,6 +2707,19 @@ function streamQuality() {
   const q = $("a-quality");
   if (!add.stream || q.hidden || Number(q.value) === add.stream.best) return null;
   return Number(q.value);
+}
+
+// The sound track chosen, by language: null for the stream's own default.
+function streamAudio() {
+  const tracks = add.stream?.audio_tracks || [];
+  if ($("a-audio-field").hidden) return null;
+  const chosen = tracks.find((a) => a.language === $("a-audio").value);
+  return chosen && !chosen.default ? chosen.language : null;
+}
+
+// A language tag's name in the interface's language ("fr": "French"), else the tag.
+function languageName(tag) {
+  try { return new Intl.DisplayNames([I18N.lang, "en"], { type: "language" }).of(tag) || tag; } catch { return tag; }
 }
 
 function streamNote() {
@@ -3618,7 +3641,9 @@ function previewBackend() {
         return { network: "Sample network A", info: { best: 2, duration: 754.2, segments: 189, encrypted: true, ffmpeg: false, qualities: [
           { bandwidth: 800000, resolution: [640, 360], codecs: "avc1.4d401e,mp4a.40.2", separate_audio: false },
           { bandwidth: 1400000, resolution: [854, 480], codecs: "avc1.4d401f,mp4a.40.2", separate_audio: false },
-          { bandwidth: 2800000, resolution: [1280, 720], codecs: "avc1.4d401f", separate_audio: true }] } };
+          { bandwidth: 2800000, resolution: [1280, 720], codecs: "avc1.4d401f", separate_audio: true }],
+          audio_tracks: [{ language: "en", name: "English", default: true }, { language: "fr", name: "Français", default: false },
+            { language: "en-GB", name: "English (commentary)", default: false }] } };
       case "test_mirrors": await new Promise((r) => setTimeout(r, 700));
         return { network: "Sample network A", results: a.urls.map((u, i) => ({ url: u, ok: !u.includes("two"), problem: u.includes("two") ? "HTTP 404" : null,
           size: 70254592, ttfb_ms: 80 + i * 60, bps: 30e6 / (i + 1) })) };

@@ -3,7 +3,7 @@
 
 use crate::engine::{Error, Options, Summary};
 use crate::hls::{self, bad, Fetcher, MAX_PLAYLIST};
-pub use crate::hls::{Quality, StreamInfo};
+pub use crate::hls::{AudioTrack, Quality, StreamInfo};
 use crate::links::Link;
 use reqwest::Url;
 use std::path::Path;
@@ -50,15 +50,24 @@ pub async fn inspect(url: &str, links: &[Link], opts: Options) -> Result<StreamI
     }
 }
 
-/// Download a stream (see [`crate::hls::download`] and [`crate::dash`]).
-pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options, quality: Option<usize>) -> Result<Summary, Error> {
+/// Download a stream (see [`crate::hls::download`] and [`crate::dash`]): quality
+/// `quality` of [`StreamInfo::qualities`] (None: the best), with its sound in
+/// `language` if it has a track in it (None, or none in it: the default track).
+pub async fn download(
+    url: &str,
+    out: &Path,
+    links: &[Link],
+    opts: Options,
+    quality: Option<usize>,
+    language: Option<&str>,
+) -> Result<Summary, Error> {
     let started = Instant::now();
     let url = Url::parse(url).map_err(|_| bad("not a web address"))?;
     let f = Arc::new(Fetcher::new(&url, links, opts)?);
     let (t, at) = top(&f, &url).await?;
     let ttfb = started.elapsed();
     match t {
-        Top::Hls(p) => hls::download_from(f, p, out, quality, started, ttfb).await,
-        Top::Dash(text) => crate::dash::download_from(f, &text, &at, out, quality, started, ttfb).await,
+        Top::Hls(p) => hls::download_from(f, p, out, hls::Choice { quality, language }, started, ttfb).await,
+        Top::Dash(text) => crate::dash::download_from(f, &text, &at, out, hls::Choice { quality, language }, started, ttfb).await,
     }
 }

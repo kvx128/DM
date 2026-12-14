@@ -54,13 +54,49 @@ pub struct Manifest {
     pub video: Vec<Rep>,
     /// The sound qualities of the first sound track (adaptation set).
     pub audio: Vec<Rep>,
+    /// Every sound track (the first is `audio`): other languages, or commentary.
+    pub audio_sets: Vec<AudioSet>,
     /// Seconds.
     pub duration: Option<f64>,
+}
+
+/// A sound track: an adaptation set of sound, in its qualities.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AudioSet {
+    /// Its `lang` (`en`, `pt-BR`).
+    pub language: Option<String>,
+    /// Its `Label`, if any.
+    pub label: Option<String>,
+    pub reps: Vec<Rep>,
 }
 
 impl Manifest {
     fn best(reps: &[Rep]) -> Option<usize> {
         (0..reps.len()).max_by_key(|&i| (reps[i].bandwidth, std::cmp::Reverse(i)))
+    }
+
+    /// The sound qualities to take with the video: the track in `language` if there is
+    /// one, else the first.
+    fn audio_in(&self, language: Option<&str>) -> &[Rep] {
+        language
+            .and_then(|l| crate::hls::pick_language(&self.audio_sets, |s| s.language.as_deref(), l))
+            .map_or(&self.audio, |i| &self.audio_sets[i].reps)
+    }
+
+    /// The sound tracks to choose from (when there is video), one per language.
+    fn languages(&self) -> Vec<crate::hls::AudioTrack> {
+        let mut out: Vec<crate::hls::AudioTrack> = Vec::new();
+        if self.video.is_empty() {
+            return out;
+        }
+        for (k, s) in self.audio_sets.iter().enumerate() {
+            let Some(l) = s.language.as_deref().map(str::trim).filter(|l| !l.is_empty()) else { continue };
+            if out.iter().any(|t| t.language.eq_ignore_ascii_case(l)) {
+                continue;
+            }
+            out.push(crate::hls::AudioTrack { language: l.to_string(), name: s.label.clone(), default: k == 0 });
+        }
+        out
     }
 }
 
@@ -218,7 +254,7 @@ pub fn parse(text: &str, base: &Url) -> Result<Manifest, Error> {
     };
     let base = base_of(period, &base_of(mpd, base)?)?;
     let mut m = Manifest { duration, ..Default::default() };
-    // The first sound track's qualities only: others are other languages.
+    // Every sound track is kept; with none chosen, the first is taken.
     let mut audio_set = None;
     for (set_index, set) in children(period, "AdaptationSet").enumerate() {
         let set_base = base_of(set, &base)?;
@@ -229,8 +265,13 @@ pub fn parse(text: &str, base: &Url) -> Result<Manifest, Error> {
             if kind != "video" && kind != "audio" {
                 continue;
             }
-            if kind == "audio" && *audio_set.get_or_insert(set_index) != set_index {
-                continue;
+            if kind == "audio" && audio_set != Some(set_index) {
+                audio_set = Some(set_index);
+                m.audio_sets.push(AudioSet {
+                    language: set.attribute("lang").map(String::from),
+                    label: child(set, "Label").and_then(|l| l.text()).or(set.attribute("label")).map(|l| l.trim().to_string()),
+                    reps: Vec::new(),
+                });
             }
             let id = r.attribute("id").unwrap_or("").to_string();
             let bandwidth = r.attribute("bandwidth").and_then(|b| b.parse().ok()).unwrap_or(0);
@@ -275,10 +316,11 @@ pub fn parse(text: &str, base: &Url) -> Result<Manifest, Error> {
             if kind == "video" {
                 m.video.push(rep);
             } else {
-                m.audio.push(rep);
+                m.audio_sets.last_mut().expect("its set").reps.push(rep);
             }
         }
     }
+    m.audio = m.audio_sets.first().map(|s| s.reps.clone()).unwrap_or_default();
     if m.video.is_empty() && m.audio.is_empty() {
         return Err(bad("the manifest has no video or sound"));
     }
@@ -474,6 +516,7 @@ pub(crate) fn info(m: &Manifest, ffmpeg: bool) -> StreamInfo {
             .unwrap_or(0),
         encrypted: false,
         ffmpeg,
+        audio_tracks: m.languages(),
     }
 }
 
@@ -493,10 +536,11 @@ pub(crate) async fn download_from(
     text: &str,
     at: &Url,
     out: &Path,
-    quality: Option<usize>,
+    choice: crate::hls::Choice<'_>,
     started: Instant,
     ttfb: Duration,
 ) -> Result<Summary, Error> {
+    let crate::hls::Choice { quality, language } = choice;
     let m = parse(text, at)?;
     let (video, audio) = if m.video.is_empty() {
         let i = quality.or_else(|| Manifest::best(&m.audio)).unwrap_or(0);
@@ -504,8 +548,11 @@ pub(crate) async fn download_from(
     } else {
         let i = quality.or_else(|| Manifest::best(&m.video)).unwrap_or(0);
         let v = track(&f, m.video.get(i).ok_or_else(|| bad(format!("the stream has no quality {i}")))?, false).await?;
-        let a = match Manifest::best(&m.audio) {
-            Some(b) => Some(track(&f, &m.audio[b], true).await?),
+        // Sound only (no video): its qualities are the first track's, as listed.
+        let sound = m.audio_in(language);
+        let a = match Manifest::best(sound) {
+            Some(b) if sound[b].protected => return Err(drm("ContentProtection")),
+            Some(b) => Some(track(&f, &sound[b], true).await?),
             None => None,
         };
         (v, a)
@@ -516,7 +563,7 @@ pub(crate) async fn download_from(
 /// Download the stream at `url` (an `.mpd` manifest), as [`crate::hls::download`] does a
 /// playlist. `quality`: an index into its video qualities ([`crate::stream::inspect`]).
 pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options, quality: Option<usize>) -> Result<Summary, Error> {
-    crate::stream::download(url, out, links, opts, quality).await
+    crate::stream::download(url, out, links, opts, quality, None).await
 }
 
 #[cfg(test)]

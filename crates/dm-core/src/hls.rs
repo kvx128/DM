@@ -333,12 +333,50 @@ impl Master {
     }
 
     /// The separate sound playlist of `variants[i]`, if its sound is apart: the
-    /// group's default track, else its first.
-    pub fn audio_for(&self, i: usize) -> Option<&Url> {
-        let group = self.variants.get(i)?.audio.as_deref()?;
-        let tracks: Vec<&Rendition> = self.audio.iter().filter(|r| r.group == group).collect();
-        tracks.iter().find(|r| r.default).or(tracks.first()).and_then(|r| r.uri.as_ref())
+    /// group's track in `language` if it has one, else its default, else its first.
+    /// (A track whose sound is in the video's own segments has no playlist: None.)
+    pub fn audio_for(&self, i: usize, language: Option<&str>) -> Option<&Url> {
+        let tracks = self.audio_tracks_of(i);
+        let chosen = language.and_then(|l| pick_language(&tracks, |r| r.language.as_deref(), l));
+        chosen
+            .map(|c| tracks[c])
+            .or_else(|| tracks.iter().find(|r| r.default).or(tracks.first()).copied())
+            .and_then(|r| r.uri.as_ref())
     }
+
+    fn audio_tracks_of(&self, i: usize) -> Vec<&Rendition> {
+        let Some(group) = self.variants.get(i).and_then(|v| v.audio.as_deref()) else { return Vec::new() };
+        self.audio.iter().filter(|r| r.group == group).collect()
+    }
+
+    /// The sound tracks `variants[i]` can play, one per language.
+    fn languages_of(&self, i: usize) -> Vec<AudioTrack> {
+        let tracks = self.audio_tracks_of(i);
+        let default = tracks.iter().position(|r| r.default).unwrap_or(0);
+        let mut out: Vec<AudioTrack> = Vec::new();
+        for (k, r) in tracks.iter().enumerate() {
+            let Some(l) = r.language.as_deref().map(str::trim).filter(|l| !l.is_empty()) else { continue };
+            if out.iter().any(|t| t.language.eq_ignore_ascii_case(l)) {
+                continue;
+            }
+            out.push(AudioTrack { language: l.to_string(), name: Some(r.name.clone()).filter(|n| !n.is_empty()), default: k == default });
+        }
+        out
+    }
+}
+
+/// Which of `items` is in language `want` (a tag such as `en`, `pt-BR`): the same tag
+/// (any case), else the first of the same language (`en` for `en-US`, or the reverse).
+pub(crate) fn pick_language<T>(items: &[T], lang: impl Fn(&T) -> Option<&str>, want: &str) -> Option<usize> {
+    let want = want.trim();
+    let primary = |t: &str| t.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    items
+        .iter()
+        .position(|it| lang(it).is_some_and(|l| l.trim().eq_ignore_ascii_case(want)))
+        .or_else(|| items.iter().position(|it| lang(it).is_some_and(|l| primary(l) == primary(want))))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -577,6 +615,25 @@ pub struct Quality {
     pub separate_audio: bool,
 }
 
+/// What to download of a stream: quality `quality` of [`StreamInfo::qualities`] (None:
+/// the best), with its sound in `language` if it has a track in it (else the default).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Choice<'a> {
+    pub quality: Option<usize>,
+    pub language: Option<&'a str>,
+}
+
+/// A sound track kept apart from the video, in a language of its own.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AudioTrack {
+    /// As the playlist or manifest gives it (`en`, `pt-BR`).
+    pub language: String,
+    /// What the playlist or manifest calls it, if anything ("English (commentary)").
+    pub name: Option<String>,
+    /// The one taken when none is chosen.
+    pub default: bool,
+}
+
 /// What a stream's playlist offers.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct StreamInfo {
@@ -591,6 +648,9 @@ pub struct StreamInfo {
     pub encrypted: bool,
     /// ffmpeg is installed, to join sound kept apart from the video.
     pub ffmpeg: bool,
+    /// The sound tracks to choose from by language (of the quality taken when none is
+    /// picked), if the sound is kept apart and they say their language.
+    pub audio_tracks: Vec<AudioTrack>,
 }
 
 /// Read a stream's playlists without downloading it: its qualities, and whether dm can
@@ -603,8 +663,8 @@ pub async fn inspect(url: &str, links: &[Link], opts: Options) -> Result<StreamI
 }
 
 pub(crate) async fn inspect_from(f: &Fetcher, top: Playlist) -> Result<StreamInfo, Error> {
-    let (qualities, best, media) = match top {
-        Playlist::Media(m) => (Vec::new(), None, m),
+    let (qualities, best, media, audio_tracks) = match top {
+        Playlist::Media(m) => (Vec::new(), None, m, Vec::new()),
         Playlist::Master(m) => {
             let best = m.best();
             let media = match f.playlist(&m.variants[best].uri).await? {
@@ -619,10 +679,10 @@ pub(crate) async fn inspect_from(f: &Fetcher, top: Playlist) -> Result<StreamInf
                     bandwidth: v.bandwidth,
                     resolution: v.resolution,
                     codecs: v.codecs.clone(),
-                    separate_audio: m.audio_for(i).is_some(),
+                    separate_audio: m.audio_for(i, None).is_some(),
                 })
                 .collect();
-            (q, Some(best), media)
+            (q, Some(best), media, m.languages_of(best))
         }
     };
     if !media.ended {
@@ -635,6 +695,7 @@ pub(crate) async fn inspect_from(f: &Fetcher, top: Playlist) -> Result<StreamInf
         segments: media.segments.len(),
         encrypted: media.segments.iter().any(|s| s.key.is_some()),
         ffmpeg: has_ffmpeg().await,
+        audio_tracks,
     })
 }
 
@@ -771,17 +832,18 @@ pub async fn download(url: &str, out: &Path, links: &[Link], opts: Options, qual
     let f = Arc::new(Fetcher::new(&url, links, opts)?);
     let (top, _) = f.playlist(&url).await?;
     let ttfb = started.elapsed();
-    download_from(f, top, out, quality, started, ttfb).await
+    download_from(f, top, out, Choice { quality, language: None }, started, ttfb).await
 }
 
 pub(crate) async fn download_from(
     f: Arc<Fetcher>,
     top: Playlist,
     out: &Path,
-    quality: Option<usize>,
+    choice: Choice<'_>,
     started: Instant,
     ttfb: Duration,
 ) -> Result<Summary, Error> {
+    let Choice { quality, language } = choice;
     // The quality's segments, and its sound if that is apart.
     let (video, audio) = match top {
         Playlist::Media(m) => (m, None),
@@ -793,7 +855,7 @@ pub(crate) async fn download_from(
                 _ => Err(bad("a quality's playlist is another master playlist")),
             };
             let video = media(f.playlist(&v.uri).await?)?;
-            let audio = match m.audio_for(i) {
+            let audio = match m.audio_for(i, language) {
                 Some(a) => Some(media(f.playlist(a).await?)?),
                 None => None,
             };

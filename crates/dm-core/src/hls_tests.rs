@@ -48,9 +48,31 @@ https://cdn.example/same.m3u8
     assert_eq!(m.audio.len(), 2, "sound tracks only, not subtitles");
     // The highest bandwidth, the first of equals.
     assert_eq!(m.best(), 1);
-    assert_eq!(m.audio_for(1).map(Url::as_str), Some("http://h.example/real/a/de.m3u8"), "the default track");
-    assert_eq!(m.audio_for(0), None);
-    assert_eq!(m.audio_for(2), None);
+    assert_eq!(m.audio_for(1, None).map(Url::as_str), Some("http://h.example/real/a/de.m3u8"), "the default track");
+    assert_eq!(m.audio_for(0, None), None);
+    assert_eq!(m.audio_for(2, None), None);
+    // A language chosen: its track; the same tag in any case, or the same language;
+    // a language it hasn't: the default.
+    let en = Some("http://h.example/real/a/en.m3u8");
+    assert_eq!(m.audio_for(1, Some("en")).map(Url::as_str), en);
+    assert_eq!(m.audio_for(1, Some("EN-us")).map(Url::as_str), en);
+    assert_eq!(m.audio_for(1, Some("fr")).map(Url::as_str), Some("http://h.example/real/a/de.m3u8"));
+    assert_eq!(m.audio_for(0, Some("en")), None, "a quality with its sound in the video");
+    let langs: Vec<(String, Option<String>, bool)> = m.languages_of(1).into_iter().map(|t| (t.language, t.name, t.default)).collect();
+    assert_eq!(langs, [("en".into(), Some("English".into()), false), ("de".into(), Some("Deutsch".into()), true)]);
+    assert!(m.languages_of(0).is_empty());
+}
+
+#[test]
+fn a_language_is_matched_by_its_tag_then_its_language() {
+    let tags = [Some("pt-BR"), None, Some("pt-PT"), Some("en")];
+    let pick = |want: &str| pick_language(&tags, |t| *t, want);
+    assert_eq!(pick("pt-PT"), Some(2), "the same tag first");
+    assert_eq!(pick("PT-pt"), Some(2), "any case");
+    assert_eq!(pick("pt"), Some(0), "else the first of the language");
+    assert_eq!(pick("en-GB"), Some(3));
+    assert_eq!(pick("fr"), None);
+    assert_eq!(pick(" "), None);
 }
 
 #[test]
