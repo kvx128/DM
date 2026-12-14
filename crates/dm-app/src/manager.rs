@@ -2032,7 +2032,7 @@ impl Manager {
             return Err("Give the folder's full path".into());
         }
         let mut g = self.lock();
-        let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
+        let j = g.jobs.iter().find(|j| j.id == id).ok_or("No such download")?;
         if j.moving || j.move_to.is_some() {
             return Err("Its files are already moving".into());
         }
@@ -2044,6 +2044,17 @@ impl Manager {
         }
         std::fs::create_dir_all(&to).map_err(|e| format!("Can't use folder {}: {e}", to.display()))?;
         let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok() == Some(a));
+        if j.t.is_none()
+            && let Some(name) = j.out.file_name()
+            && !same(j.out.parent().unwrap_or(Path::new("")), &to)
+        {
+            // The name it has, or will finish as: taken there, it would fail at the end.
+            let dest = to.join(name);
+            if dest.exists() || g.jobs.iter().any(|o| o.id != id && same(&o.out, &dest)) {
+                return Err(format!("{} is already there", dest.display()));
+            }
+        }
+        let j = g.jobs.iter_mut().find(|j| j.id == id).ok_or("No such download")?;
         let from = match &j.t {
             Some(t) => t.folder.clone(),
             None => j.out.parent().map(Path::to_path_buf).unwrap_or_default(),

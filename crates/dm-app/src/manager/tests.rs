@@ -848,10 +848,9 @@ async fn web_downloads_move_to_another_folder() {
     // Onto a file of that name: refused, nothing moves.
     std::fs::create_dir_all(d.join("full")).unwrap();
     std::fs::write(d.join("full").join(&name), b"other").unwrap();
-    m.move_download(id, &d.join("full").display().to_string()).unwrap();
-    wait_for("refused", || !job(&m, id).moving).await;
-    let err = job(&m, id).move_error.expect("an error");
+    let err = m.move_download(id, &d.join("full").display().to_string()).unwrap_err();
     assert!(err.contains("already there"), "{err}");
+    assert!(!job(&m, id).moving);
     assert_eq!(std::fs::read(d.join("moved").join(&name)).unwrap(), srv.data);
     assert_eq!(std::fs::read(d.join("full").join(&name)).unwrap(), b"other");
     assert_eq!(PathBuf::from(job(&m, id).out), d.join("moved").join(&name));
@@ -865,6 +864,19 @@ async fn web_downloads_move_to_another_folder() {
     tokio::time::sleep(Duration::from_millis(150)).await;
     let old = PathBuf::from(job(&m, id).out);
     let name = old.file_name().unwrap().to_owned();
+    // The name it will finish as is taken there (by a file, or another download's):
+    // refused now rather than failing at the end; its files stay.
+    std::fs::write(d.join("full").join(&name), b"other").unwrap();
+    let err = m.move_download(id, &d.join("full").display().to_string()).unwrap_err();
+    assert!(err.contains("already there"), "{err}");
+    std::fs::remove_file(d.join("full").join(&name)).unwrap();
+    let other = m.add(NewDownload { url: url.clone(), folder: Some(d.join("full").display().to_string()), ..Default::default() }).unwrap();
+    m.pause(other);
+    assert_eq!(PathBuf::from(job(&m, other).out), d.join("full").join(&name));
+    let err = m.move_download(id, &d.join("full").display().to_string()).unwrap_err();
+    assert!(err.contains("already there"), "{err}");
+    m.remove(other);
+    assert!(dm_core::part_path(&old).exists() && dm_core::journal_path(&old).exists());
     let before = used(&m);
     m.move_download(id, &d.join("moved2").display().to_string()).unwrap();
     wait_for("moved", || !job(&m, id).moving).await;
