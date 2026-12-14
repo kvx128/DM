@@ -81,14 +81,33 @@ const REBALANCE_RATIO: f64 = 1.3;
 /// moves this much more per connection. On Wi-Fi, where the network is the limit,
 /// servers measured at most ~5× apart; the slow mirror on the phone, 15–500×.
 const PARK_RATIO: f64 = 8.0;
+/// A move that gives a connection back to the server the last move on that link took
+/// it from is made only when windows in a row judge it so: one window's burst on a
+/// server's single connection (a 6× slower mirror measured 1.3× faster for a window on
+/// the loopback) otherwise undid a move the next windows would have kept. A window in
+/// which either server moved nothing measured nothing: it neither counts nor breaks
+/// the row. A move back at `REVERSE_CLEAR` times or more goes at once: noise came out
+/// at ~1.5×, and a server that really slowed down (rarely measured, as it brings little)
+/// left the move waiting for a second window that took tens of seconds to come.
+const REVERSE_WINDOWS: u32 = 2;
+const REVERSE_CLEAR: f64 = 2.0;
 /// A parked server is given a connection again, to be measured afresh, once the fastest
 /// server in use on its network moves less than this many times what the parked one
 /// moved per connection when it was parked, for `UNPARK_WINDOWS` windows in a row (the
 /// fast server slowed down a lot, or stopped). Well under `PARK_RATIO`: if it measures
 /// as it did, it keeps its connection and the usual moves share the network out;
 /// parked again only if it is again 8× slower.
+/// A window in which the fastest server moved nothing measured nothing (its network
+/// may have left the last chunks to another, or its connections waited for answers):
+/// it neither counts nor breaks the row. A server that stopped altogether fails on
+/// its time-outs, and a network left with only parked servers takes them back.
 const UNPARK_RATIO: f64 = 2.0;
 const UNPARK_WINDOWS: u32 = 2;
+/// ...and at least this long from the first of those windows' judgment to the last:
+/// with the usual 2 s windows that is the second window anyway; with short windows (the
+/// tests' 80 ms) two windows were a hiccup of 160 ms, in which the fast server moved
+/// nothing and the parked one came back.
+const UNPARK_AFTER: Duration = Duration::from_millis(1500);
 /// With mirrors, a network's connections aren't moved between its servers during a
 /// window in which one of them was still waiting for its first data (it looks slow but
 /// hasn't started), unless that wait has gone on this long since the download began.
@@ -818,6 +837,12 @@ struct LinkState {
     /// `UNPARK_RATIO` times that.
     parked_bits: AtomicU64,
     slow_windows: AtomicU32,
+    /// When the first of those windows was judged.
+    slow_since: Mutex<Option<Instant>>,
+    /// The link the last move to this one took its connection from (`usize::MAX`:
+    /// none), and the windows in a row that judged a move back to it.
+    moved_from: AtomicUsize,
+    reverse_windows: AtomicU32,
     /// Don't add connections before this (set when the server pushed back).
     ramp_hold: Mutex<Option<Instant>>,
     /// Consecutive 429/503 replies; reset by any finished chunk.
@@ -887,6 +912,9 @@ impl LinkState {
             parked: AtomicBool::new(false),
             parked_bits: AtomicU64::new(0),
             slow_windows: AtomicU32::new(0),
+            slow_since: Mutex::new(None),
+            moved_from: AtomicUsize::new(usize::MAX),
+            reverse_windows: AtomicU32::new(0),
             ramp_hold: Mutex::new(None),
             throttles: AtomicU32::new(0),
             was_throttled: AtomicBool::new(false),
@@ -1208,6 +1236,18 @@ impl Shared {
     /// window (0 = it moved nothing), not the smoothed speed: that swings several-fold
     /// within a second and made connections bounce between servers.
     fn rebalance(&self, net: usize, conn_rates: &[f64]) -> Option<Rebalanced> {
+        // A move back counts windows in a row: a window that measured both servers and
+        // doesn't find the one it would go back to faster starts the count again.
+        for li in (0..self.links.len()).filter(|&li| self.links[li].net == net) {
+            let back_to = self.links[li].moved_from.load(Acquire);
+            if back_to < self.links.len()
+                && conn_rates[li] > 0.0
+                && conn_rates[back_to] > 0.0
+                && conn_rates[back_to] < conn_rates[li] * REBALANCE_RATIO
+            {
+                self.links[li].reverse_windows.store(0, Release);
+            }
+        }
         // Only while work is still waiting to be handed out: near the end a server that
         // ran out of work looks slow, and a move then achieves nothing.
         if !self.slots.lock().unwrap().contains(&Slot::Pending) {
@@ -1227,6 +1267,7 @@ impl Shared {
             // Its workers finish their current requests, then stop.
             self.links[s].parked_bits.store(rate(&s).to_bits(), Release);
             self.links[s].slow_windows.store(0, Release);
+            *self.links[s].slow_since.lock().unwrap() = None;
             self.links[s].parked.store(true, Release);
             self.links[s].cap.store(0, Release);
             if can_grow(fastest) && self.net_has_room(net) {
@@ -1239,9 +1280,18 @@ impl Shared {
         }
         let f = busy.iter().copied().filter(|&li| can_grow(li)).max_by(|a, b| rate(a).total_cmp(&rate(b)))?;
         let s = slowest(2, usize::MAX).filter(|&s| s != f && rate(&f) >= rate(&s) * REBALANCE_RATIO)?;
+        if self.links[s].moved_from.load(Acquire) == f
+            && rate(&f) < rate(&s) * REVERSE_CLEAR
+            && self.links[s].reverse_windows.fetch_add(1, AcqRel) + 1 < REVERSE_WINDOWS
+        {
+            return None;
+        }
+        self.links[s].reverse_windows.store(0, Release);
         // The slow server's extra worker finishes its current request, then stops.
         self.links[s].cap.fetch_sub(1, AcqRel);
         self.links[f].cap.fetch_add(1, AcqRel);
+        self.links[f].moved_from.store(s, Release);
+        self.links[s].moved_from.store(usize::MAX, Release);
         Some(Rebalanced::Moved { from: s, to: f })
     }
 
@@ -1261,14 +1311,15 @@ impl Shared {
     }
 
     /// After a window: each parked server on network `net` whose network's fastest
-    /// server in use has, for `UNPARK_WINDOWS` windows in a row, moved less per
+    /// server in use has, for `UNPARK_WINDOWS` windows in a row (and `UNPARK_AFTER`
+    /// from the first of them to `now`), moved less per
     /// connection than `UNPARK_RATIO` times what the parked one moved when it was
     /// parked, gets one connection back, to be measured again; it's parked again only if
     /// it is again `PARK_RATIO` times slower. Before, a parked server waited for every
     /// other server on its network to fail, however slow they became. Only while work
     /// is still waiting to be handed out, as for moves. Returns (source, parked_at,
     /// fastest) for each.
-    fn remeasure(&self, net: usize, conn_rates: &[f64]) -> Vec<(usize, f64, f64)> {
+    fn remeasure(&self, net: usize, conn_rates: &[f64], now: Instant) -> Vec<(usize, f64, f64)> {
         let on_net: Vec<usize> =
             (0..self.links.len()).filter(|&li| self.links[li].net == net && !self.is_disabled(li)).collect();
         let parked = |li: &usize| self.links[*li].parked.load(Acquire);
@@ -1282,18 +1333,27 @@ impl Shared {
         else {
             return Vec::new();
         };
+        if fastest <= 0.0 {
+            return Vec::new();
+        }
         let pending = self.slots.lock().unwrap().contains(&Slot::Pending);
         let mut back = Vec::new();
         for li in on_net.into_iter().filter(parked) {
             let l = &self.links[li];
             let at = f64::from_bits(l.parked_bits.load(Acquire));
+            let mut since = l.slow_since.lock().unwrap();
             if !pending || fastest >= at * UNPARK_RATIO {
                 l.slow_windows.store(0, Release);
-            } else if l.slow_windows.fetch_add(1, AcqRel) + 1 >= UNPARK_WINDOWS {
-                l.slow_windows.store(0, Release);
-                l.parked.store(false, Release);
-                l.cap.store(1, Release);
-                back.push((li, at, fastest));
+                *since = None;
+            } else {
+                let first = *since.get_or_insert(now);
+                if l.slow_windows.fetch_add(1, AcqRel) + 1 >= UNPARK_WINDOWS && now.duration_since(first) >= UNPARK_AFTER {
+                    l.slow_windows.store(0, Release);
+                    *since = None;
+                    l.parked.store(false, Release);
+                    l.cap.store(1, Release);
+                    back.push((li, at, fastest));
+                }
             }
         }
         back
@@ -2400,7 +2460,7 @@ fn spawn_reporter(sh: Arc<Shared>, journal: Option<PathBuf>) -> Reporter {
                         }
                         // A parked server measured again: this window's split is judged
                         // at the next, with it.
-                        let back = sh.remeasure(net, &conn_rates);
+                        let back = sh.remeasure(net, &conn_rates, t);
                         if !back.is_empty() {
                             for (li, parked_at, fastest) in back {
                                 sh.emit(Event::Unparked {
@@ -3238,6 +3298,76 @@ mod tests {
             *s = Slot::Reserved { wid: i % 4 };
         }
         assert!(!wifi_steps_aside(&near_the_end(slots)));
+    }
+
+    /// Two servers on one network, four connections between them. A first move goes the
+    /// window it is judged; a move back to the server the last move took from needs
+    /// `REVERSE_WINDOWS` windows in a row: a burst on the mirror's one connection (as
+    /// on the loopback, 12 against 7.9 Mbit/s) doesn't undo the move by itself.
+    #[test]
+    fn a_move_back_needs_windows_in_a_row() {
+        let mut sh = near_the_end(vec![Slot::Pending; 8]);
+        sh.opts.extra_connections_per_mirror = 0;
+        let (fast, mirror) = (0, 1);
+        assert_eq!((sh.links[fast].net, sh.links[mirror].net), (0, 0));
+        let caps = |sh: &Shared| (sh.links[fast].cap.load(Relaxed), sh.links[mirror].cap.load(Relaxed));
+        let moved = |r: Option<Rebalanced>| match r {
+            Some(Rebalanced::Moved { from, to }) => Some((from, to)),
+            Some(Rebalanced::Parked { .. }) => panic!("parked"),
+            None => None,
+        };
+        sh.links[fast].cap.store(2, Relaxed);
+        sh.links[mirror].cap.store(2, Relaxed);
+        // The first move: at once.
+        assert_eq!(moved(sh.rebalance(0, &[16e6, 4e6])), Some((mirror, fast)));
+        assert_eq!(caps(&sh), (3, 1));
+        // A burst on the mirror's connection: not enough alone.
+        assert_eq!(moved(sh.rebalance(0, &[7.9e6, 12e6])), None);
+        assert_eq!(caps(&sh), (3, 1));
+        // The next window says otherwise: the count starts again.
+        assert_eq!(moved(sh.rebalance(0, &[16e6, 4e6])), None);
+        assert_eq!(moved(sh.rebalance(0, &[7.9e6, 12e6])), None);
+        assert_eq!(caps(&sh), (3, 1));
+        // A window that measured nothing on the mirror doesn't break the row.
+        assert_eq!(moved(sh.rebalance(0, &[7.9e6, 0.0])), None);
+        // Two windows judging it: it goes back.
+        assert_eq!(moved(sh.rebalance(0, &[7.9e6, 12e6])), Some((fast, mirror)));
+        assert_eq!(caps(&sh), (2, 2));
+        // And moving it back again is itself a move back, but at 2× or more it goes
+        // at once.
+        assert_eq!(moved(sh.rebalance(0, &[9e6, 6e6])), None);
+        assert_eq!(moved(sh.rebalance(0, &[9e6, 6e6])), Some((mirror, fast)));
+        assert_eq!(moved(sh.rebalance(0, &[3e6, 4.5e6])), None, "1.5×: a second window needed");
+        assert_eq!(moved(sh.rebalance(0, &[1e6, 4e6])), Some((fast, mirror)), "4×: at once");
+    }
+
+    /// A parked server comes back when the fast one has been slow for `UNPARK_WINDOWS`
+    /// windows and `UNPARK_AFTER`. Windows in which it moved nothing measured nothing
+    /// (its network stepped aside near the end, or a hiccup): they neither count nor
+    /// break the row. A window at its speed starts the count again.
+    #[test]
+    fn a_parked_server_comes_back_only_after_the_fast_one_is_slow_a_while() {
+        let sh = near_the_end(vec![Slot::Pending; 8]);
+        let (fast, parked) = (0, 1);
+        let p = &sh.links[parked];
+        p.parked.store(true, Relaxed);
+        p.cap.store(0, Relaxed);
+        p.parked_bits.store(1e6f64.to_bits(), Relaxed);
+        sh.links[fast].cap.store(4, Relaxed);
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let back = |ms: u64, fast_rate: f64| sh.remeasure(0, &[fast_rate, 0.0], at(ms)).len();
+        // Nothing at all, for 2 s: not judged.
+        assert_eq!((0..25).map(|w| back(w * 80, 0.0)).sum::<usize>(), 0);
+        // Slow twice, but within 160 ms; then its usual speed starts again.
+        assert_eq!((back(2000, 1.5e6), back(2080, 1.5e6)), (0, 0));
+        assert_eq!(back(2160, 20e6), 0);
+        // Slow, a window of nothing, slow again 1.6 s after the first: back.
+        assert_eq!(back(2240, 1.5e6), 0);
+        assert_eq!(back(3000, 0.0), 0);
+        assert_eq!(back(3840, 1.5e6), 1);
+        assert!(!p.parked.load(Relaxed));
+        assert_eq!(p.cap.load(Relaxed), 1);
     }
 
     /// A burst of data makes the slow network's speed of the moment (what its requests

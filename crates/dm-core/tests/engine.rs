@@ -1024,8 +1024,9 @@ async fn connections_move_to_the_faster_server() {
     let ahead = later.iter().filter(|(a, b)| a > b).count();
     assert!(
         ahead * 10 >= later.len() * 6,
-        "the faster server should hold most connections: ahead in {ahead} of {} reports: {splits:?}",
-        later.len()
+        "the faster server should hold most connections: ahead in {ahead} of {} reports: {splits:?}\nmoves: {moves_to_fast} to it, {moves_away} away; speeds: {:?}",
+        later.len(),
+        events.iter().filter(|e| matches!(e, dm_core::Event::Speeds { .. })).collect::<Vec<_>>()
     );
 }
 
