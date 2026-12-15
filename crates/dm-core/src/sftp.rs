@@ -72,6 +72,8 @@ pub(crate) struct Conn {
     file: Option<SftpHandle>,
     /// Where the next read request starts.
     next: u64,
+    /// No read request starts here or past it (see `Source::limit`).
+    end: u64,
     pending: VecDeque<(u64, JoinHandle<Result<Data, SftpError>>)>,
     /// A reply's bytes not yet handed out.
     left: Vec<u8>,
@@ -315,7 +317,7 @@ impl Conn {
 
     fn fill(&mut self) {
         let Some(file) = &self.file else { return };
-        while self.pending.len() < DEPTH {
+        while self.pending.len() < DEPTH && self.next < self.end {
             let (s, f, at) = (self.sftp.clone(), file.clone(), self.next);
             self.pending.push_back((at, tokio::spawn(async move { s.read(f, at, READ_LEN).await })));
             self.next += READ_LEN as u64;
@@ -392,6 +394,7 @@ impl Source for Sftp {
             sftp: Arc::new(sftp),
             file: None,
             next: 0,
+            end: u64::MAX,
             pending: VecDeque::new(),
             left: Vec::new(),
             left_at: 0,
@@ -411,10 +414,15 @@ impl Source for Sftp {
             .map_err(|e| self.sftp_fail(e))?;
         c.file = Some(h.handle);
         c.next = offset;
+        c.end = u64::MAX;
         c.left.clear();
         c.left_at = 0;
         c.eof = false;
         Ok(())
+    }
+
+    fn limit(&self, c: &mut Conn, end: u64) {
+        c.end = end;
     }
 
     async fn read(&self, c: &mut Conn, buf: &mut [u8]) -> Result<usize, Fail> {

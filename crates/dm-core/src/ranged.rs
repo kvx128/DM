@@ -55,6 +55,10 @@ pub(crate) trait Source: Send + Sync + 'static {
     fn connect(&self, link: &Link) -> impl Future<Output = Result<(Self::Conn, Meta), Fail>> + Send;
     /// Start sending from `offset`.
     fn start(&self, c: &mut Self::Conn, offset: u64) -> impl Future<Output = Result<(), Fail>> + Send;
+    /// Since the last start, nothing at or past `end` is wanted yet: a source that asks
+    /// ahead (SFTP's reads in flight) asks no further, as another connection may be
+    /// sent that part. A later call moves it on. Without one, the file's end.
+    fn limit(&self, _c: &mut Self::Conn, _end: u64) {}
     /// The next bytes sent; 0 at the end of the file.
     fn read(&self, c: &mut Self::Conn, buf: &mut [u8]) -> impl Future<Output = Result<usize, Fail>> + Send;
     /// Stop sending, ready for another start. `at_end`: everything up to the end of the
@@ -403,9 +407,9 @@ async fn worker<S: Source>(src: Arc<S>, d: Arc<Dl>, ni: usize, k: usize, mut con
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
-        let mut cur = Some(i);
-        let r = run(&*src, &d, ni, &mut conn, &mut cur, &mut buf).await;
-        if let Some(c) = cur {
+        let (mut cur, mut ahead) = (Some(i), None);
+        let r = run(&*src, &d, ni, &mut conn, &mut cur, &mut ahead, &mut buf).await;
+        for c in [cur, ahead].into_iter().flatten() {
             d.release(c);
         }
         let e = match r {
@@ -445,13 +449,15 @@ async fn worker<S: Source>(src: Arc<S>, d: Arc<Dl>, ni: usize, k: usize, mut con
 }
 
 /// Read from chunk `cur` on, for as long as the next chunk is free. `cur`: the chunk
-/// being read (None once the last one read is written).
+/// being read (None once the last one read is written); `ahead`: the next one, taken
+/// as `cur` is begun, so the source may ask for it ahead (and for nothing past it).
 async fn run<S: Source>(
     src: &S,
     d: &Dl,
     ni: usize,
     conn: &mut Option<S::Conn>,
     cur: &mut Option<usize>,
+    ahead: &mut Option<usize>,
     buf: &mut [u8],
 ) -> Result<(), Fail> {
     let net = &d.nets[ni];
@@ -465,6 +471,12 @@ async fn run<S: Source>(
     let c = conn.as_mut().expect("connected");
     let Some(mut i) = *cur else { return Ok(()) };
     src.start(c, d.range(i).0).await?;
+    let held = |i: usize, ahead: Option<usize>| {
+        let (off, len) = d.range(ahead.unwrap_or(i));
+        off + len
+    };
+    *ahead = d.claim(i + 1).then_some(i + 1);
+    src.limit(c, held(i, *ahead));
     loop {
         let (off, len) = d.range(i);
         let mut data = Vec::with_capacity(len as usize);
@@ -503,9 +515,11 @@ async fn run<S: Source>(
             .map_err(|e| Fail::Fatal(Error::Io(e)))?;
         d.finished(i);
         *cur = None;
-        if d.claim(i + 1) {
-            i += 1;
+        if let Some(next) = ahead.take() {
+            i = next;
             *cur = Some(i);
+            *ahead = d.claim(i + 1).then_some(i + 1);
+            src.limit(c, held(i, *ahead));
             continue;
         }
         let at_end = i + 1 == d.slots.lock().unwrap().len();

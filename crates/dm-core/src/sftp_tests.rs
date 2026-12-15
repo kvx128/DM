@@ -350,9 +350,11 @@ async fn a_file_over_two_networks_in_ranges() {
     }
     assert_eq!(s.peers(), [LO, LO2], "connections on both networks");
     let reads = s.reads.lock().unwrap().clone();
-    // Every 32 KiB read once, give or take the few asked ahead of where a connection stopped.
-    let blocks = file.len() / READ_LEN as usize;
-    assert!(reads.len() >= blocks && reads.len() <= blocks + 4 * DEPTH * 3, "{} reads for {blocks} blocks", reads.len());
+    // Every 32 KiB read exactly once: no connection asks ahead past the chunks it holds.
+    let blocks: Vec<u64> = (0..file.len() as u64 / READ_LEN as u64).map(|b| b * READ_LEN as u64).collect();
+    let mut sorted = reads.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, blocks, "each block once");
     assert!(!crate::part_path(&d.join("file.bin")).exists());
 }
 
@@ -529,10 +531,14 @@ async fn resumed_after_a_data_cap_and_started_over_when_the_file_changed() {
     assert!(sum.resumed_bytes >= 512 * 1024, "resumed {}", sum.resumed_bytes);
     let fetched: u64 = sum.links.iter().map(|l| l.bytes).sum();
     assert!(fetched <= file.len() as u64 - sum.resumed_bytes + 4 * 128 * 1024, "fetched {fetched}");
-    // (A chunk the cap cut short is fetched again from its start, the first one too.)
-    let asked = (s.reads.lock().unwrap().len() - reads) as u64 * READ_LEN as u64;
-    let most = file.len() as u64 - sum.resumed_bytes + 4 * 128 * 1024 + 2 * DEPTH as u64 * READ_LEN as u64;
-    assert!(asked <= most, "{asked} bytes asked for, at most {most} wanted");
+    // Exactly what was missing is asked for, each read once: a connection asks ahead
+    // only within the chunks it holds, never into one another connection is sent, nor
+    // past where it stops. (A chunk the cap cut short is fetched again from its start,
+    // the first one too: it isn't counted as resumed.)
+    let asked: Vec<u64> = s.reads.lock().unwrap()[reads..].to_vec();
+    let once: std::collections::BTreeSet<u64> = asked.iter().copied().collect();
+    assert_eq!(once.len(), asked.len(), "a read asked for twice: {asked:?}");
+    assert_eq!(asked.len() as u64 * READ_LEN as u64, file.len() as u64 - sum.resumed_bytes, "bytes asked for");
 
     // Interrupted again; then the file changes on the server (same size, new time).
     std::fs::remove_file(&out).unwrap();
