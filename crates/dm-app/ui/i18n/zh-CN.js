@@ -188,6 +188,7 @@ dmCatalogue("zh-CN", {
 "Files on a web page": "网页上的文件",
 "Filter by name": "按名称筛选",
 "Filters": "筛选",
+"Filters and networks": "筛选和网络",
 "Find a removed download": "查找已移除的下载",
 "Find by name or address": "按名称或地址查找",
 "Find mirrors": "查找镜像",

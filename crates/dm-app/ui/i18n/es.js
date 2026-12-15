@@ -194,6 +194,7 @@ dmCatalogue("es", {
 "Files on a web page": "Archivos de una página web",
 "Filter by name": "Filtrar por nombre",
 "Filters": "Filtros",
+"Filters and networks": "Filtros y redes",
 "Find a removed download": "Buscar una descarga quitada",
 "Find by name or address": "Buscar por nombre o dirección",
 "Find mirrors": "Buscar espejos",

@@ -197,6 +197,7 @@ dmCatalogue("ru", {
 "Files on a web page": "Файлы с веб-страницы",
 "Filter by name": "Фильтр по имени",
 "Filters": "Фильтры",
+"Filters and networks": "Фильтры и сети",
 "Find a removed download": "Найти убранную загрузку",
 "Find by name or address": "Поиск по имени или адресу",
 "Find mirrors": "Найти зеркала",

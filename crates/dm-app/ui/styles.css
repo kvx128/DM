@@ -187,7 +187,7 @@ table.jobs { width: 100%; border-collapse: separate; border-spacing: 0; table-la
 .jobs tbody tr { cursor: default; }
 .jobs th.c-name { min-width: 180px; }
 .jobs td.c-queue { color: var(--muted); }
-.jobs.hide-added .c-added, .jobs.hide-up .c-up, .jobs.hide-nets .c-nets, .jobs.hide-eta .c-eta, .jobs.hide-size .c-size, .jobs.hide-down .c-down { display: none; }
+.jobs.hide-added .c-added, .jobs.hide-up .c-up, .jobs.hide-nets .c-nets, .jobs.hide-eta .c-eta, .jobs.hide-size .c-size, .jobs.hide-down .c-down, .jobs.hide-queue .c-queue { display: none; }
 .jobs tbody tr:hover td { background: var(--hover); }
 .jobs tbody tr.sel td { background: var(--sel); }
 .jobs tbody tr.sel:first-child td, .jobs tbody tr.sel td { border-bottom-color: var(--sel-line); }
@@ -452,3 +452,34 @@ input:disabled:not([type=checkbox]):not([type=radio]), select:disabled, textarea
 .feed-item.grab-row .where { flex: 0 1 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #g-filter { flex: 1; min-width: 0; }
 .nowrap { white-space: nowrap; }
+
+/* Narrower than the window's minimum (860 px): only the remote-control page in a browser
+   window gets here. The sidebar becomes a panel the toolbar's first button opens; the
+   toolbar and the status bar wrap onto more lines instead of running off the edge. */
+.narrow-only, .side-shade { display: none; }
+@media (max-width: 859px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tool" "main" "status"; }
+  .narrow-only { display: flex; }
+  .sidebar {
+    position: fixed; top: 0; bottom: 0; left: 0; z-index: 45; width: min(260px, 85vw);
+    box-shadow: var(--shadow); transform: translateX(-105%); visibility: hidden;
+    transition: transform 0.15s ease, visibility 0s linear 0.15s;
+  }
+  .app.side-open .sidebar { transform: none; visibility: visible; transition: transform 0.15s ease; }
+  .side-shade { display: block; position: fixed; inset: 0; z-index: 44; background: rgba(10, 15, 22, 0.45); }
+  .toolbar { flex-wrap: wrap; row-gap: 4px; }
+  .tools { flex: 1 1 calc(100% - 110px); flex-wrap: wrap; min-width: 0; row-gap: 2px; }
+  .sep { margin: 0 3px; }
+  .brand { padding-right: 0; }
+  .brand-name { display: none; }
+  .speeds { margin-left: 0; }
+  .speed { min-width: 0; }
+  .search { flex: 1 1 120px; width: auto; }
+  .statusbar { flex-wrap: wrap; row-gap: 2px; column-gap: 12px; }
+  .statusbar > .grow { display: none; }
+  .details { height: 220px; }
+}
+@media (max-width: 600px) {
+  .kv { grid-template-columns: 110px minmax(0, 1fr); }
+  .kv .full { grid-column: 2; }
+}

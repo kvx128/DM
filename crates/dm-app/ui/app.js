@@ -480,7 +480,7 @@ function buildHead() {
 }
 
 // The columns a narrow table drops, least useful first, and the room the name keeps.
-const DROP_ORDER = ["added", "up", "nets", "eta", "size", "down"];
+const DROP_ORDER = ["added", "up", "nets", "eta", "size", "down", "queue"];
 const NAME_ROOM = 160;
 
 /** Hide columns, in DROP_ORDER, until those left leave the name NAME_ROOM pixels. */
@@ -1735,6 +1735,7 @@ function renderToolbar() {
 
 document.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]")) return;
+  if (e.key === "Escape" && $("t-side").getAttribute("aria-expanded") === "true") { showSide(false); return; }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); openBatch(""); return; }
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "g") { e.preventDefault(); openGrab(""); return; }
@@ -3213,6 +3214,21 @@ function fitToolbar() {
   if (bar.scrollWidth > bar.clientWidth) bar.classList.add("compact");
 }
 window.addEventListener("resize", fitToolbar);
+
+// Under 860 px (only the remote-control page in a narrow browser window: the window's own
+// minimum is 860) the sidebar is a panel over the list. The toolbar's first button opens
+// it; picking a filter, a click beside it, Escape, or a wider window closes it.
+const narrow = matchMedia("(max-width: 859px)");
+function showSide(open) {
+  open = open && narrow.matches;
+  document.querySelector(".app").classList.toggle("side-open", open);
+  $("side-shade").hidden = !open;
+  $("t-side").setAttribute("aria-expanded", String(open));
+}
+$("t-side").addEventListener("click", () => showSide(!document.querySelector(".app").classList.contains("side-open")));
+$("side-shade").addEventListener("click", () => showSide(false));
+$("sidebar").addEventListener("click", (e) => { if (e.target.closest(".filters li")) showSide(false); });
+window.addEventListener("resize", () => { if (!narrow.matches) showSide(false); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) ready.then(refresh); });
 if (tauri?.event) {
   tauri.event.listen("dm://shown", (e) => {

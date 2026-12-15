@@ -10,6 +10,10 @@
   <div class="app">
     <!-- Toolbar -------------------------------------------------------------->
     <header class="toolbar">
+      <!-- Under 860 px (the remote-control page in a narrow browser window) the sidebar is a panel this opens. -->
+      <button class="tool narrow-only" id="t-side" title="Filters and networks" aria-expanded="false" aria-controls="sidebar">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>Filters</span>
+      </button>
       <div class="brand" title="dm: downloads over every network at once">
         <svg class="logo" viewBox="0 0 256 256" aria-hidden="true">
           <defs>
@@ -76,7 +80,7 @@
     </header>
 
     <!-- Sidebar ---------------------------------------------------------------->
-    <nav class="sidebar" aria-label="Filters">
+    <nav class="sidebar" id="sidebar" aria-label="Filters">
       <div class="side-group">
         <div class="side-title">Downloads <button class="link small" id="open-history" data-local title="Downloads removed from the list, to find or add again">removed</button></div>
         <ul class="filters" id="f-state"></ul>
@@ -142,6 +146,8 @@
       <span class="st-item" id="st-data"></span>
     </footer>
   </div>
+
+  <div class="side-shade" id="side-shade" hidden></div>
 
   <!-- Context menu -->
   <div class="menu" id="menu" role="menu" hidden></div>

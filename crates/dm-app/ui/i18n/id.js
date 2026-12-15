@@ -188,6 +188,7 @@ dmCatalogue("id", {
 "Files on a web page": "Berkas di halaman web",
 "Filter by name": "Saring menurut nama",
 "Filters": "Saringan",
+"Filters and networks": "Saringan dan jaringan",
 "Find a removed download": "Cari unduhan yang dihapus",
 "Find by name or address": "Cari menurut nama atau alamat",
 "Find mirrors": "Cari mirror",
