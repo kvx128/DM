@@ -4441,6 +4441,11 @@ async fn a_torrent_reaches_peers_over_every_network_that_isnt_metered() {
     let d = dir("t-spread");
     let (bytes, seed, seed_addr, a, b) = seeder(&d).await;
     let (seed2, seed2_addr) = second_seeder(&d, &bytes).await;
+    // On loopback one peer could send all 4 MiB before the other sent anything (1 run in
+    // 60): at 1 MiB/s each, the download takes long enough for both to bring some.
+    for s in [&seed, &seed2] {
+        s.ratelimits.set_upload_bps(std::num::NonZeroU32::new(1024 * 1024));
+    }
     let m = Manager::new(Handle::current(), nets_by_address("net-b", None), Some(d.join("state.json")), d.clone(), base());
     m.set_torrent_options(local_torrents(vec![seed_addr, seed2_addr]));
     let v = m.view();
