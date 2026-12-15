@@ -4404,6 +4404,20 @@ async fn sharing_dm_with(
     peers: usize,
     limit: Option<usize>,
 ) -> (Arc<Manager>, u64, Vec<tokio::sync::mpsc::UnboundedReceiver<Asked>>, PathBuf) {
+    sharing_dm_super(name, nets, metered_too, watch, peers, limit, false).await
+}
+
+/// As [`sharing_dm_with`], super-seeding from the start if `super_seed` (the torrent is
+/// added paused, turned on, then resumed, so no peer is reached before).
+async fn sharing_dm_super(
+    name: &str,
+    nets: Discover,
+    metered_too: bool,
+    watch: Duration,
+    peers: usize,
+    limit: Option<usize>,
+    super_seed: bool,
+) -> (Arc<Manager>, u64, Vec<tokio::sync::mpsc::UnboundedReceiver<Asked>>, PathBuf) {
     let d = dir(name);
     let (bytes, seed, _, a, b) = seeder(&d).await;
     seed.stop().await;
@@ -4421,7 +4435,22 @@ async fn sharing_dm_with(
     let m = Manager::new(Handle::current(), nets, Some(d.join("state.json")), d.clone(), base());
     m.set_torrent_metered(metered_too);
     m.set_torrent_options(TorrentOptions { peer_limit: limit, ..local_torrents(addrs) });
-    let id = add_t(&m, &bytes, &dl, None, 1.0);
+    if !super_seed {
+        let id = add_t(&m, &bytes, &dl, None, 1.0);
+        return (m, id, rx, d);
+    }
+    let id = m
+        .add_torrent(NewTorrent {
+            source: Source { bytes: Some(bytes.to_vec()), ..Default::default() },
+            folder: Some(dl.display().to_string()),
+            only_files: None,
+            seed_ratio: 1.0,
+            seed_time: None,
+            paused: true,
+        })
+        .unwrap();
+    m.set_super_seed(id, true).unwrap();
+    m.resume(id);
     (m, id, rx, d)
 }
 
@@ -4482,6 +4511,22 @@ async fn peers_over_a_metered_network_are_never_uploaded_to() {
     assert_eq!(seen[1].closed_after, None, "the connection stays (it may still bring data)");
     let up = job(&m, id).torrent.unwrap().uploaded;
     assert!(up >= 16 * 1024, "the block sent over net-a counts: {up}");
+}
+
+/// Super-seeding's offers ("have" messages, one piece at a time) invite a peer to
+/// download from dm, so a peer over a download-only network gets none: the one over
+/// net-a is offered a piece, the one over the phone hears of nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn super_seeding_offers_nothing_over_a_download_only_network() {
+    let (m, id, mut rx, _d) =
+        sharing_dm_super("t-super-metered", nets_by_address("Phone", Some(true)), true, Duration::from_secs(4), 2, Some(1), true).await;
+    assert!(job(&m, id).torrent.unwrap().super_seed);
+    let seen = both(&mut rx).await;
+    let home: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let phone: std::net::IpAddr = "127.0.0.2".parse().unwrap();
+    assert_eq!(seen.iter().map(|a| a.from).collect::<Vec<_>>(), vec![home, phone], "one peer over each network");
+    assert_eq!(seen[0].ids.iter().filter(|&&i| i == 4).count(), 1, "over net-a: one piece offered: {:?}", seen[0]);
+    assert!(!seen[1].ids.contains(&4), "over the phone: nothing offered: {:?}", seen[1]);
 }
 
 /// A metered network gets no peer the networks that upload have room for: with the
