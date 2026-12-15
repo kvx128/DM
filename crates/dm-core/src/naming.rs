@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn free_path_numbers_existing_and_taken_names() {
-        let dir = std::env::temp_dir().join(format!("dm-naming-test-{}", std::process::id()));
+        let dir = crate::test_dir::path("naming");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("movie.mkv");

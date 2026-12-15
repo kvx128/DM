@@ -294,7 +294,7 @@ impl russh_sftp::server::Handler for Files {
 
 /// A test folder, with an empty `.ssh` in it (for `~/.ssh`) and room for dm's file.
 fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("dm-sftp-{}-{name}", std::process::id()));
+    let d = crate::test_dir::path(&format!("sftp-{name}"));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(d.join(".ssh")).unwrap();
     d

@@ -352,7 +352,7 @@ fn segment_indexes_are_read() {
 // Downloading
 
 fn out_path(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dm-dash-{}-{name}", std::process::id()));
+    let dir = crate::test_dir::path(&format!("dash-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir.join("video.mpd")
@@ -636,7 +636,7 @@ async fn a_sound_only_manifest_is_a_sound_file() {
 /// then cut into DASH with `dash` options, unchanged (`-c copy`). Returns (served
 /// folder, source file).
 fn make_dash(name: &str, codecs: &[&str], source: &str, dash: &[&str]) -> (PathBuf, PathBuf) {
-    let root = std::env::temp_dir().join(format!("dm-dash-src-{}-{name}", std::process::id()));
+    let root = crate::test_dir::path(&format!("dash-src-{name}"));
     let _ = std::fs::remove_dir_all(&root);
     let dir = root.join("served");
     std::fs::create_dir_all(&dir).unwrap();
@@ -712,7 +712,7 @@ async fn ffmpeg_dash_webm() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs ffmpeg"]
 async fn ffmpeg_indexed_mp4() {
-    let root = std::env::temp_dir().join(format!("dm-dash-src-{}-sidx", std::process::id()));
+    let root = crate::test_dir::path("dash-src-sidx");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     run(
@@ -780,7 +780,7 @@ fn frame_hashes(files: &[&Path]) -> Vec<String> {
 #[ignore = "needs ffmpeg"]
 async fn ffmpeg_dash_periods() {
     let _g = FFMPEG_TESTS.lock().await;
-    let root = std::env::temp_dir().join(format!("dm-dash-src-{}-periods", std::process::id()));
+    let root = crate::test_dir::path("dash-src-periods");
     let _ = std::fs::remove_dir_all(&root);
     let served = root.join("served");
     let mut periods = String::new();

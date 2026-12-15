@@ -252,7 +252,7 @@ pub(crate) fn data(seed: u8, len: usize) -> Vec<u8> {
 }
 
 fn out_path(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dm-hls-{}-{name}", std::process::id()));
+    let dir = crate::test_dir::path(&format!("hls-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir.join("video.m3u8")
@@ -565,7 +565,7 @@ pub(crate) fn run(cmd: &str, args: &[&str], dir: &Path) -> String {
 
 /// 4 seconds of test picture and tone, as HLS, with `extra` ffmpeg options.
 fn make_stream(name: &str, extra: &[&str]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dm-hls-src-{}-{name}", std::process::id()));
+    let dir = crate::test_dir::path(&format!("hls-src-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut args = vec![
@@ -612,7 +612,7 @@ pub(crate) fn about(secs: f64, want: f64) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs ffmpeg"]
 async fn ffmpeg_ts_stream_encrypted() {
-    let dir = std::env::temp_dir().join(format!("dm-hls-key-{}", std::process::id()));
+    let dir = crate::test_dir::path("hls-key");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("k.key"), [9u8; 16]).unwrap();
     // No IV given: ffmpeg then uses the segment's sequence number, as the spec says.

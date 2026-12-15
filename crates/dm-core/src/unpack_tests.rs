@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use zip::write::SimpleFileOptions;
 
 fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("dm-unpack-{}-{name}", std::process::id()));
+    let d = crate::test_dir::path(&format!("unpack-{name}"));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
     d

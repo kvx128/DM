@@ -129,7 +129,7 @@ fn two_networks() -> Discover {
 }
 
 fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("dm-app-test-{}-{name}", std::process::id()));
+    let d = dm_core::test_dir::path(&format!("app-{name}"));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -4224,7 +4224,7 @@ fn defender_like(say: &str, code: i32) -> after::Scanner {
 
 #[test]
 fn defenders_output_tells_a_threat_from_a_failure() {
-    let f = std::env::temp_dir().join("dm-scan-target.txt");
+    let f = dm_core::test_dir::path("scan-target.txt");
     std::fs::write(&f, "x").unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let run = |say: &str, code| after::run_scan(&defender_like(say, code), &f, &stop);

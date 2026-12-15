@@ -22,6 +22,8 @@ pub mod sftp;
 pub mod unpack;
 pub mod ratelimit;
 pub mod stream;
+#[doc(hidden)]
+pub mod test_dir;
 pub mod timeline;
 
 pub use engine::{
