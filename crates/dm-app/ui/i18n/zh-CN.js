@@ -349,6 +349,7 @@ dmCatalogue("zh-CN", {
 "Pieces": "分块",
 "Pieces ({count})": "分块（{count}）",
 "Pieces: shown while it runs": "分块：运行时显示",
+"Place in the queue": "队列中的位置",
 "Place in the queue: the first waiting download starts first": "队列位置：排在最前的等待下载先开始",
 "Port": "端口",
 "Prefer encrypted (plain when a peer can't)": "优先加密（节点不支持时用明文）",
@@ -457,6 +458,7 @@ dmCatalogue("zh-CN", {
 "Slow mode until {when}": "慢速模式至 {when}",
 "Slow mode: its own speed limits (set them in Schedule)": "慢速模式：使用单独的限速（在“计划”中设置）",
 "Slow mode: speed limits used instead of the usual ones": "慢速模式：代替常规限速的限速值",
+"Sort by": "排序方式",
 "Sound track": "音轨",
 "Source": "来源",
 "Source (some private trackers ask for one)": "来源（某些私有 Tracker 要求填写）",
@@ -486,6 +488,7 @@ dmCatalogue("zh-CN", {
 },
 "Tags…": "标签…",
 "Take encrypted peers; connect plainly": "接受加密节点；以明文连接",
+"Tap <b>+</b> to add a download link.": "点按 <b>+</b> 添加下载链接。",
 "Test servers": "测试服务器",
 "Testing {n}…": {
 "other": "正在测试 {n} 个…"

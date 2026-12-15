@@ -367,6 +367,7 @@ dmCatalogue("ru", {
 "Pieces": "Части",
 "Pieces ({count})": "Части ({count})",
 "Pieces: shown while it runs": "Части: показываются во время работы",
+"Place in the queue": "Место в очереди",
 "Place in the queue: the first waiting download starts first": "Место в очереди: первая ожидающая загрузка начнётся первой",
 "Port": "Порт",
 "Prefer encrypted (plain when a peer can't)": "Предпочитать шифрование (без него, если пир не умеет)",
@@ -487,6 +488,7 @@ dmCatalogue("ru", {
 "Slow mode until {when}": "Медленный режим до {when}",
 "Slow mode: its own speed limits (set them in Schedule)": "Медленный режим: свои ограничения скорости (задаются в расписании)",
 "Slow mode: speed limits used instead of the usual ones": "Медленный режим: ограничения скорости вместо обычных",
+"Sort by": "Сортировать по",
 "Sound track": "Звуковая дорожка",
 "Source": "Источник",
 "Source (some private trackers ask for one)": "Источник (его требуют некоторые закрытые трекеры)",
@@ -522,6 +524,7 @@ dmCatalogue("ru", {
 },
 "Tags…": "Метки…",
 "Take encrypted peers; connect plainly": "Принимать шифрованные пиры; подключаться без шифрования",
+"Tap <b>+</b> to add a download link.": "Нажмите <b>+</b>, чтобы добавить ссылку для загрузки.",
 "Test servers": "Проверить серверы",
 "Testing {n}…": {
 "one": "Проверяется {n}…",

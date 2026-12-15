@@ -9,6 +9,13 @@ const tauri = window.__TAURI__;
 // dm over HTTP. Opened any other way, it shows sample data.
 const remote = !tauri && document.querySelector('meta[name="dm-remote"]')?.content === "1";
 const call = tauri ? (cmd, args) => tauri.core.invoke(cmd, args) : remote ? remoteBackend() : previewBackend();
+// dm's own app on a phone (Android), which hides what it can't do there (torrents, the tray,
+// the clipboard, a scanner). The sample page plays it with ?phone-app in its address.
+const phoneApp = tauri ? /Android/i.test(navigator.userAgent) : !remote && /[?&]phone-app\b/.test(location.search);
+if (phoneApp) document.documentElement.classList.add("phone-app");
+// A phone's screen (the app, or the remote-control page in a phone's browser): the list is
+// cards, the details a sheet, and the sidebar a panel (styles.css).
+const phone = matchMedia("(max-width: 600px)");
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -475,6 +482,11 @@ function buildHead() {
     return th;
   });
   row.replaceChildren(...cols);
+  $("sort-by").replaceChildren(...COLUMNS.map((c) => {
+    const o = el("option", null, t(c.key === "queue" ? N_("Place in the queue") : c.label));
+    o.value = c.key;
+    return o;
+  }));
   // Narrow windows drop the least useful columns first, until the name has room.
   new ResizeObserver(([e]) => fitColumns(e.contentRect.width)).observe($("table-wrap"));
 }
@@ -492,7 +504,8 @@ function fitColumns(width) {
   };
   let need = COLUMNS.filter((c) => c.key !== "name").reduce((n, c) => n + fixed(c.key), 0) + NAME_ROOM;
   for (const key of DROP_ORDER) {
-    const hide = need > width;
+    // A phone's cards choose their own cells (styles.css).
+    const hide = !phone.matches && need > width;
     jobs.classList.toggle(`hide-${key}`, hide);
     if (hide) need -= fixed(key);
   }
@@ -664,6 +677,8 @@ function renderTable() {
     th.classList.toggle("sorted", on);
     setText(th.querySelector(".dir"), on ? (prefs.dir > 0 ? "▲" : "▼") : "");
   });
+  $("sort-by").value = col.key;
+  setText($("sort-dir"), prefs.dir > 0 ? "▲" : "▼");
   const empty = $("empty");
   empty.hidden = visible.length > 0;
   if (view.jobs.length && !visible.length) {
@@ -671,7 +686,8 @@ function renderTable() {
     setText(empty.querySelector(".empty-hint"), t("Try another filter in the sidebar, or clear the search."));
   } else if (!view.jobs.length) {
     setText(empty.querySelector(".empty-title"), t("Nothing here yet"));
-    rich(empty.querySelector(".empty-hint"), "Paste a link (Ctrl+V), click <b>Add link</b>, or drop a <b>.torrent</b> file on the window.");
+    if (phone.matches) rich(empty.querySelector(".empty-hint"), "Tap <b>+</b> to add a download link.");
+    else rich(empty.querySelector(".empty-hint"), "Paste a link (Ctrl+V), click <b>Add link</b>, or drop a <b>.torrent</b> file on the window.");
   }
 }
 
@@ -689,6 +705,7 @@ function onRowClick(e, id) {
     selected.clear();
     selected.add(id);
     anchorId = id;
+    if (phone.matches) showSheet(true);
   }
   focusId = id;
   render();
@@ -1633,8 +1650,8 @@ function openMenu(x, y) {
   const canPause = js.some(pausable);
   const canResume = js.some(resumable);
   const items = [
-    [t("Open"), t("Enter"), !remote && one && one.state === "done", () => call("open_file", { id: one.id }).catch((e) => toast(String(e)))],
-    [t("Show in folder"), "", !remote && !!one, () => call("reveal", { id: one.id }).catch((e) => toast(String(e)))],
+    [t("Open"), t("Enter"), !remote && !phoneApp && one && one.state === "done", () => call("open_file", { id: one.id }).catch((e) => toast(String(e)))],
+    [t("Show in folder"), "", !remote && !phoneApp && !!one, () => call("reveal", { id: one.id }).catch((e) => toast(String(e)))],
     null,
     [t("Resume"), t("Space"), canResume, () => act("resume", js.filter(resumable).map((j) => j.id))],
     [t("Pause"), t("Space"), canPause, () => act("pause", js.filter(pausable).map((j) => j.id))],
@@ -1671,7 +1688,11 @@ function openMenu(x, y) {
   ];
   const m = $("menu");
   m.replaceChildren();
-  for (const it of items) {
+  // On a phone a long menu is scrolled with a finger: only what applies is shown.
+  const list = [];
+  for (const it of items) if (!phone.matches || (it ? it[2] : list.length && list[list.length - 1])) list.push(it);
+  while (list.length && !list[list.length - 1]) list.pop();
+  for (const it of list) {
     if (!it) { m.append(el("hr")); continue; }
     const [label, key, enabled, fn, cls] = it;
     const b = el("button", cls);
@@ -1681,12 +1702,17 @@ function openMenu(x, y) {
     m.append(b);
   }
   m.hidden = false;
+  layerOpened();
   const r = m.getBoundingClientRect();
   // Never off the window's top or left: a menu taller than the window scrolls instead.
   m.style.left = `${Math.max(6, Math.min(x, innerWidth - r.width - 6))}px`;
   m.style.top = `${Math.max(6, Math.min(y, innerHeight - r.height - 6))}px`;
 }
-function closeMenu() { $("menu").hidden = true; }
+function closeMenu() {
+  if ($("menu").hidden) return;
+  $("menu").hidden = true;
+  layerClosed();
+}
 document.addEventListener("mousedown", (e) => { if (!$("menu").contains(e.target)) closeMenu(); });
 window.addEventListener("blur", closeMenu);
 
@@ -1735,6 +1761,7 @@ function renderToolbar() {
 
 document.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]")) return;
+  if (e.key === "Escape" && document.querySelector(".app").classList.contains("sheet-open")) { showSheet(false); return; }
   if (e.key === "Escape" && $("t-side").getAttribute("aria-expanded") === "true") { showSide(false); return; }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); openBatch(""); return; }
@@ -3224,11 +3251,93 @@ function showSide(open) {
   document.querySelector(".app").classList.toggle("side-open", open);
   $("side-shade").hidden = !open;
   $("t-side").setAttribute("aria-expanded", String(open));
+  if (open) layerOpened(); else layerClosed();
 }
 $("t-side").addEventListener("click", () => showSide(!document.querySelector(".app").classList.contains("side-open")));
 $("side-shade").addEventListener("click", () => showSide(false));
 $("sidebar").addEventListener("click", (e) => { if (e.target.closest(".filters li")) showSide(false); });
-window.addEventListener("resize", () => { if (!narrow.matches) showSide(false); });
+window.addEventListener("resize", () => { if (!narrow.matches) showSide(false); if (!phone.matches) showSheet(false); });
+
+// On a phone the details are a sheet over the list: tapping a download opens it; Close, a
+// tap beside it, Escape or the back button closes it (the download stays selected).
+function showSheet(open) {
+  open = open && phone.matches;
+  document.querySelector(".app").classList.toggle("sheet-open", open);
+  if (open) layerOpened(); else layerClosed();
+}
+$("sheet-close").addEventListener("click", () => showSheet(false));
+$("sheet-shade").addEventListener("click", () => showSheet(false));
+$("sort-by").addEventListener("change", (e) => {
+  prefs.sort = e.target.value;
+  prefs.dir = ["name", "status", "queue"].includes(prefs.sort) ? 1 : -1;
+  savePrefs();
+  render();
+});
+$("sort-dir").addEventListener("click", () => { prefs.dir = -prefs.dir; savePrefs(); render(); });
+
+// The back button (Android's, or a phone browser's) closes what is open over the list (a
+// dialog, the menu, the details, the sidebar) before it leaves dm: while any is open, the
+// page has one history entry of its own for back to take.
+function openLayers() {
+  const app = document.querySelector(".app");
+  return [document.querySelector("dialog[open]"), !$("menu").hidden && $("menu"),
+    app.classList.contains("sheet-open") && "sheet", app.classList.contains("side-open") && "side"].filter(Boolean);
+}
+function layerOpened() {
+  if (phone.matches && !goingBack && !history.state?.dmLayer) history.pushState({ dmLayer: true }, "");
+}
+// Set while dm itself goes back: what opens meanwhile gets its entry once that is done.
+let goingBack = false;
+function layerClosed() {
+  // Back is taken once nothing is open, so that the next press leaves dm.
+  if (history.state?.dmLayer && !goingBack && !openLayers().length) { goingBack = true; history.back(); }
+}
+window.addEventListener("popstate", () => {
+  if (goingBack) { goingBack = false; if (openLayers().length) layerOpened(); return; }
+  const top = openLayers()[0];
+  if (!top) return;
+  if (top === $("menu")) closeMenu();
+  else if (top === "sheet") showSheet(false);
+  else if (top === "side") showSide(false);
+  else {
+    // As Escape does: a dialog that refuses its cancel (a countdown, say) stays.
+    const ev = new Event("cancel", { cancelable: true });
+    if (top.dispatchEvent(ev)) top.close();
+  }
+  if (openLayers().length) layerOpened();
+});
+for (const d of document.querySelectorAll("dialog")) {
+  new MutationObserver(() => (d.open ? layerOpened() : layerClosed())).observe(d, { attributes: true, attributeFilter: ["open"] });
+}
+
+// A long press is a right-click: it opens a download's menu, or a tag's. Android's webview
+// fires contextmenu on a long press itself on most versions; where it doesn't, dm does,
+// once, and the tap that ends the press isn't taken as a click.
+(() => {
+  let timer = null, at = null, pressed = false, lastMenu = -1e9;
+  document.addEventListener("contextmenu", () => { lastMenu = performance.now(); }, true);
+  document.addEventListener("touchstart", (e) => {
+    clearTimeout(timer);
+    pressed = false;
+    if (e.touches.length !== 1 || e.target.closest("input, textarea, select, [contenteditable]")) return;
+    const p = e.touches[0];
+    at = { x: p.clientX, y: p.clientY, target: e.target };
+    timer = setTimeout(() => {
+      pressed = true;
+      if (performance.now() - lastMenu < 700) return;
+      at.target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: at.x, clientY: at.y, button: 2 }));
+    }, 550);
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    const p = e.touches[0];
+    if (at && Math.hypot(p.clientX - at.x, p.clientY - at.y) > 10) clearTimeout(timer);
+  }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    clearTimeout(timer);
+    if (pressed) { pressed = false; if (e.cancelable) e.preventDefault(); }
+  });
+  document.addEventListener("touchcancel", () => clearTimeout(timer));
+})();
 document.addEventListener("visibilitychange", () => { if (!document.hidden) ready.then(refresh); });
 if (tauri?.event) {
   tauri.event.listen("dm://shown", (e) => {

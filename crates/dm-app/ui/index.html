@@ -34,16 +34,16 @@
         <button class="tool primary" id="t-add" title="Add a download link (Ctrl+N, or paste a link anywhere)">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Add link</span>
         </button>
-        <button class="tool" id="t-torrent" title="Open a .torrent file or a magnet link (Ctrl+O, or drop a .torrent file on the window)">
+        <button class="tool" data-torrent id="t-torrent" title="Open a .torrent file or a magnet link (Ctrl+O, or drop a .torrent file on the window)">
           <svg viewBox="0 0 24 24"><path d="M12 3v11M7 9l5 5 5-5M5 15v4h14v-4"/></svg><span>Torrent</span>
         </button>
-        <button class="tool" id="t-create" title="Make a torrent of your own files and share it">
+        <button class="tool" data-torrent id="t-create" title="Make a torrent of your own files and share it">
           <svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M12 10v7M8.5 13.5h7"/></svg><span>Create</span>
         </button>
-        <button class="tool" id="t-search" title="Search for torrents on the sites you add">
+        <button class="tool" data-torrent id="t-search" title="Search for torrents on the sites you add">
           <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg><span>Search</span>
         </button>
-        <button class="tool" id="t-feeds" title="RSS feeds: add the torrents your rules pick">
+        <button class="tool" data-torrent id="t-feeds" title="RSS feeds: add the torrents your rules pick">
           <svg viewBox="0 0 24 24"><path d="M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8"/><circle cx="6" cy="18" r="1.5"/></svg><span>Feeds</span>
         </button>
         <span class="sep"></span>
@@ -81,6 +81,12 @@
 
     <!-- Sidebar ---------------------------------------------------------------->
     <nav class="sidebar" id="sidebar" aria-label="Filters">
+      <!-- On a phone the list has no headings to click: it is sorted from here. -->
+      <div class="side-group phone-only sort-group">
+        <label class="side-title" for="sort-by">Sort by</label>
+        <div class="row tight"><select id="sort-by"></select>
+          <button type="button" class="btn" id="sort-dir"></button></div>
+      </div>
       <div class="side-group">
         <div class="side-title">Downloads <button class="link small" id="open-history" data-local title="Downloads removed from the list, to find or add again">removed</button></div>
         <ul class="filters" id="f-state"></ul>
@@ -127,6 +133,7 @@
 
       <!-- Details --------------------------------------------------------------->
       <section class="details" id="details" aria-label="Details">
+        <div class="sheet-head phone-only"><button type="button" class="link" id="sheet-close">Close</button></div>
         <div class="tabs" role="tablist" id="tabs"></div>
         <div class="tab-body" id="tab-body">
           <p class="muted pad">Select a download to see its details.</p>
@@ -145,6 +152,7 @@
       <span class="st-item" id="st-lookup" title="Mirror lookups and tests go over this network"></span>
       <span class="st-item" id="st-data"></span>
     </footer>
+    <div class="sheet-shade" id="sheet-shade"></div>
   </div>
 
   <div class="side-shade" id="side-shade" hidden></div>
@@ -290,12 +298,12 @@
         </label>
         <div class="field">
           <span>Browser and window</span>
-          <label class="check"><input type="checkbox" id="s-browser-ask"> Show this dialog for links caught in the browser (off: they start at once)</label>
+          <label class="check" data-not-phone><input type="checkbox" id="s-browser-ask"> Show this dialog for links caught in the browser (off: they start at once)</label>
           <label class="check" data-desktop><input type="checkbox" id="s-tray"> The close button keeps dm running in the tray (quit from the tray icon's menu)</label>
           <label class="check" data-desktop><input type="checkbox" id="s-autostart"> Start dm when I sign in, in the tray</label>
           <label class="check"><input type="checkbox" id="s-notify"> Notify me when a download finishes or fails</label>
           <label class="check" data-desktop><input type="checkbox" id="s-clipboard"> Offer links to files I copy in other programs (and magnet links)</label>
-          <span class="muted small" data-i18n="html">The dm extension for Chrome, Edge and Firefox hands downloads, .torrent files and magnet links to dm. It's in the <code>extension</code> folder where dm is installed.</span>
+          <span class="muted small" data-not-phone data-i18n="html">The dm extension for Chrome, Edge and Firefox hands downloads, .torrent files and magnet links to dm. It's in the <code>extension</code> folder where dm is installed.</span>
         </div>
         <div class="field" data-local>
           <span>Download list</span>
@@ -307,7 +315,7 @@
         </div>
         <div class="field" data-local>
           <span>When a download finishes</span>
-          <div class="row tight">
+          <div class="row tight" data-desktop>
             <label for="s-scan" class="small nowrap">Virus scan</label>
             <select id="s-scan">
               <option value="off">Off</option>
@@ -340,13 +348,13 @@
           <div class="row tight">
             <label class="limit" data-i18n="slots">Web downloads, all together <input type="number" id="s-wdown" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>
-          <div class="row tight">
+          <div class="row tight" data-torrent>
             <label class="limit" data-i18n="slots">Torrents: download <input type="number" id="s-tdown" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
             <label class="limit" data-i18n="slots">upload <input type="number" id="s-tup" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>
           <span class="muted small">Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).</span>
         </div>
-        <div class="field">
+        <div class="field" data-torrent>
           <span>New torrents share</span>
           <div class="row tight">
             <label class="limit" data-i18n="slots">until ratio <input type="number" id="s-sratio" data-slot="ratio" min="0" step="0.1"></label>
@@ -354,7 +362,7 @@
           </div>
           <span class="muted small">Ratio 0: stop sharing once finished. Each torrent's own can be changed when adding it, or later (right-click → Sharing).</span>
         </div>
-        <div class="field">
+        <div class="field" data-torrent>
           <span>Torrents' port (for peers that connect to dm)</span>
           <div class="row tight checks" style="align-items: center">
             <label class="limit">Port <input type="number" id="s-tport" min="1024" max="65535" step="1" placeholder="a new one each time"></label>
@@ -362,12 +370,12 @@
           </div>
           <span class="muted small" id="s-tport-note"></span>
         </div>
-        <div class="field">
+        <div class="field" data-torrent>
           <span>Watch folder</span>
           <input type="text" id="s-watch" placeholder="none" spellcheck="false" aria-label="Watch folder">
           <span class="muted small" id="s-watch-note"></span>
         </div>
-        <label class="field">
+        <label class="field" data-torrent>
           <span>Encryption with torrent peers</span>
           <select id="s-enc">
             <option value="allow">Take encrypted peers; connect plainly</option>
@@ -377,12 +385,12 @@
           </select>
           <span class="muted small">It hides what is shared from your network provider, not whom you share with.</span>
         </label>
-        <div class="field">
+        <div class="field" data-torrent>
           <span>Torrents on metered networks</span>
           <label class="check"><input type="checkbox" id="s-tmetered"> Download over metered networks and phone or mobile connections too (never uploading over them)</label>
           <span class="muted small">They only reach the peers the other networks have no room for. Their data counts toward each network's cap; a network out of data drops its peers. Torrents still need a network that isn't metered.</span>
         </div>
-        <div class="field">
+        <div class="field" data-torrent>
           <span>IP block list for torrents</span>
           <div class="row tight">
             <input type="text" id="s-block" class="grow" placeholder="none: an address (https://…) or a file's full path" spellcheck="false" aria-label="IP block list">
@@ -762,7 +770,7 @@
           <div class="row tight">
             <label class="limit" data-i18n="slots">Web downloads <input type="number" id="slow-web" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>
-          <div class="row tight">
+          <div class="row tight" data-torrent>
             <label class="limit" data-i18n="slots">Torrents: download <input type="number" id="slow-down" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
             <label class="limit" data-i18n="slots">upload <input type="number" id="slow-up" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>

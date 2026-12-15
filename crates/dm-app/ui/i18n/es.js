@@ -361,6 +361,7 @@ dmCatalogue("es", {
 "Pieces": "Piezas",
 "Pieces ({count})": "Piezas ({count})",
 "Pieces: shown while it runs": "Piezas: se muestran mientras está en marcha",
+"Place in the queue": "Lugar en la cola",
 "Place in the queue: the first waiting download starts first": "Puesto en la cola: la primera descarga en espera empieza antes",
 "Port": "Puerto",
 "Prefer encrypted (plain when a peer can't)": "Preferir cifrado (sin cifrar si el par no puede)",
@@ -477,6 +478,7 @@ dmCatalogue("es", {
 "Slow mode until {when}": "Modo lento hasta {when}",
 "Slow mode: its own speed limits (set them in Schedule)": "Modo lento: sus propios límites de velocidad (se ponen en Horario)",
 "Slow mode: speed limits used instead of the usual ones": "Modo lento: límites de velocidad que se usan en vez de los habituales",
+"Sort by": "Ordenar por",
 "Sound track": "Pista de audio",
 "Source": "Fuente",
 "Source (some private trackers ask for one)": "Origen (algunos trackers privados lo piden)",
@@ -510,6 +512,7 @@ dmCatalogue("es", {
 },
 "Tags…": "Etiquetas…",
 "Take encrypted peers; connect plainly": "Aceptar pares cifrados; conectar sin cifrar",
+"Tap <b>+</b> to add a download link.": "Toque <b>+</b> para añadir un enlace de descarga.",
 "Test servers": "Probar servidores",
 "Testing {n}…": {
 "one": "Probando {n}…",

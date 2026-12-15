@@ -349,6 +349,7 @@ dmCatalogue("id", {
 "Pieces": "Bagian",
 "Pieces ({count})": "Bagian ({count})",
 "Pieces: shown while it runs": "Bagian: ditampilkan saat berjalan",
+"Place in the queue": "Urutan dalam antrean",
 "Place in the queue: the first waiting download starts first": "Urutan di antrean: unduhan pertama yang menunggu mulai lebih dulu",
 "Port": "Port",
 "Prefer encrypted (plain when a peer can't)": "Utamakan terenkripsi (tanpa enkripsi bila peer tidak bisa)",
@@ -457,6 +458,7 @@ dmCatalogue("id", {
 "Slow mode until {when}": "Mode lambat sampai {when}",
 "Slow mode: its own speed limits (set them in Schedule)": "Mode lambat: batas kecepatan sendiri (atur di Jadwal)",
 "Slow mode: speed limits used instead of the usual ones": "Mode lambat: batas kecepatan yang dipakai menggantikan yang biasa",
+"Sort by": "Urutkan menurut",
 "Sound track": "Trek suara",
 "Source": "Sumber",
 "Source (some private trackers ask for one)": "Sumber (sebagian tracker privat memintanya)",
@@ -486,6 +488,7 @@ dmCatalogue("id", {
 },
 "Tags…": "Tag…",
 "Take encrypted peers; connect plainly": "Terima peer terenkripsi; hubungi tanpa enkripsi",
+"Tap <b>+</b> to add a download link.": "Ketuk <b>+</b> untuk menambahkan tautan unduhan.",
 "Test servers": "Uji server",
 "Testing {n}…": {
 "other": "Menguji {n}…"

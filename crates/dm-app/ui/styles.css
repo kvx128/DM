@@ -66,6 +66,8 @@ h3 { font-size: 13px; }
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas: "tool tool" "side main" "status status";
   height: 100vh;
+  /* A phone's browser: the height left by its address bar, not under it. */
+  height: 100dvh;
 }
 
 /* Toolbar ------------------------------------------------------------------ */
@@ -483,3 +485,62 @@ input:disabled:not([type=checkbox]):not([type=radio]), select:disabled, textarea
   .kv { grid-template-columns: 110px minmax(0, 1fr); }
   .kv .full { grid-column: 2; }
 }
+
+/* A phone: dm's app on Android, or the remote-control page in a phone's browser. The list
+   has no columns: each download is a card (its name; its progress; its status, speed and
+   time left), sorted from the sidebar. The details are a sheet over the list, opened by
+   tapping a download. */
+.phone-only, .sheet-shade { display: none; }
+@media (max-width: 600px) {
+  .phone-only { display: block; }
+  .sort-group .row { display: flex; gap: 6px; }
+  .sort-group select { flex: 1; min-width: 0; }
+  .jobs thead { display: none; }
+  table.jobs, .jobs tbody { display: block; }
+  .jobs tbody tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px 10px;
+    grid-template-areas: "name name name" "bar bar bar" "status down eta";
+    padding: 9px 12px; border-bottom: 1px solid var(--line);
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  .jobs tbody td { display: block; padding: 0; border: none; background: none !important; }
+  .jobs tbody tr.sel { background: var(--sel); }
+  .jobs td.c-name { grid-area: name; font-size: 14px; }
+  .jobs td.c-progress { grid-area: bar; }
+  .jobs td.c-status { grid-area: status; color: var(--muted); }
+  .jobs td.c-down { grid-area: down; }
+  .jobs td.c-eta { grid-area: eta; color: var(--muted); }
+  .jobs td.c-down:empty, .jobs td.c-eta:empty { display: none; }
+  .jobs .c-queue, .jobs .c-size, .jobs .c-up, .jobs .c-nets, .jobs .c-added { display: none !important; }
+  .name-cell .nm { min-width: 0; flex: 0 1 auto; }
+  .splitter { display: none; }
+  .details {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; height: min(72vh, 560px) !important;
+    background: var(--panel); border-radius: 12px 12px 0 0; box-shadow: var(--shadow);
+    transform: translateY(105%); visibility: hidden; transition: transform 0.15s ease, visibility 0s linear 0.15s;
+  }
+  .app.sheet-open .details { transform: none; visibility: visible; transition: transform 0.15s ease; }
+  .app.sheet-open .sheet-shade { display: block; position: fixed; inset: 0; z-index: 39; background: rgba(10, 15, 22, 0.45); }
+  .sheet-head { display: flex; justify-content: flex-end; padding: 6px 12px 0; background: var(--panel-2); border-radius: 12px 12px 0 0; }
+  .tabs { overflow-x: auto; scrollbar-width: none; }
+  .tab { flex: none; }
+  /* The status bar keeps what is acted on; the lookup network is in Settings, and each
+     network's data used in the sidebar. */
+  .statusbar > #st-lookup, .statusbar > #st-data { display: none; }
+  .menu { min-width: min(260px, calc(100vw - 12px)); }
+  .menu .k { display: none; }
+  .dlg-body .row.tight, .dlg-foot { flex-wrap: wrap; row-gap: 6px; }
+}
+/* Fingers, not a mouse: bigger targets, and no hover left behind after a tap. */
+@media (pointer: coarse) {
+  .menu button { padding: 11px 12px; }
+  .filters li { padding-top: 8px; padding-bottom: 8px; }
+}
+@media (hover: none) {
+  .jobs tbody tr:hover td { background: none; }
+  .jobs tbody tr.sel td { background: var(--sel); }
+}
+/* dm's own app on a phone (Android): what it can't do there isn't offered. Torrents are
+   refused on Android, and there is no tray, sign-in start, clipboard watch, scanner or
+   browser extension. */
+.phone-app [data-torrent], .phone-app [data-desktop], .phone-app [data-not-phone] { display: none !important; }
