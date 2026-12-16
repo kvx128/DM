@@ -335,7 +335,8 @@
           </div>
           <label class="check" data-i18n="slots"><input type="checkbox" id="s-unpack" data-slot="checkbox"> Unpack archives into a folder beside them (zip, 7z, tar, tar.gz and the like<span id="s-rar-note" data-slot="rar"></span>)</label>
           <label class="check indent"><input type="checkbox" id="s-unpack-del"> Then delete the archive</label>
-          <span class="muted small">For web downloads, not torrents (their files are being shared). A file the scanner flags isn't unpacked. A scanner program passes a file by ending with 0. Right-click a finished download to scan or unpack it now.</span>
+          <span class="muted small" data-not-phone>For web downloads, not torrents (their files are being shared). A file the scanner flags isn't unpacked. A scanner program passes a file by ending with 0. Right-click a finished download to scan or unpack it now.</span>
+          <span class="muted small" data-phone>For web downloads. Long-press a finished download to unpack it now.</span>
         </div>
         <div class="field">
           <span>Download folder</span>
@@ -352,7 +353,8 @@
             <label class="limit" data-i18n="slots">Torrents: download <input type="number" id="s-tdown" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
             <label class="limit" data-i18n="slots">upload <input type="number" id="s-tup" data-slot="limit" min="16" step="1" placeholder="no limit"> KiB/s</label>
           </div>
-          <span class="muted small">Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).</span>
+          <span class="muted small" data-not-phone>Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).</span>
+          <span class="muted small" data-phone>Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (long-press it: Speed limit).</span>
         </div>
         <div class="field" data-torrent>
           <span>New torrents share</span>
@@ -433,7 +435,8 @@
           <span>Site logins</span>
           <div id="s-logins" class="logins"></div>
           <div class="row tight"><button type="button" class="link small" id="s-login-add">Add a login for a site…</button></div>
-          <span class="muted small">For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors. (For a site you sign in to on a web page, start the download in the browser: the extension brings its cookies.)</span>
+          <span class="muted small" data-not-phone>For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors. (For a site you sign in to on a web page, start the download in the browser: the extension brings its cookies.)</span>
+          <span class="muted small" data-phone>For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors.</span>
         </div>
         <label class="field">
           <span>Mirror lookups and tests go over</span>

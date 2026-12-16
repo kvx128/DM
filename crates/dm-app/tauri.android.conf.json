@@ -1,6 +1,6 @@
 {
   "identifier": "app.dm.android",
   "app": {
-    "windows": [{ "title": "dm" }]
+    "windows": [{ "label": "main", "create": false, "title": "dm" }]
   }
 }

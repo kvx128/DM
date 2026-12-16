@@ -482,6 +482,13 @@ input:disabled:not([type=checkbox]):not([type=radio]), select:disabled, textarea
   .details { height: 220px; }
 }
 @media (max-width: 600px) {
+  /* The logo goes (a phone shows dm's own icon) and the buttons close up, so the app's
+     eight fit one row from 375 px; a row that doesn't fit still wraps, every button in
+     sight, rather than scrolling some out of it. */
+  .brand { display: none; }
+  .tools { gap: 0; }
+  .tool, .toolbar.compact .tool { min-width: 36px; padding: 6px 4px 5px; }
+  .sep { margin: 0 2px; }
   .kv { grid-template-columns: 110px minmax(0, 1fr); }
   .kv .full { grid-column: 2; }
 }
@@ -544,3 +551,5 @@ input:disabled:not([type=checkbox]):not([type=radio]), select:disabled, textarea
    refused on Android, and there is no tray, sign-in start, clipboard watch, scanner or
    browser extension. */
 .phone-app [data-torrent], .phone-app [data-desktop], .phone-app [data-not-phone] { display: none !important; }
+/* Text for the Android app in place of a [data-not-phone] one (long-press, not right-click). */
+:root:not(.phone-app) [data-phone] { display: none !important; }

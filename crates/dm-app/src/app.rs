@@ -1334,6 +1334,49 @@ pub fn run() {
 
 #[cfg(all(test, desktop))]
 mod tests {
+    /// Each platform's config, laid over tauri.conf.json the way Tauri does (RFC 7396:
+    /// a list is replaced whole), still says not to make the window: setup makes `main`,
+    /// and a second one by Tauri stops the app at start ("a webview with label `main`
+    /// already exists"), which is what Android's own window list once did.
+    #[test]
+    fn no_platform_config_makes_the_window_twice() {
+        fn merge(base: &mut serde_json::Value, patch: &serde_json::Value) {
+            match (base, patch) {
+                (serde_json::Value::Object(b), serde_json::Value::Object(p)) => {
+                    for (k, v) in p {
+                        if v.is_null() {
+                            b.remove(k);
+                        } else {
+                            merge(b.entry(k.clone()).or_insert(serde_json::Value::Null), v);
+                        }
+                    }
+                }
+                (b, p) => *b = p.clone(),
+            }
+        }
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+        };
+        let mut configs = vec![("tauri.conf.json".to_string(), read("tauri.conf.json"))];
+        for e in std::fs::read_dir(dir).unwrap() {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            if name.starts_with("tauri.") && name.ends_with(".conf.json") {
+                let mut c = read("tauri.conf.json");
+                merge(&mut c, &read(&name));
+                configs.push((name, c));
+            }
+        }
+        assert!(configs.iter().any(|(n, _)| n == "tauri.android.conf.json"), "Android's config wasn't found");
+        for (name, c) in configs {
+            let windows = c["app"]["windows"].as_array().unwrap_or_else(|| panic!("{name}: no window list"));
+            assert_eq!(windows.len(), 1, "{name}: setup makes only the first window");
+            let w = &windows[0];
+            assert_eq!(w["label"], "main", "{name}: the window isn't labelled main");
+            assert_eq!(w["create"], false, "{name}: Tauri would make the window as well as setup");
+        }
+    }
+
     /// Starting with the system, turned on and off for real: on CI only, since it
     /// changes the user's sign-in programs.
     #[test]

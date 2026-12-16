@@ -200,8 +200,10 @@ dmCatalogue("de", {
 "First byte": "Erstes Byte",
 "Folder": "Ordner",
 "For a link that expired: get a fresh one from the site (start the download again in the browser and copy its link). What was downloaded is kept if the server says the file is the same; otherwise the download starts over when resumed.": "Bei einem abgelaufenen Link: Holen Sie auf der Website einen neuen (Download im Browser neu starten und dessen Link kopieren). Das Geladene bleibt, wenn der Server sagt, dass es dieselbe Datei ist; sonst beginnt der Download beim Fortsetzen von vorn.",
+"For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors.": "Für Websites, die selbst Benutzername und Passwort verlangen. dm sendet sie nur an diese Website, nie an Spiegelserver.",
 "For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors. (For a site you sign in to on a web page, start the download in the browser: the extension brings its cookies.)": "Für Websites, die selbst Benutzername und Passwort verlangen. dm sendet sie nur an diese Website, nie an Spiegelserver. (Bei einer Website, auf der Sie sich auf einer Webseite anmelden, starten Sie den Download im Browser: Die Erweiterung bringt deren Cookies mit.)",
 "For web downloads, not torrents (their files are being shared). A file the scanner flags isn't unpacked. A scanner program passes a file by ending with 0. Right-click a finished download to scan or unpack it now.": "Für Web-Downloads, nicht für Torrents (deren Dateien werden verteilt). Eine vom Scanner gemeldete Datei wird nicht entpackt. Ein Scanner-Programm gibt eine Datei frei, indem es mit 0 endet. Rechtsklick auf einen fertigen Download, um ihn jetzt zu prüfen oder zu entpacken.",
+"For web downloads. Long-press a finished download to unpack it now.": "Für Web-Downloads. Lange auf einen fertigen Download drücken, um ihn jetzt zu entpacken.",
 "Forget it": "Vergessen",
 "Forget {name}": "{name} vergessen",
 "Found {n}, but none had the same file": {
@@ -234,6 +236,7 @@ dmCatalogue("de", {
 "Kind of proxy": "Art des Proxys",
 "Language": "Sprache",
 "Last": "Zuletzt",
+"Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (long-press it: Speed limit).": "Leer lassen für kein Limit; mindestens 16 KiB/s. Ein Web-Download kann auch ein eigenes Limit haben (lange drücken: Tempolimit).",
 "Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).": "Leer lassen für kein Limit; mindestens 16 KiB/s. Ein Web-Download kann auch ein eigenes Limit haben (Rechtsklick: Tempolimit).",
 "Leave empty for no limit; at least 16 KiB/s. The limit for all web downloads (in Settings) applies too.": "Leer lassen für kein Limit; mindestens 16 KiB/s. Das Limit für alle Web-Downloads (in den Einstellungen) gilt ebenfalls.",
 "Leave empty for no limit; at least 16 KiB/s. The limits for all torrents (in Settings) apply too.": "Leer lassen für kein Limit; mindestens 16 KiB/s. Die Limits für alle Torrents (in den Einstellungen) gelten ebenfalls.",

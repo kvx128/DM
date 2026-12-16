@@ -206,8 +206,10 @@ dmCatalogue("ru", {
 "First byte": "Первый байт",
 "Folder": "Папка",
 "For a link that expired: get a fresh one from the site (start the download again in the browser and copy its link). What was downloaded is kept if the server says the file is the same; otherwise the download starts over when resumed.": "Если ссылка устарела: получите новую на сайте (начните загрузку в браузере заново и скопируйте ссылку). Скачанное сохранится, если сервер подтвердит, что файл тот же; иначе при возобновлении загрузка начнётся сначала.",
+"For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors.": "Для сайтов, которые сами спрашивают имя пользователя и пароль. dm отправляет их только этому сайту и никогда зеркалам.",
 "For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors. (For a site you sign in to on a web page, start the download in the browser: the extension brings its cookies.)": "Для сайтов, которые сами спрашивают имя пользователя и пароль. dm отправляет их только этому сайту и никогда зеркалам. (Если на сайте вы входите через веб-страницу, начните загрузку в браузере: расширение передаст его cookie.)",
 "For web downloads, not torrents (their files are being shared). A file the scanner flags isn't unpacked. A scanner program passes a file by ending with 0. Right-click a finished download to scan or unpack it now.": "Для веб-загрузок, не для торрентов (их файлы раздаются). Файл, на который указал антивирус, не распаковывается. Программа-антивирус одобряет файл, завершаясь с кодом 0. Щёлкните правой кнопкой по завершённой загрузке, чтобы проверить или распаковать её сейчас.",
+"For web downloads. Long-press a finished download to unpack it now.": "Для веб-загрузок. Нажмите и удерживайте завершённую загрузку, чтобы распаковать её сейчас.",
 "Forget it": "Забыть",
 "Forget {name}": "Забыть {name}",
 "Found {n}, but none had the same file": {
@@ -244,6 +246,7 @@ dmCatalogue("ru", {
 "Kind of proxy": "Тип прокси",
 "Language": "Язык",
 "Last": "В конце",
+"Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (long-press it: Speed limit).": "Оставьте пустым, чтобы не ограничивать; не меньше 16 КиБ/с. У веб-загрузки может быть и свой лимит (долгое нажатие: «Ограничение скорости»).",
 "Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).": "Оставьте пустым, чтобы не ограничивать; не меньше 16 КиБ/с. У веб-загрузки может быть и свой лимит (правой кнопкой: «Ограничение скорости»).",
 "Leave empty for no limit; at least 16 KiB/s. The limit for all web downloads (in Settings) applies too.": "Оставьте пустым, чтобы не ограничивать; не меньше 16 КиБ/с. Общий лимит для веб-загрузок (в настройках) тоже действует.",
 "Leave empty for no limit; at least 16 KiB/s. The limits for all torrents (in Settings) apply too.": "Оставьте пустым, чтобы не ограничивать; не меньше 16 КиБ/с. Общие лимиты для торрентов (в настройках) тоже действуют.",

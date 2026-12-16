@@ -1812,10 +1812,9 @@ impl Manager {
         self.save(&mut g);
     }
 
-    /// The network for lookups: the one chosen, else the first turned-on network that
-    /// isn't metered (see [`metered`]), else any turned-on one. Lookups
-    /// are bound to it, so they never fall onto the default route (which may be the
-    /// phone).
+    /// The network for lookups: the one chosen, else the best turned-on one by
+    /// [`lookup_pick`]. Lookups are bound to it, so they never fall onto the default
+    /// route (which may be the phone).
     fn lookup_link(&self, g: &mut Inner) -> Option<Link> {
         let nets = self.networks(g);
         let ok: Vec<&LinkInfo> =
@@ -1823,7 +1822,7 @@ impl Manager {
         if let Some(want) = &g.lookup_network {
             return ok.iter().find(|n| &n.name == want).and_then(|n| g.link(n));
         }
-        ok.iter().find(|n| !metered(n)).or(ok.first()).and_then(|n| g.link(n))
+        lookup_pick(&ok).and_then(|n| g.link(n))
     }
 
     /// Look for mirrors and a published checksum of `url`.
@@ -4206,6 +4205,15 @@ fn retryable(e: &dm_core::Error) -> bool {
 /// feeds, searches or remote control.
 fn metered(n: &LinkInfo) -> bool {
     n.metered == Some(true) || looks_mobile(n)
+}
+
+/// Of the networks a lookup may use, the first not metered; else the first metered
+/// one that isn't a phone's mobile data (Wi-Fi the system calls metered, as Android
+/// does a hotspot's); else mobile data. Before, with every network metered the first
+/// in the list won, and on a phone that was its mobile data while Wi-Fi was there.
+fn lookup_pick<'a>(ok: &[&'a LinkInfo]) -> Option<&'a LinkInfo> {
+    // min_by_key keeps the first of equals, so the list's own order breaks ties.
+    ok.iter().copied().min_by_key(|n| (metered(n), looks_mobile(n)))
 }
 
 fn looks_mobile(n: &LinkInfo) -> bool {

@@ -203,8 +203,10 @@ dmCatalogue("pt-BR", {
 "First byte": "Primeiro byte",
 "Folder": "Pasta",
 "For a link that expired: get a fresh one from the site (start the download again in the browser and copy its link). What was downloaded is kept if the server says the file is the same; otherwise the download starts over when resumed.": "Para um link que expirou: pegue um novo no site (comece o download de novo no navegador e copie o link). O que foi baixado é mantido se o servidor disser que o arquivo é o mesmo; caso contrário, o download recomeça ao ser retomado.",
+"For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors.": "Para sites que pedem eles mesmos usuário e senha. O dm os envia só para esse site, nunca para espelhos.",
 "For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors. (For a site you sign in to on a web page, start the download in the browser: the extension brings its cookies.)": "Para sites que pedem eles mesmos usuário e senha. O dm os envia só para esse site, nunca para espelhos. (Para um site em que você entra por uma página web, comece o download no navegador: a extensão traz os cookies.)",
 "For web downloads, not torrents (their files are being shared). A file the scanner flags isn't unpacked. A scanner program passes a file by ending with 0. Right-click a finished download to scan or unpack it now.": "Para downloads web, não torrents (os arquivos deles estão sendo compartilhados). Um arquivo que o antivírus marcar não é extraído. Um programa antivírus aprova um arquivo terminando com 0. Clique com o botão direito em um download concluído para verificar ou extrair agora.",
+"For web downloads. Long-press a finished download to unpack it now.": "Para downloads web. Toque e segure um download concluído para extrair agora.",
 "Forget it": "Esquecer",
 "Forget {name}": "Esquecer {name}",
 "Found {n}, but none had the same file": {
@@ -239,6 +241,7 @@ dmCatalogue("pt-BR", {
 "Kind of proxy": "Tipo de proxy",
 "Language": "Idioma",
 "Last": "Por último",
+"Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (long-press it: Speed limit).": "Deixe vazio para não limitar; no mínimo 16 KiB/s. Um download web também pode ter limite próprio (toque e segure: Limite de velocidade).",
 "Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).": "Deixe vazio para não limitar; no mínimo 16 KiB/s. Um download web também pode ter limite próprio (botão direito: Limite de velocidade).",
 "Leave empty for no limit; at least 16 KiB/s. The limit for all web downloads (in Settings) applies too.": "Deixe vazio para não limitar; no mínimo 16 KiB/s. O limite para todos os downloads web (nas Configurações) também vale.",
 "Leave empty for no limit; at least 16 KiB/s. The limits for all torrents (in Settings) apply too.": "Deixe vazio para não limitar; no mínimo 16 KiB/s. Os limites para todos os torrents (nas Configurações) também valem.",

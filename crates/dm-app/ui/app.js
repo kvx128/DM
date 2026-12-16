@@ -1677,7 +1677,7 @@ function openMenu(x, y) {
     [t("Speed limit…"), "", js.some(limitable), () => openLimit(js.filter(limitable))],
     [t("Tags…"), "", true, () => openTags(js)],
     [t("Add servers…"), "", one && one.kind === "http" && one.state !== "done", () => { prefs.tab = "servers"; focusId = one.id; render(); setTimeout(() => $("srv-in")?.focus(), 50); }],
-    [t("Scan for viruses"), "", one && one.kind !== "torrent" && one.state === "done" && !one.after?.step,
+    [t("Scan for viruses"), "", !phoneApp && one && one.kind !== "torrent" && one.state === "done" && !one.after?.step,
       () => call("scan_now", { id: one.id }).then(refresh).catch((e) => toast(String(e)))],
     [t("Unpack"), "", one && one.kind === "http" && one.state === "done" && !one.after?.step && isArchive(one.name),
       () => call("unpack_now", { id: one.id }).then(refresh).catch((e) => toast(String(e)))],
@@ -2951,7 +2951,7 @@ async function openSettings() {
   $("s-unpack").checked = !!af.unpack;
   $("s-unpack-del").checked = !!af.delete_archive;
   $("s-unpack-del").disabled = !af.unpack;
-  setText($("s-rar-note"), af.rar_tool ? t("; RAR with {tool}", { tool: af.rar_tool }) : t("; RAR needs 7-Zip installed"));
+  setText($("s-rar-note"), phoneApp ? "" : af.rar_tool ? t("; RAR with {tool}", { tool: af.rar_tool }) : t("; RAR needs 7-Zip installed"));
   $("s-clipboard").checked = view.clipboard ?? true;
   fillProxy();
   fillLogins();

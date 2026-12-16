@@ -203,8 +203,10 @@ dmCatalogue("es", {
 "First byte": "Primer byte",
 "Folder": "Carpeta",
 "For a link that expired: get a fresh one from the site (start the download again in the browser and copy its link). What was downloaded is kept if the server says the file is the same; otherwise the download starts over when resumed.": "Para un enlace caducado: consigue uno nuevo en el sitio (empieza otra vez la descarga en el navegador y copia su enlace). Lo descargado se conserva si el servidor dice que el archivo es el mismo; si no, la descarga empieza de nuevo al reanudarla.",
+"For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors.": "Para sitios que piden ellos mismos un usuario y una contraseña. dm los envía solo a ese sitio, nunca a los espejos.",
 "For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors. (For a site you sign in to on a web page, start the download in the browser: the extension brings its cookies.)": "Para sitios que piden ellos mismos un usuario y una contraseña. dm los envía solo a ese sitio, nunca a los espejos. (Para un sitio en el que inicias sesión en una página web, empieza la descarga en el navegador: la extensión trae sus cookies.)",
 "For web downloads, not torrents (their files are being shared). A file the scanner flags isn't unpacked. A scanner program passes a file by ending with 0. Right-click a finished download to scan or unpack it now.": "Para descargas web, no torrents (sus archivos se están compartiendo). Un archivo que el antivirus señala no se descomprime. Un programa antivirus da por bueno un archivo terminando con 0. Haz clic derecho en una descarga terminada para analizarla o descomprimirla ahora.",
+"For web downloads. Long-press a finished download to unpack it now.": "Para descargas web. Mantén pulsada una descarga terminada para descomprimirla ahora.",
 "Forget it": "Olvidar",
 "Forget {name}": "Olvidar {name}",
 "Found {n}, but none had the same file": {
@@ -239,6 +241,7 @@ dmCatalogue("es", {
 "Kind of proxy": "Tipo de proxy",
 "Language": "Idioma",
 "Last": "Último",
+"Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (long-press it: Speed limit).": "Déjalo vacío para no limitar; al menos 16 KiB/s. Una descarga web también puede tener su propio límite (mantenla pulsada: Límite de velocidad).",
 "Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).": "Déjalo vacío para no limitar; al menos 16 KiB/s. Una descarga web también puede tener su propio límite (clic derecho: Límite de velocidad).",
 "Leave empty for no limit; at least 16 KiB/s. The limit for all web downloads (in Settings) applies too.": "Déjalo vacío para no limitar; al menos 16 KiB/s. El límite para todas las descargas web (en Ajustes) también se aplica.",
 "Leave empty for no limit; at least 16 KiB/s. The limits for all torrents (in Settings) apply too.": "Déjalo vacío para no limitar; al menos 16 KiB/s. Los límites para todos los torrents (en Ajustes) también se aplican.",

@@ -197,8 +197,10 @@ dmCatalogue("id", {
 "First byte": "Byte pertama",
 "Folder": "Folder",
 "For a link that expired: get a fresh one from the site (start the download again in the browser and copy its link). What was downloaded is kept if the server says the file is the same; otherwise the download starts over when resumed.": "Untuk tautan yang kedaluwarsa: ambil yang baru dari situs (mulai lagi unduhan di browser dan salin tautannya). Yang sudah diunduh disimpan bila server menyatakan berkasnya sama; bila tidak, unduhan mulai dari awal saat dilanjutkan.",
+"For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors.": "Untuk situs yang sendiri meminta nama pengguna dan kata sandi. dm hanya mengirimnya ke situs itu, tidak pernah ke mirror.",
 "For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors. (For a site you sign in to on a web page, start the download in the browser: the extension brings its cookies.)": "Untuk situs yang sendiri meminta nama pengguna dan kata sandi. dm hanya mengirimnya ke situs itu, tidak pernah ke mirror. (Untuk situs tempat Anda masuk lewat halaman web, mulai unduhan di browser: ekstensi membawa cookie-nya.)",
 "For web downloads, not torrents (their files are being shared). A file the scanner flags isn't unpacked. A scanner program passes a file by ending with 0. Right-click a finished download to scan or unpack it now.": "Untuk unduhan web, bukan torrent (berkasnya sedang dibagikan). Berkas yang ditandai pemindai tidak diekstrak. Program pemindai meloloskan berkas dengan berakhir bernilai 0. Klik kanan unduhan yang selesai untuk memindai atau mengekstraknya sekarang.",
+"For web downloads. Long-press a finished download to unpack it now.": "Untuk unduhan web. Tekan lama unduhan yang selesai untuk mengekstraknya sekarang.",
 "Forget it": "Lupakan",
 "Forget {name}": "Lupakan {name}",
 "Found {n}, but none had the same file": {
@@ -229,6 +231,7 @@ dmCatalogue("id", {
 "Kind of proxy": "Jenis proxy",
 "Language": "Bahasa",
 "Last": "Terakhir",
+"Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (long-press it: Speed limit).": "Biarkan kosong untuk tanpa batas; minimal 16 KiB/s. Unduhan web juga bisa punya batas sendiri (tekan lama: Batas kecepatan).",
 "Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).": "Biarkan kosong untuk tanpa batas; minimal 16 KiB/s. Unduhan web juga bisa punya batas sendiri (klik kanan: Batas kecepatan).",
 "Leave empty for no limit; at least 16 KiB/s. The limit for all web downloads (in Settings) applies too.": "Biarkan kosong untuk tanpa batas; minimal 16 KiB/s. Batas untuk semua unduhan web (di Pengaturan) juga berlaku.",
 "Leave empty for no limit; at least 16 KiB/s. The limits for all torrents (in Settings) apply too.": "Biarkan kosong untuk tanpa batas; minimal 16 KiB/s. Batas untuk semua torrent (di Pengaturan) juga berlaku.",

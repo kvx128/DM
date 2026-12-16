@@ -2109,6 +2109,38 @@ async fn a_network_the_system_calls_metered_gets_no_extra_work() {
 }
 
 #[test]
+fn lookups_take_wifi_before_mobile_data_when_both_are_metered() {
+    let net = |name: &str, description: &str, metered: Option<bool>| LinkInfo {
+        name: name.into(),
+        device: name.into(),
+        description: Some(description.into()),
+        index: 1,
+        kind: if cfg!(target_os = "android") && name == "Mobile data" { "cellular" } else { "Ethernet" }.into(),
+        ipv4: Some(Ipv4Addr::LOCALHOST),
+        gateway: None,
+        speed_bps: None,
+        usable: true,
+        reason: None,
+        metered,
+        ipv6: None,
+    };
+    let mobile = net("Mobile data", "Remote NDIS based Internet Sharing Device", None);
+    let hotspot = net("Wi-Fi", "Intel(R) Wi-Fi 6 AX201 160MHz", Some(true));
+    let wired = net("Ethernet", "Realtek PCIe GbE Family Controller", Some(false));
+    let pick = |l: &[&LinkInfo]| lookup_pick(l).map(|n| n.name.clone());
+    // A phone on a metered Wi-Fi: its Wi-Fi, though mobile data comes first in the list.
+    assert_eq!(pick(&[&mobile, &hotspot]).as_deref(), Some("Wi-Fi"));
+    // A network not metered beats both, wherever it is in the list.
+    assert_eq!(pick(&[&mobile, &hotspot, &wired]).as_deref(), Some("Ethernet"));
+    // Mobile data when it's all there is; nothing when nothing is.
+    assert_eq!(pick(&[&mobile]).as_deref(), Some("Mobile data"));
+    assert_eq!(pick(&[]), None);
+    // Equals keep the list's order.
+    let other = net("Wi-Fi 2", "Intel(R) Wi-Fi 6 AX201 160MHz", Some(true));
+    assert_eq!(pick(&[&other, &hotspot]).as_deref(), Some("Wi-Fi 2"));
+}
+
+#[test]
 fn phone_tethers_are_recognised_on_every_system() {
     let info = |name: &str, device: &str, description: Option<&str>| LinkInfo {
         name: name.into(),

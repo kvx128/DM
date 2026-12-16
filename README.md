@@ -175,7 +175,7 @@ Both combined runs beat every phone-only run. The phone's own speed varies a lot
 | Windows | Main platform. Tested with real networks, the installer, tray, browser extension (Chrome, Edge, Firefox) and torrents. |
 | Linux | Builds and passes tests in CI; packaged as `.deb`, AppImage and tarball. Not yet tried on a Linux desktop with two networks. |
 | macOS | Builds and passes tests in CI; packaged as `.dmg`. Not yet tried on a Mac. |
-| Android | Tested on a phone: one file over Wi-Fi and mobile data together, mobile data stopped at its cap. A layout of its own for the phone's screen (not yet tried on a phone). No torrents or browser integration yet. |
+| Android | Tested on a phone: one file over Wi-Fi and mobile data together, mobile data stopped at its cap. A layout of its own for the phone's screen, tried on an Android 16 phone. No torrents or browser integration yet. |
 | iOS | Not built; [requirements and limits](docs/platforms/ios.md). |
 
 ## How it works

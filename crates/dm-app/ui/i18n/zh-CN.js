@@ -197,8 +197,10 @@ dmCatalogue("zh-CN", {
 "First byte": "首字节",
 "Folder": "文件夹",
 "For a link that expired: get a fresh one from the site (start the download again in the browser and copy its link). What was downloaded is kept if the server says the file is the same; otherwise the download starts over when resumed.": "链接过期时：从网站获取新链接（在浏览器中重新开始下载并复制链接）。如果服务器确认是同一文件，已下载部分会保留；否则继续时从头下载。",
+"For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors.": "用于自身要求用户名和密码的网站。dm 只发送给该网站，绝不发给镜像。",
 "For sites that ask for a user name and password themselves. dm sends it to that site only, never to mirrors. (For a site you sign in to on a web page, start the download in the browser: the extension brings its cookies.)": "用于自身要求用户名和密码的网站。dm 只发送给该网站，绝不发给镜像。（对于在网页上登录的网站，请在浏览器中开始下载：扩展会带上它的 Cookie。）",
 "For web downloads, not torrents (their files are being shared). A file the scanner flags isn't unpacked. A scanner program passes a file by ending with 0. Right-click a finished download to scan or unpack it now.": "用于网页下载，不用于种子（种子的文件正在分享）。被扫描器标记的文件不会解压。扫描程序以返回 0 表示文件通过。右键点击已完成的下载可立即扫描或解压。",
+"For web downloads. Long-press a finished download to unpack it now.": "用于网页下载。长按已完成的下载可立即解压。",
 "Forget it": "忘记",
 "Forget {name}": "忘记 {name}",
 "Found {n}, but none had the same file": {
@@ -229,6 +231,7 @@ dmCatalogue("zh-CN", {
 "Kind of proxy": "代理类型",
 "Language": "语言",
 "Last": "最后",
+"Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (long-press it: Speed limit).": "留空表示不限速；最低 16 KiB/s。网页下载也可单独限速（长按：限速）。",
 "Leave empty for no limit; at least 16 KiB/s. A web download can also have its own limit (right-click it: Speed limit).": "留空表示不限速；最低 16 KiB/s。网页下载也可单独限速（右键：限速）。",
 "Leave empty for no limit; at least 16 KiB/s. The limit for all web downloads (in Settings) applies too.": "留空表示不限速；最低 16 KiB/s。设置中针对所有网页下载的限速同样生效。",
 "Leave empty for no limit; at least 16 KiB/s. The limits for all torrents (in Settings) apply too.": "留空表示不限速；最低 16 KiB/s。设置中针对所有种子的限速同样生效。",
