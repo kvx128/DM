@@ -297,6 +297,7 @@ dmCatalogue("de", {
 "New search source": "Neue Suchquelle",
 "New tags": "Neue Tags",
 "New torrents share": "Neue Torrents teilen",
+"No download link in what was shared": "Kein Download-Link in dem, was geteilt wurde",
 "No downloads": "Keine Downloads",
 "No downloads have been removed.": "Es wurden keine Downloads entfernt.",
 "No downloads match": "Keine passenden Downloads",

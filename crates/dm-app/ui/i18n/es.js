@@ -303,6 +303,7 @@ dmCatalogue("es", {
 "New search source": "Nueva fuente de búsqueda",
 "New tags": "Etiquetas nuevas",
 "New torrents share": "Los torrents nuevos comparten",
+"No download link in what was shared": "No hay ningún enlace de descarga en lo compartido",
 "No downloads": "No hay descargas",
 "No downloads have been removed.": "No se ha quitado ninguna descarga.",
 "No downloads match": "Ninguna descarga coincide",

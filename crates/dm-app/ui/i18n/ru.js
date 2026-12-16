@@ -309,6 +309,7 @@ dmCatalogue("ru", {
 "New search source": "Новый источник поиска",
 "New tags": "Новые метки",
 "New torrents share": "Новые торренты раздают",
+"No download link in what was shared": "В том, чем поделились, нет ссылки для загрузки",
 "No downloads": "Нет загрузок",
 "No downloads have been removed.": "Ни одна загрузка не убиралась.",
 "No downloads match": "Подходящих загрузок нет",

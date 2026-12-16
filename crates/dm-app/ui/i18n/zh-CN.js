@@ -291,6 +291,7 @@ dmCatalogue("zh-CN", {
 "New search source": "新建搜索来源",
 "New tags": "新标签",
 "New torrents share": "新种子分享",
+"No download link in what was shared": "分享的内容中没有下载链接",
 "No downloads": "没有下载",
 "No downloads have been removed.": "还没有移除过任何下载。",
 "No downloads match": "没有匹配的下载",

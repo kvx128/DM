@@ -291,6 +291,7 @@ dmCatalogue("id", {
 "New search source": "Sumber pencarian baru",
 "New tags": "Tag baru",
 "New torrents share": "Torrent baru berbagi",
+"No download link in what was shared": "Tidak ada tautan unduhan dalam yang dibagikan",
 "No downloads": "Tidak ada unduhan",
 "No downloads have been removed.": "Belum ada unduhan yang dihapus.",
 "No downloads match": "Tidak ada unduhan yang cocok",

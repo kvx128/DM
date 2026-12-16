@@ -1822,11 +1822,31 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("paste", (e) => {
   if (document.querySelector("dialog[open]")) return;
   if (/^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
-  const text = (e.clipboardData?.getData("text") || "").trim();
-  if (/^magnet:\?/i.test(text)) { e.preventDefault(); openTorrent(text); }
-  else if (/^(https?|s?ftp):\/\/\S+$/i.test(text) && !BATCH_RANGE.test(text)) { e.preventDefault(); openAdd(text); }
-  else if (linksIn(text).length) { e.preventDefault(); openBatch(text); }
+  if (addFromText(e.clipboardData?.getData("text") || "")) e.preventDefault();
 });
+
+/** A magnet link, one link, or text with links in it: the dialog that adds it. */
+function addFromText(text) {
+  text = text.trim();
+  if (/^magnet:\?/i.test(text)) openTorrent(text);
+  else if (/^(https?|s?ftp):\/\/\S+$/i.test(text) && !BATCH_RANGE.test(text)) openAdd(text);
+  else if (linksIn(text).length === 1) openAdd(linksIn(text)[0]);
+  else if (linksIn(text).length) openBatch(text);
+  else return false;
+  return true;
+}
+
+// Text shared to dm's Android app from another app (Share → dm; MainActivity.kt): as if
+// pasted. Shared from a browser it is often the page's title, then its link. "wait" while
+// the page has no list yet or a dialog is open (MainActivity tries again).
+window.dmShared = (text) => {
+  if (!stateSeen || document.querySelector("dialog[open]")) return "wait";
+  closeMenu();
+  showSheet(false);
+  setPicking(false);
+  if (!addFromText(text)) toast(t("No download link in what was shared"));
+  return "ok";
+};
 
 // Clicking empty table space clears the selection.
 $("table-wrap").addEventListener("mousedown", (e) => {
@@ -3212,6 +3232,8 @@ $("pick-all").addEventListener("click", () => { visible.forEach((j) => selected.
 $("pick-done").addEventListener("click", () => setPicking(false));
 
 let refreshing = false;
+// Set once dm's state has come (the list, the folder): until then a shared link waits.
+let stateSeen = false;
 // Whether anyone can see the window. dm says so (dm://shown): WebView2 keeps
 // document.hidden false while the window is hidden in the tray or minimized.
 let shown = true;
@@ -3221,6 +3243,7 @@ async function refresh() {
   refreshing = true;
   try {
     view = await call("state");
+    stateSeen = true;
     if (dmLang && view.language?.lang && view.language.lang !== dmLang && reloadWhenIdle()) return;
     render();
   } catch (e) {
