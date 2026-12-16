@@ -138,6 +138,7 @@ dmCatalogue("ru", {
 "Disk images": "Образы дисков",
 "Do nothing": "Ничего не делать",
 "Documents": "Документы",
+"Done": "Готово",
 "Done · no threats found by {scanner}": "Готово · {scanner} не нашёл угроз",
 "Done · unpacked": "Готово · распаковано",
 "Done · unpacked, archive deleted": "Готово · распаковано, архив удалён",
@@ -454,7 +455,9 @@ dmCatalogue("ru", {
 "Seeders": "Сиды",
 "Seeding": "Раздаётся",
 "Seeding · ratio {ratio}": "Раздаётся · рейтинг {ratio}",
+"Select": "Выбрать",
 "Select a download to see its details.": "Выберите загрузку, чтобы увидеть подробности.",
+"Select all": "Выбрать все",
 "Select all shown": "Выбрать все показанные",
 "Server": "Сервер",
 "Servers": "Серверы",
@@ -815,6 +818,12 @@ dmCatalogue("ru", {
 "{n} KiB/s": "{n} КиБ/с",
 "{n} Mbit/s": "{n} Мбит/с",
 "{n} MiB": "{n} МиБ",
+"{n} selected": {
+"one": "Выбрано: {n}",
+"few": "Выбрано: {n}",
+"many": "Выбрано: {n}",
+"other": "Выбрано: {n}"
+},
 "{n} TiB": "{n} ТиБ",
 "{n} already in the list": {
 "one": "{n} уже в списке",

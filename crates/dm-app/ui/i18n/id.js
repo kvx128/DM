@@ -132,6 +132,7 @@ dmCatalogue("id", {
 "Disk images": "Citra disk",
 "Do nothing": "Tidak melakukan apa pun",
 "Documents": "Dokumen",
+"Done": "Selesai",
 "Done · no threats found by {scanner}": "Selesai · {scanner} tidak menemukan ancaman",
 "Done · unpacked": "Selesai · diekstrak",
 "Done · unpacked, archive deleted": "Selesai · diekstrak, arsip dihapus",
@@ -427,7 +428,9 @@ dmCatalogue("id", {
 "Seeders": "Seeder",
 "Seeding": "Seeding",
 "Seeding · ratio {ratio}": "Seeding · rasio {ratio}",
+"Select": "Pilih",
 "Select a download to see its details.": "Pilih unduhan untuk melihat rinciannya.",
+"Select all": "Pilih semua",
 "Select all shown": "Pilih semua yang tampil",
 "Server": "Server",
 "Servers": "Server",
@@ -752,6 +755,9 @@ dmCatalogue("id", {
 "{n} KiB/s": "{n} KiB/s",
 "{n} Mbit/s": "{n} Mbit/s",
 "{n} MiB": "{n} MiB",
+"{n} selected": {
+"other": "{n} dipilih"
+},
 "{n} TiB": "{n} TiB",
 "{n} already in the list": {
 "other": "{n} sudah di daftar"

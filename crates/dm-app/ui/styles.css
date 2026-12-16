@@ -551,5 +551,20 @@ input:disabled:not([type=checkbox]):not([type=radio]), select:disabled, textarea
    refused on Android, and there is no tray, sign-in start, clipboard watch, scanner or
    browser extension. */
 .phone-app [data-torrent], .phone-app [data-desktop], .phone-app [data-not-phone] { display: none !important; }
+/* Select mode (a phone's screen): a bar over the list, and a ring before each name,
+   filled with a tick on those picked. */
+.pick-bar:not([hidden]) {
+  display: flex; align-items: center; gap: 18px; padding: 8px 14px;
+  background: var(--accent-soft); border-bottom: 1px solid var(--line); font-weight: 600;
+}
+.pick-bar #pick-count { margin-right: auto; }
+.app.picking .name-cell::before {
+  content: ""; flex: none; width: 18px; height: 18px; box-sizing: border-box;
+  border: 2px solid var(--muted); border-radius: 50%;
+}
+.app.picking tr.sel .name-cell::before {
+  content: "✓"; border-color: var(--accent); background: var(--accent);
+  color: #fff; font-size: 12px; line-height: 14px; text-align: center; font-weight: 700;
+}
 /* Text for the Android app in place of a [data-not-phone] one (long-press, not right-click). */
 :root:not(.phone-app) [data-phone] { display: none !important; }

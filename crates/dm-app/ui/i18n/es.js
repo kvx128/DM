@@ -136,6 +136,7 @@ dmCatalogue("es", {
 "Disk images": "Imágenes de disco",
 "Do nothing": "No hacer nada",
 "Documents": "Documentos",
+"Done": "Listo",
 "Done · no threats found by {scanner}": "Terminada · {scanner} no encontró amenazas",
 "Done · unpacked": "Terminada · descomprimida",
 "Done · unpacked, archive deleted": "Terminada · descomprimida, comprimido eliminado",
@@ -445,7 +446,9 @@ dmCatalogue("es", {
 "Seeders": "Semillas",
 "Seeding": "Compartiendo",
 "Seeding · ratio {ratio}": "Compartiendo · ratio {ratio}",
+"Select": "Seleccionar",
 "Select a download to see its details.": "Selecciona una descarga para ver sus detalles.",
+"Select all": "Seleccionar todo",
 "Select all shown": "Seleccionar todo lo mostrado",
 "Server": "Servidor",
 "Servers": "Servidores",
@@ -794,6 +797,11 @@ dmCatalogue("es", {
 "{n} KiB/s": "{n} KiB/s",
 "{n} Mbit/s": "{n} Mbit/s",
 "{n} MiB": "{n} MiB",
+"{n} selected": {
+"one": "{n} seleccionada",
+"many": "{n} seleccionadas",
+"other": "{n} seleccionadas"
+},
 "{n} TiB": "{n} TiB",
 "{n} already in the list": {
 "one": "{n} ya en la lista",

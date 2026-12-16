@@ -132,6 +132,7 @@ dmCatalogue("zh-CN", {
 "Disk images": "磁盘映像",
 "Do nothing": "不执行任何操作",
 "Documents": "文档",
+"Done": "完成",
 "Done · no threats found by {scanner}": "已完成 · {scanner} 未发现威胁",
 "Done · unpacked": "已完成 · 已解压",
 "Done · unpacked, archive deleted": "已完成 · 已解压，压缩包已删除",
@@ -427,7 +428,9 @@ dmCatalogue("zh-CN", {
 "Seeders": "做种者",
 "Seeding": "做种中",
 "Seeding · ratio {ratio}": "做种中 · 分享率 {ratio}",
+"Select": "选择",
 "Select a download to see its details.": "选择一个下载以查看详细信息。",
+"Select all": "全选",
 "Select all shown": "全选当前显示项",
 "Server": "服务器",
 "Servers": "服务器",
@@ -752,6 +755,9 @@ dmCatalogue("zh-CN", {
 "{n} KiB/s": "{n} KiB/s",
 "{n} Mbit/s": "{n} Mbit/s",
 "{n} MiB": "{n} MiB",
+"{n} selected": {
+"other": "已选择 {n} 个"
+},
 "{n} TiB": "{n} TiB",
 "{n} already in the list": {
 "other": "{n} 个已在列表中"

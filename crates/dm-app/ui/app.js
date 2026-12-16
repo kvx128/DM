@@ -611,7 +611,10 @@ function makeRow(j) {
   tr.addEventListener("dblclick", () => onRowDouble(j.id));
   tr.addEventListener("contextmenu", (e) => {
     e.preventDefault();
-    if (!selected.has(j.id)) { selected.clear(); selected.add(j.id); focusId = j.id; anchorId = j.id; render(); }
+    if (!selected.has(j.id)) {
+      if (!picking) selected.clear();
+      selected.add(j.id); focusId = j.id; anchorId = j.id; render();
+    }
     openMenu(e.clientX, e.clientY);
   });
   return tr;
@@ -701,6 +704,11 @@ function onRowClick(e, id) {
   } else if (e.ctrlKey || e.metaKey) {
     selected.has(id) ? selected.delete(id) : selected.add(id);
     anchorId = id;
+  } else if (picking) {
+    selected.has(id) ? selected.delete(id) : selected.add(id);
+    anchorId = id;
+    // The last one unticked ends select mode, as on Android's own lists.
+    if (!selected.size) { setPicking(false); return; }
   } else {
     selected.clear();
     selected.add(id);
@@ -708,6 +716,20 @@ function onRowClick(e, id) {
     if (phone.matches) showSheet(true);
   }
   focusId = id;
+  render();
+}
+
+// Select mode, on a phone's screen: taps tick downloads rather than open them, and the
+// toolbar and a long press act on all that are ticked. The menu's Select starts it; Done,
+// the back button, or unticking the last one ends it, and with it the selection (which
+// the toolbar would otherwise still act on, unseen).
+let picking = false;
+function setPicking(on) {
+  on = on && phone.matches;
+  if (on === picking) return;
+  picking = on;
+  document.querySelector(".app").classList.toggle("picking", on);
+  if (on) { showSheet(false); layerOpened(); } else { selected.clear(); layerClosed(); }
   render();
 }
 
@@ -1650,6 +1672,8 @@ function openMenu(x, y) {
   const canPause = js.some(pausable);
   const canResume = js.some(resumable);
   const items = [
+    // Only on a phone's screen: the mouse has Ctrl and Shift.
+    ...(phone.matches && !picking ? [[t("Select"), "", true, () => setPicking(true)], null] : []),
     [t("Open"), t("Enter"), !remote && !phoneApp && one && one.state === "done", () => call("open_file", { id: one.id }).catch((e) => toast(String(e)))],
     [t("Show in folder"), "", !remote && !phoneApp && !!one, () => call("reveal", { id: one.id }).catch((e) => toast(String(e)))],
     null,
@@ -1791,7 +1815,7 @@ document.addEventListener("keydown", (e) => {
     if (!e.shiftKey) anchorId = ids[i];
     render();
     rows.get(ids[i])?.scrollIntoView({ block: "nearest" });
-  } else if (e.key === "Escape") { selected.clear(); render(); }
+  } else if (e.key === "Escape") { selected.clear(); if (picking) setPicking(false); else render(); }
 });
 
 // Pasting a link anywhere (outside a text box) opens the add dialog with it.
@@ -3177,7 +3201,15 @@ function render() {
   renderToolbar();
   renderDetails();
   renderStatus();
+  renderPicking();
 }
+
+function renderPicking() {
+  $("pick-bar").hidden = !picking;
+  if (picking) setText($("pick-count"), tn(selected.size, "{n} selected", "{n} selected"));
+}
+$("pick-all").addEventListener("click", () => { visible.forEach((j) => selected.add(j.id)); render(); });
+$("pick-done").addEventListener("click", () => setPicking(false));
 
 let refreshing = false;
 // Whether anyone can see the window. dm says so (dm://shown): WebView2 keeps
@@ -3256,7 +3288,7 @@ function showSide(open) {
 $("t-side").addEventListener("click", () => showSide(!document.querySelector(".app").classList.contains("side-open")));
 $("side-shade").addEventListener("click", () => showSide(false));
 $("sidebar").addEventListener("click", (e) => { if (e.target.closest(".filters li")) showSide(false); });
-window.addEventListener("resize", () => { if (!narrow.matches) showSide(false); if (!phone.matches) showSheet(false); });
+window.addEventListener("resize", () => { if (!narrow.matches) showSide(false); if (!phone.matches) { showSheet(false); setPicking(false); } });
 
 // On a phone the details are a sheet over the list: tapping a download opens it; Close, a
 // tap beside it, Escape or the back button closes it (the download stays selected).
@@ -3281,7 +3313,7 @@ $("sort-dir").addEventListener("click", () => { prefs.dir = -prefs.dir; savePref
 function openLayers() {
   const app = document.querySelector(".app");
   return [document.querySelector("dialog[open]"), !$("menu").hidden && $("menu"),
-    app.classList.contains("sheet-open") && "sheet", app.classList.contains("side-open") && "side"].filter(Boolean);
+    app.classList.contains("sheet-open") && "sheet", app.classList.contains("side-open") && "side", picking && "pick"].filter(Boolean);
 }
 function layerOpened() {
   if (phone.matches && !goingBack && !history.state?.dmLayer) history.pushState({ dmLayer: true }, "");
@@ -3299,6 +3331,7 @@ window.addEventListener("popstate", () => {
   if (top === $("menu")) closeMenu();
   else if (top === "sheet") showSheet(false);
   else if (top === "side") showSide(false);
+  else if (top === "pick") setPicking(false);
   else {
     // As Escape does: a dialog that refuses its cancel (a countdown, say) stays.
     const ev = new Event("cancel", { cancelable: true });
