@@ -52,9 +52,6 @@ const STALL: Duration = Duration::from_secs(2);
 const SPAN_TIME: f64 = 2.0;
 /// On a network the server has rate-limited, use fewer, longer requests.
 const SPAN_TIME_THROTTLED: f64 = 8.0;
-/// Taking over part of another worker's request cuts its connection, so only do it
-/// when that request is this far behind (a network that slowed down or stalled).
-const STEAL_MIN_ETA: f64 = 3.0;
 /// A link steps aside near the end only if the others are at least this much faster
 /// per connection.
 const DECLINE_SPEED_RATIO: f64 = 2.0;
@@ -1144,6 +1141,44 @@ struct TakeNotes {
 }
 
 /// Runs of consecutive chunks reserved by one worker other than `me`: (first, last, wid).
+/// How much sooner `run` (chunks `s..=e` reserved by worker `owner`) is done if worker
+/// on link `li`, moving `my` bits/s per connection, takes chunks `first..=e` of it,
+/// in seconds; None if it isn't sooner. The owner's time counts what its request
+/// still has ahead of the run (the chunk it's on), at its link's speed per connection;
+/// ours, one wait for an answer. Before, the owner's time was the run's alone, and
+/// taking needed 3 s of it and gave a share t/(t+v) rounded down, which for one chunk
+/// is none: on CI a phone sat idle 2.1 s while Wi-Fi finished a chunk and then fetched
+/// the one it had reserved at the start.
+fn behind_share(
+    sh: &Shared,
+    slots: &[Slot],
+    asked: &[Option<(Instant, usize, usize)>],
+    li: usize,
+    my: f64,
+    (s, e, owner): (usize, usize, usize),
+    first: usize,
+) -> Option<f64> {
+    let ol = owner / sh.conns;
+    let v = sh.links[ol].conn_rate();
+    if v <= 0.0 || my <= 0.0 || !(s..=e).contains(&first) {
+        return None;
+    }
+    let bits = |r: std::ops::Range<usize>| r.map(|i| sh.chunk_len(i)).sum::<u64>() as f64 * 8.0;
+    let ahead: u64 = match asked.get(owner).copied().flatten() {
+        Some((_, f, _)) => (f..s)
+            .filter(|&i| matches!(slots[i], Slot::Active { owner: o, .. } if o == ol))
+            .map(|i| sh.chunk_len(i).saturating_sub(sh.chunk_recv[i].load(Relaxed)))
+            .sum(),
+        None => 0,
+    };
+    let ahead = ahead as f64 * 8.0;
+    let alone = (ahead + bits(s..e + 1)) / v;
+    let rest = (ahead + bits(s..first)) / v;
+    let mine = sh.links[li].header_latency().as_secs_f64() + bits(first..e + 1) / my;
+    let saved = alone - rest.max(mine);
+    (saved > 0.0).then_some(saved)
+}
+
 fn foreign_runs(slots: &[Slot], me: usize) -> Vec<(usize, usize, usize)> {
     let mut runs = Vec::new();
     let mut i = 0;
@@ -1472,8 +1507,9 @@ impl Shared {
     /// `my` bits/s (0 = not measured yet):
     /// 1. a run of pending chunks sized to the worker's speed (see `span_chunks`),
     ///    unless faster links will clear all remaining work first (`steps_aside`);
-    /// 2. only when `idle`: a speed-proportional share of a request that has fallen
-    ///    far behind (this cuts that request's connection, so it's a last resort);
+    /// 2. only when `idle`: the end of another worker's request, as much as ends the
+    ///    download soonest, if that is at least `ENDGAME_MIN_ETA` sooner (see
+    ///    `behind_share`);
     /// 3. only when `idle`: an endgame duplicate of a chunk whose copy would clearly
     ///    finish later than ours.
     fn take(&self, li: usize, wid: usize, my: f64, idle: bool) -> Option<Job> {
@@ -1573,31 +1609,33 @@ impl Shared {
             }
         }
 
-        // Take over the end of a request that has fallen far behind, sized so both
-        // finish together: a share t/(t+v) of it (t, v = per-connection speeds of this
-        // worker and the owner).
+        // Take over the end of another worker's request (chunks it reserved and hasn't
+        // reached). Nothing is left unclaimed by now, so the owner has nothing else to
+        // move on to and only stops early.
         if my > 0.0 {
-            let mut best: Option<(usize, usize, f64, f64)> = None; // (first, last, owner rate, eta)
+            let asked = self.asked.lock().unwrap();
+            let mut best: Option<(usize, usize, f64)> = None; // (first, last, time saved)
             for (s, e, owner) in foreign_runs(&slots, wid) {
-                let v = self.links[owner / self.conns].conn_rate();
-                if v <= 0.0 {
-                    continue;
-                }
-                let eta = (e - s + 1) as f64 * cs as f64 * 8.0 / v;
-                if eta >= STEAL_MIN_ETA && best.is_none_or(|b| eta > b.3) {
-                    best = Some((s, e, v, eta));
+                let gain = |first: usize| {
+                    let saved = behind_share(self, &slots, &asked, li, my, (s, e, owner), first)?;
+                    (saved >= ENDGAME_MIN_ETA.as_secs_f64()).then_some(saved)
+                };
+                // The share that ends soonest, of 1 chunk to all of it.
+                let pick = (s..=e).filter_map(|first| Some((first, gain(first)?))).max_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((first, saved)) = pick
+                    && best.is_none_or(|b| saved > b.2)
+                {
+                    best = Some((first, e, saved));
                 }
             }
-            if let Some((s, e, v, _)) = best {
-                let len = e - s + 1;
-                let n = ((len as f64 * my / (my + v)).floor() as usize).min(len);
-                if n >= 1 && fits(&Job::new(e + 1 - n, e, (e + 1 - n) as u64 * cs)) {
-                    let first = e + 1 - n;
-                    for s in &mut slots[first..=e] {
-                        *s = Slot::Reserved { wid };
-                    }
-                    return Some((Job::new(first, e, first as u64 * cs), Ask::Behind));
+            drop(asked);
+            if let Some((first, last, _)) = best
+                && fits(&Job::new(first, last, first as u64 * cs))
+            {
+                for s in &mut slots[first..=last] {
+                    *s = Slot::Reserved { wid };
                 }
+                return Some((Job::new(first, last, first as u64 * cs), Ask::Behind));
             }
         }
 
@@ -3485,5 +3523,26 @@ mod tests {
         assert!(wifi_steps_aside(&sh));
         sh.links[0].rate_bits.store((4.0 * 8e6f64 / 5.0).to_bits(), Relaxed);
         assert!(wifi_steps_aside(&sh), "a dip in the phone's speed brought Wi-Fi back");
+    }
+
+    /// The end CI showed: Wi-Fi (worker 4) is 0.6 s from done with chunk 6 and has
+    /// chunk 7 reserved behind it, from a request made at the start; nothing else is
+    /// left. The idle phone takes chunk 7 (~0.26 s) rather than wait ~2.1 s for it;
+    /// a phone no faster than Wi-Fi leaves it.
+    #[test]
+    fn an_idle_network_takes_a_chunk_reserved_behind_a_slow_ones_last() {
+        let take = |phone_bits: f64| {
+            let mut slots = vec![Slot::Done; 8];
+            slots[6] = Slot::Active { copies: 1, owner: 1, since: Instant::now() };
+            slots[7] = Slot::Reserved { wid: 4 };
+            let sh = near_the_end(slots);
+            let left = (0.6 * sh.links[1].conn_rate() / 8.0) as u64;
+            sh.chunk_recv[6].store(sh.chunk_size - left, Relaxed);
+            sh.asked.lock().unwrap()[4] = Some((Instant::now(), 6, 7));
+            sh.links[0].rate_bits.store((4.0 * phone_bits).to_bits(), Relaxed);
+            sh.take(0, 0, sh.links[0].conn_rate(), true).map(|j| (j.first, j.last))
+        };
+        assert_eq!(take(8e6), Some((7, 7)), "the phone left Wi-Fi's reserved chunk to it");
+        assert_eq!(take(1.36e6), None, "a phone no faster than Wi-Fi took its chunk");
     }
 }
