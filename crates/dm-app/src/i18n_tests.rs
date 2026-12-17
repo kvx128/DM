@@ -903,7 +903,7 @@ fn every_key_is_found_where_dm_uses_it() {
     assert!(plurals.len() > 10, "{plurals:?}");
     assert!(page.contains("Language"), "the language choice is in Settings");
     assert!(page.contains("days\u{4}On") && page.contains("On"), "the weekdays' On apart from on/off's");
-    assert_eq!(rust_plurals.into_iter().collect::<Vec<_>>(), ["dm · {n} downloading · {speed}"]);
+    assert_eq!(rust_plurals.into_iter().collect::<Vec<_>>(), ["dm · {n} downloading · {speed}", "{n} downloading · {speed}"]);
     // As many keys as the calls in app.js, at least (none lost to the tokenizer).
     let calls = ["t(\"", "N_(\"", "NC_(\"", "tc(\""].iter().map(|c| APP_JS.matches(c).count()).sum::<usize>();
     assert!(js.len() * 2 > calls, "{} keys for {calls} calls", js.len());
@@ -919,6 +919,9 @@ fn every_key_is_found_where_dm_uses_it() {
         "Resume all",
         "Quit dm",
         "dm · {n} downloading · {speed}",
+        // Android's notification while dm downloads, and its channel's name.
+        "{n} downloading · {speed}",
+        "Downloads",
         "{n} Mbit/s",
         "{n} kbit/s",
         "Download finished",

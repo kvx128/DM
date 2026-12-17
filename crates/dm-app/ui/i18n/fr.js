@@ -792,6 +792,11 @@ dmCatalogue("fr", {
 "other": "{network} : {speed}, {n} conn."
 },
 "{n} B": "{n} o",
+"{n} downloading · {speed}": {
+"one": "{n} téléchargement · {speed}",
+"many": "{n} de téléchargements · {speed}",
+"other": "{n} téléchargements · {speed}"
+},
 "{n} Gbit/s": "{n} Gbit/s",
 "{n} GiB": "{n} Gio",
 "{n} KiB": "{n} Kio",

@@ -792,6 +792,11 @@ dmCatalogue("pt-BR", {
 "other": "{network}: {speed}, {n} conex."
 },
 "{n} B": "{n} B",
+"{n} downloading · {speed}": {
+"one": "{n} baixando · {speed}",
+"many": "{n} baixando · {speed}",
+"other": "{n} baixando · {speed}"
+},
 "{n} Gbit/s": "{n} Gbit/s",
 "{n} GiB": "{n} GiB",
 "{n} KiB": "{n} KiB",

@@ -813,6 +813,12 @@ dmCatalogue("ru", {
 "other": "{network}: {speed}, {n} соед."
 },
 "{n} B": "{n} Б",
+"{n} downloading · {speed}": {
+"one": "Загружается {n} · {speed}",
+"few": "Загружаются {n} · {speed}",
+"many": "Загружаются {n} · {speed}",
+"other": "Загружается {n} · {speed}"
+},
 "{n} Gbit/s": "{n} Гбит/с",
 "{n} GiB": "{n} ГиБ",
 "{n} KiB": "{n} КиБ",

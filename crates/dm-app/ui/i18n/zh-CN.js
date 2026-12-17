@@ -750,6 +750,9 @@ dmCatalogue("zh-CN", {
 "other": "{network}：{speed}，{n} 个连接"
 },
 "{n} B": "{n} B",
+"{n} downloading · {speed}": {
+"other": "{n} 个下载中 · {speed}"
+},
 "{n} Gbit/s": "{n} Gbit/s",
 "{n} GiB": "{n} GiB",
 "{n} KiB": "{n} KiB",

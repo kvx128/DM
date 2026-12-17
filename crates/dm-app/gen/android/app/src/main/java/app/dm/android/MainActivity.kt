@@ -10,6 +10,13 @@ import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
+  companion object {
+    /** The activity while it is on the screen (DownloadService asks for leave to notify
+     *  through it). Main thread only. */
+    var shown: MainActivity? = null
+      private set
+  }
+
   private var webView: WebView? = null
   /** Text shared to dm (Share → dm in another app), until the page has taken it. */
   private var shared: String? = null
@@ -30,6 +37,16 @@ class MainActivity : TauriActivity() {
       v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
       WindowInsetsCompat.CONSUMED
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    shown = this
+  }
+
+  override fun onPause() {
+    if (shown === this) shown = null
+    super.onPause()
   }
 
   override fun onNewIntent(intent: Intent) {

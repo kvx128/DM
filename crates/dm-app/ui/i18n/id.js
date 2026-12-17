@@ -750,6 +750,9 @@ dmCatalogue("id", {
 "other": "{network}: {speed}, {n} kon."
 },
 "{n} B": "{n} B",
+"{n} downloading · {speed}": {
+"other": "{n} sedang diunduh · {speed}"
+},
 "{n} Gbit/s": "{n} Gbit/s",
 "{n} GiB": "{n} GiB",
 "{n} KiB": "{n} KiB",

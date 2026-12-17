@@ -7,8 +7,8 @@
 //! to keep mobile data up next to Wi-Fi (it otherwise turns it off when Wi-Fi is on).
 
 use dm_core::LinkInfo;
-use jni::JavaVM;
-use jni::objects::{JObject, JString, JValue};
+use jni::objects::{JClass, JObject, JString, JValue};
+use jni::{JNIEnv, JavaVM};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -84,36 +84,58 @@ fn link_info(n: Network) -> LinkInfo {
 
 /// `Networks.json(context)`, parsed.
 fn networks() -> Result<Vec<Network>, String> {
+    let json: String = with_class(CLASS, |env, class, context| {
+        let json = env
+            .call_static_method(class, "json", "(Landroid/content/Context;)Ljava/lang/String;", &[JValue::Object(context)])?
+            .l()?;
+        Ok(String::from(env.get_string(&JString::from(json))?))
+    })?;
+    serde_json::from_str::<Vec<Network>>(&json).map_err(|e| format!("{e}: {json}"))
+}
+
+/// `DownloadService.update(context, text, channel)`: with a text, dm keeps running in
+/// the background with a notification saying it; with None, that stops.
+pub fn keep_running(text: Option<&str>, channel: &str) -> Result<(), String> {
+    with_class("app.dm.android.DownloadService", |env, class, context| {
+        let text = match text {
+            Some(t) => JObject::from(env.new_string(t)?),
+            None => JObject::null(),
+        };
+        let channel = env.new_string(channel)?;
+        env.call_static_method(
+            class,
+            "update",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(context), JValue::Object(&text), JValue::Object(&channel)],
+        )?;
+        Ok(())
+    })
+}
+
+/// Runs `f` with one of the app's Kotlin classes and the application context, on this
+/// thread attached to Java; a Java exception is printed, cleared and returned.
+fn with_class<T>(
+    name: &str,
+    f: impl FnOnce(&mut JNIEnv, JClass, &JObject) -> jni::errors::Result<T>,
+) -> Result<T, String> {
     let ctx = ndk_context::android_context();
     // SAFETY: the VM and the application context that Tauri set up at start, valid
     // for the life of the process.
     let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
     let context = unsafe { JObject::from_raw(ctx.context().cast()) };
-    let result = (|| -> jni::errors::Result<String> {
+    let result = (|| -> jni::errors::Result<T> {
         // The app's own classes need the app's class loader (this thread isn't Java's).
         let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-        let name = env.new_string(CLASS)?;
+        let name = env.new_string(name)?;
         let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
-        let json = env
-            .call_static_method(
-                jni::objects::JClass::from(class),
-                "json",
-                "(Landroid/content/Context;)Ljava/lang/String;",
-                &[JValue::Object(&context)],
-            )?
-            .l()?;
-        Ok(env.get_string(&JString::from(json))?.into())
+        f(&mut env, JClass::from(class), &context)
     })();
-    let json = match result {
-        Ok(j) => j,
-        Err(e) => {
-            if env.exception_check().unwrap_or(false) {
-                let _ = env.exception_describe();
-                let _ = env.exception_clear();
-            }
-            return Err(e.to_string());
+    result.map_err(|e| {
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
         }
-    };
-    serde_json::from_str(&json).map_err(|e| format!("{e}: {json}"))
+        e.to_string()
+    })
 }

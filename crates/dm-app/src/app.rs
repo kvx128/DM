@@ -2,7 +2,6 @@
 
 use crate::manager::{CaughtView, Manager, NewDownload, View};
 use crate::schedule::WhenDone;
-#[cfg(desktop)]
 use crate::i18n::tr;
 use dm_core::mirrors::MirrorGroup;
 #[cfg(desktop)]
@@ -12,8 +11,9 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 #[cfg(desktop)]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 #[cfg(desktop)]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 #[cfg(desktop)]
@@ -531,18 +531,33 @@ fn tray(app: &tauri::App, lang: &str) -> tauri::Result<Vec<MenuItem<tauri::Wry>>
     Ok(items)
 }
 
+/// "41.5 Mbit/s", in `lang`.
+fn speed_text(lang: &str, bps: f64) -> String {
+    if bps >= 1e6 {
+        tr(lang, "{n} Mbit/s", &[("n", &crate::i18n::decimal(lang, bps / 1e6, 1))])
+    } else {
+        tr(lang, "{n} kbit/s", &[("n", &crate::i18n::decimal(lang, bps / 1e3, 0))])
+    }
+}
+
 /// "2 downloading · 41.5 Mbit/s" (or just "dm"), in `lang`, for the tray's tooltip.
 #[cfg(desktop)]
 fn tooltip(lang: &str, running: usize, bps: f64) -> String {
     if running == 0 {
         return "dm".into();
     }
-    let speed = if bps >= 1e6 {
-        tr(lang, "{n} Mbit/s", &[("n", &crate::i18n::decimal(lang, bps / 1e6, 1))])
-    } else {
-        tr(lang, "{n} kbit/s", &[("n", &crate::i18n::decimal(lang, bps / 1e3, 0))])
-    };
+    let speed = speed_text(lang, bps);
     crate::i18n::trn(lang, running as u64, "dm · {n} downloading · {speed}", "dm · {n} downloading · {speed}", &[("speed", &speed)])
+}
+
+/// "2 downloading · 41.5 Mbit/s", in `lang`, for Android's notification while dm
+/// downloads (the notification already says it is dm's); None with nothing running.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn busy_text(lang: &str, running: usize, bps: f64) -> Option<String> {
+    (running > 0).then(|| {
+        let speed = speed_text(lang, bps);
+        crate::i18n::trn(lang, running as u64, "{n} downloading · {speed}", "{n} downloading · {speed}", &[("speed", &speed)])
+    })
 }
 
 #[tauri::command]
@@ -1188,6 +1203,30 @@ pub fn run() {
                 }
             });
             }
+
+            // Android pauses an app it can't see, and may end it: while something
+            // downloads, a foreground service (DownloadService.kt) keeps dm running, with
+            // a notification saying what it is doing.
+            #[cfg(target_os = "android")]
+            rt.spawn(async move {
+                let mut last: Option<String> = None;
+                loop {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let lang = q.lang();
+                    let (n, bps) = q.activity();
+                    let text = busy_text(lang, n, bps);
+                    if text != last {
+                        let channel = tr(lang, "Downloads", &[]);
+                        let t = text.clone();
+                        match tokio::task::spawn_blocking(move || crate::android::keep_running(t.as_deref(), &channel)).await {
+                            Ok(Err(e)) => eprintln!("dm: couldn't update the download notification: {e}"),
+                            Err(e) => eprintln!("dm: couldn't update the download notification: {e}"),
+                            Ok(Ok(())) => {}
+                        }
+                        last = text;
+                    }
+                }
+            });
             Ok(())
         });
     #[cfg(desktop)]
@@ -1334,6 +1373,16 @@ pub fn run() {
 
 #[cfg(all(test, desktop))]
 mod tests {
+    /// Android's notification while dm downloads, in the user's language; none once
+    /// nothing runs (the service then stops).
+    #[test]
+    fn androids_notification_says_what_downloads_and_goes_with_nothing_running() {
+        assert_eq!(super::busy_text("en", 0, 0.0), None);
+        assert_eq!(super::busy_text("en", 1, 41_500_000.0).as_deref(), Some("1 downloading · 41.5 Mbit/s"));
+        assert_eq!(super::busy_text("de", 2, 800_000.0).as_deref(), Some("2 Downloads laufen · 800 kbit/s"));
+        assert_eq!(super::busy_text("ru", 3, 2_000_000.0).as_deref(), Some("Загружаются 3 · 2,0 Мбит/с"));
+    }
+
     /// Each platform's config, laid over tauri.conf.json the way Tauri does (RFC 7396:
     /// a list is replaced whole), still says not to make the window: setup makes `main`,
     /// and a second one by Tauri stops the app at start ("a webview with label `main`
